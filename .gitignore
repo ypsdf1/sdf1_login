@@ -121,9 +121,8 @@ test.*
 *.md
 # 过滤readme和配置文件
 !readme.md
-!src/main/resources
-!src/main/resources/**/*.*
+# 屏蔽暂未开发的文件
+/src/main/resources/**/*
+# 解封时，一个一个单独解，上面整个目录屏蔽的不解，以便提前把所需的文件丢在这里
 # openai资源文件已启用（第58批 AI聊天功能）
-!src/main/resources/openai/
-!src/main/resources/openai/*.json
-!src/main/resources/openai/*.txt
+!src/main/resources/openai/**/*
