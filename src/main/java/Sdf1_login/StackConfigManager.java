@@ -300,6 +300,8 @@ public class StackConfigManager implements Listener {
      * 支持：英文直接匹配、中文翻译、通配符 *、中文通配符「所有」。
      */
     private void resolveAndAdd(String key, int stackSize, Map<Material, Integer> out) {
+        // ★ 第70批：Paper 26.3 强制 maxStackSize ∈ [1,99]，配置值 clamp
+        stackSize = Math.max(1, Math.min(99, stackSize));
         // 1. 通配符 * （如 oak_* 或 *_wool）
         if (key.contains("*")) {
             String[] parts = key.split("\\*", -1);
@@ -395,7 +397,8 @@ public class StackConfigManager implements Listener {
         if (max > 0 && item.getMaxStackSize() != max) {
             ItemMeta meta = item.getItemMeta();
             if (meta != null) {
-                meta.setMaxStackSize(max);
+                // ★ 第70批：防御性 clamp，防止任何路径绕过 resolveAndAdd 直接写入
+                meta.setMaxStackSize(Math.max(1, Math.min(99, max)));
                 item.setItemMeta(meta);
             }
             return true;
