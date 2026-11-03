@@ -245,7 +245,7 @@ switch ($action) {
     // ====== 用户端：查看自己的积分记录 ======
     case 'my_records':
         $player = creditRequirePlayer();
-        $stmt = $db->prepare("SELECT * FROM credit_records WHERE target_player = ? ORDER BY created_at DESC LIMIT 50");
+        $stmt = $db->prepare("SELECT * FROM credit_records WHERE target_player = ? ORDER BY (CASE WHEN created_at > 9999999999 THEN created_at / 1000 ELSE created_at END) DESC LIMIT 50");
         $stmt->bindValue(1, $player, SQLITE3_TEXT);
         $res = $stmt->execute();
         $records = [];
@@ -257,7 +257,7 @@ switch ($action) {
     // ★ 第59批-问题3：查询自己作为 reporter_player 的记录
     case 'my_reports':
         $player = creditRequirePlayer();
-        $stmt = $db->prepare("SELECT * FROM credit_records WHERE reporter_player = ? ORDER BY created_at DESC LIMIT 50");
+        $stmt = $db->prepare("SELECT * FROM credit_records WHERE reporter_player = ? ORDER BY (CASE WHEN created_at > 9999999999 THEN created_at / 1000 ELSE created_at END) DESC LIMIT 50");
         $stmt->bindValue(1, $player, SQLITE3_TEXT);
         $res = $stmt->execute();
         $records = [];
@@ -301,7 +301,10 @@ switch ($action) {
     // ====== 管理员：查看待审批列表 ======
     case 'pending_list':
         creditRequireAdmin();
-        $stmt = $db->prepare("SELECT * FROM credit_records WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100");
+        // ★ 第66批修复（#348）：SQL层归一化排序
+        //   数据库里混着毫秒(Java推的)和秒(PHP上报的)，ORDER BY created_at DESC 按原始值排序会乱
+        //   用 CASE WHEN 把毫秒折成秒再排序，保证时间顺序正确
+        $stmt = $db->prepare("SELECT * FROM credit_records WHERE status = 'pending' ORDER BY (CASE WHEN created_at > 9999999999 THEN created_at / 1000 ELSE created_at END) DESC LIMIT 100");
         $res = $stmt->execute();
         $records = [];
         while ($row = $res->fetchArray(SQLITE3_ASSOC)) $records[] = $row;
@@ -366,7 +369,8 @@ switch ($action) {
     // ====== 管理员：查看审批记录 ======
     case 'approved_list':
         creditRequireAdmin();
-        $stmt = $db->prepare("SELECT * FROM credit_records ORDER BY created_at DESC LIMIT 100");
+        // ★ 第66批修复（#348）：SQL层归一化排序，同 pending_list
+        $stmt = $db->prepare("SELECT * FROM credit_records ORDER BY (CASE WHEN created_at > 9999999999 THEN created_at / 1000 ELSE created_at END) DESC LIMIT 100");
         $res = $stmt->execute();
         $records = [];
         while ($row = $res->fetchArray(SQLITE3_ASSOC)) $records[] = $row;
@@ -640,7 +644,7 @@ switch ($action) {
         }
 
         // 返回所有积分记录
-        $stmt = $db->prepare("SELECT * FROM credit_records ORDER BY created_at DESC LIMIT 500");
+        $stmt = $db->prepare("SELECT * FROM credit_records ORDER BY (CASE WHEN created_at > 9999999999 THEN created_at / 1000 ELSE created_at END) DESC LIMIT 500");
         $res = $stmt->execute();
         $records = [];
         while ($row = $res->fetchArray(SQLITE3_ASSOC)) {
