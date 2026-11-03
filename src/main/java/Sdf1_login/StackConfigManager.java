@@ -20,6 +20,8 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 
 /**
@@ -128,29 +130,21 @@ public class StackConfigManager implements Listener {
 
         try {
             String content = Files.readString(configFile.toPath(), StandardCharsets.UTF_8);
+
+            // ★ 第68批：先尝试 JSON 代码块，无有效顶层键值时回退解析 MD 表格
             JsonObject rootObj = parseConfigJson(content);
-            if (rootObj == null) {
-                lastFileHash = computeFileHash();
-                return;
+            boolean jsonHasValidConfig = false;
+
+            if (rootObj != null) {
+                jsonHasValidConfig = loadFromJson(rootObj, newMap, newRaw);
             }
 
-            // ★ 第67批修复：跳过模板/元数据键，只解析实际物品配置
-            // 模板键包括：配置示范、示例内容、物品堆叠映射、食用方法、规范格式、example 等
-            // 实际配置是顶层键值对（键=物品名，值=数量）
-            for (Map.Entry<String, JsonElement> entry : rootObj.entrySet()) {
-                String key = entry.getKey();
-                JsonElement val = entry.getValue();
-
-                // 跳过元数据/模板键
-                if (isMetadataKey(key)) continue;
-                // 跳过非基本类型（对象/数组通常是模板）
-                if (!val.isJsonPrimitive()) continue;
-                // 跳过非数字值
-                if (!val.getAsJsonPrimitive().isNumber()) continue;
-
-                int stackSize = val.getAsInt();
-                newRaw.put(key, stackSize);
-                resolveAndAdd(key, stackSize, newMap);
+            // JSON 无有效配置 → 回退解析 MD 表格
+            if (!jsonHasValidConfig) {
+                boolean tableParsed = loadFromMdTable(content, newMap, newRaw);
+                if (tableParsed) {
+                    plugin.getLogger().info("[物品堆叠] JSON 无有效配置，已回退解析 MD 表格");
+                }
             }
 
             // 检测变更并播报
@@ -184,6 +178,89 @@ public class StackConfigManager implements Listener {
         } catch (Exception e) {
             plugin.getLogger().warning("[物品堆叠] 加载配置失败: " + e.getMessage());
         }
+    }
+
+    /**
+     * 从 JSON 对象加载配置。
+     *
+     * @return true = 有有效配置；false = 无有效顶层键值（需回退 MD 表格）
+     */
+    private boolean loadFromJson(JsonObject rootObj,
+                                 Map<Material, Integer> newMap,
+                                 Map<String, Integer> newRaw) {
+        boolean hasValid = false;
+        for (Map.Entry<String, JsonElement> entry : rootObj.entrySet()) {
+            String key = entry.getKey();
+            JsonElement val = entry.getValue();
+
+            // 跳过元数据/模板键
+            if (isMetadataKey(key)) continue;
+            // 跳过非基本类型（对象/数组通常是模板）
+            if (!val.isJsonPrimitive()) continue;
+
+            JsonPrimitive prim = val.getAsJsonPrimitive();
+            int stackSize;
+
+            // 数字值直接取
+            if (prim.isNumber()) {
+                stackSize = prim.getAsInt();
+            } else {
+                // ★ 第68批：字符串值走 NumberParser，支持 "一百个"/"贰佰"/"One hundred"
+                stackSize = NumberParser.parse(prim.getAsString());
+                if (stackSize < 0) continue;  // 无法解析则跳过
+            }
+
+            hasValid = true;
+            newRaw.put(key, stackSize);
+            resolveAndAdd(key, stackSize, newMap);
+        }
+        return hasValid;
+    }
+
+    /**
+     * 从 Markdown 表格解析配置（JSON 无有效键值时的回退方案）。
+     *
+     * 表格格式：
+     *   | 物品名字 | 数量 |
+     *   | :---: | :---: |
+     *   | 苹果 | 100个 |
+     *   | gold | 128 |
+     *
+     * @return true = 解析成功；false = 无表格或无有效行
+     */
+    private boolean loadFromMdTable(String content,
+                                    Map<Material, Integer> newMap,
+                                    Map<String, Integer> newRaw) {
+        // 匹配 Markdown 表格行：| key | value |
+        // 跳过表头（含"物品"/"名称"/"数量"等字样）和分隔行（含 :---: 或 ---）
+        Pattern rowPattern = Pattern.compile(
+                "^\\s*\\|\\s*([^|]+?)\\s*\\|\\s*([^|]+?)\\s*\\|\\s*$");
+
+        boolean hasValid = false;
+        String[] lines = content.split("\\r?\\n");
+        for (String line : lines) {
+            Matcher m = rowPattern.matcher(line);
+            if (!m.matches()) continue;
+
+            String key = m.group(1).trim();
+            String valStr = m.group(2).trim();
+
+            // 跳过表头行
+            if (key.contains("物品") || key.contains("名称") || key.contains("名字")) continue;
+            // 跳过分隔行
+            if (key.matches(":?-+:?") || valStr.matches(":?-+:?")) continue;
+            // 跳过空键
+            if (key.isEmpty()) continue;
+
+            // 解析数字（支持非标准写法）
+            int stackSize = NumberParser.parse(valStr);
+            if (stackSize < 0) continue;
+
+            hasValid = true;
+            newRaw.put(key, stackSize);
+            resolveAndAdd(key, stackSize, newMap);
+        }
+        return hasValid;
     }
 
     /** 从 item.md 内容中提取 JSON 对象 */
