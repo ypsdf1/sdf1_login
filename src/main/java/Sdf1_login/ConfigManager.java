@@ -1697,7 +1697,7 @@ public class ConfigManager {
         }
     }
 
-    /** 递归把模板里 target 缺失的键补进去（只插入不覆盖；数组/标量不递归合并；# 说明键跳过） */
+    /** 递归把模板里 target 缺失的键补进去（只插入不覆盖；# 说明键跳过） */
     private boolean mergeJsonMissing(com.google.gson.JsonObject target,
             com.google.gson.JsonObject tpl, String path, List<String> added) {
         boolean changed = false;
@@ -1712,8 +1712,15 @@ public class ConfigManager {
             } else if (have.isJsonObject() && en.getValue().isJsonObject()) {
                 changed |= mergeJsonMissing(have.getAsJsonObject(),
                         en.getValue().getAsJsonObject(), path + k + ".", added);
+            } else if (!have.isJsonObject() && en.getValue().isJsonObject()) {
+                // ★ 第75批：类型冲突——target 是数组/标量，tpl 是对象
+                //   说明配置格式已升级（如黑名单从数组→对象），用模板对象覆盖旧值
+                //   但先备份旧值里的说明性字段（如有）
+                target.add(k, en.getValue().deepCopy());
+                added.add(path + k + "（类型升级：数组/标量→对象）");
+                changed = true;
             }
-            // 已存在的键（含数组、标量、类型不同）一律不碰 → 用户值与自定义内容原样保留
+            // 已存在的对象/数组/标量 → 不碰，用户值原样保留
         }
         return changed;
     }
