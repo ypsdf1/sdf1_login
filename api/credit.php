@@ -508,9 +508,13 @@ switch ($action) {
                 $content = $rec['content'] ?? '';
                 $status = $rec['status'] ?? 'approved';
                 $scoreChange = (float)($rec['score_change'] ?? 0);
-                // ★ 第65批修复：Java 推送毫秒时间戳，PHP 统一用秒
-                $createdAt = (int)(($rec['created_at'] ?? 0) / 1000);
-                $approvedAt = (int)(($rec['approved_at'] ?? 0) / 1000);
+                // ★ 第66批修复（#347）：时间戳单位判定
+                //   Java 推来的可能是毫秒（System.currentTimeMillis），也可能是秒（PHP端上报被Java拉回后再推回）
+                //   > 9999999999 才是毫秒，才需要 /1000；秒值直接用，否则会被折成1970年
+                $rawCreated = (int)($rec['created_at'] ?? 0);
+                $rawApproved = (int)($rec['approved_at'] ?? 0);
+                $createdAt = $rawCreated > 9999999999 ? (int)($rawCreated / 1000) : $rawCreated;
+                $approvedAt = $rawApproved > 9999999999 ? (int)($rawApproved / 1000) : $rawApproved;
                 $reason = $rec['approve_reason'] ?? '';
                 $source = $rec['source'] ?? 'game';
 
