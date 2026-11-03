@@ -105,6 +105,28 @@ function ensureCreditTables($db) {
 
 ensureCreditTables($db);
 
+// ★ 第66批修复（#347b）：一次性数据修复
+//   sync_push 无条件 /1000 导致部分记录 created_at 被折成 ~170万秒（1970年）
+//   坏数据特征：1000000 ≤ created_at < 999999999（远小于正常秒值17亿）
+//   修复：此范围的值 ×1000 还原为正确秒值
+//   幂等：修复后值变为 ~17亿，不再落入此范围，重复执行无副作用
+try {
+    $fixStmt = $db->prepare("UPDATE credit_records SET created_at = created_at * 1000 WHERE created_at >= 1000000 AND created_at < 999999999");
+    $fixStmt->execute();
+    $fixCount = $db->changes();
+    if ($fixCount > 0) {
+        @error_log('[credit.php] 一次性修复: ' . $fixCount . ' 条记录的 created_at 从坏值(秒/1000)还原为正确秒值');
+    }
+    $fixStmt2 = $db->prepare("UPDATE credit_records SET approved_at = approved_at * 1000 WHERE approved_at >= 1000000 AND approved_at < 999999999");
+    $fixStmt2->execute();
+    $fixCount2 = $db->changes();
+    if ($fixCount2 > 0) {
+        @error_log('[credit.php] 一次性修复: ' . $fixCount2 . ' 条记录的 approved_at 从坏值(秒/1000)还原为正确秒值');
+    }
+} catch (Exception $e) {
+    @error_log('[credit.php] 一次性修复失败(忽略): ' . $e->getMessage());
+}
+
 /** 玩家端 token 校验，返回玩家名 */
 function creditRequirePlayer() {
     $token = getParam('token', '');
