@@ -231,10 +231,54 @@ public class AIChatManager {
                     // 黑名单
                     if (section2.has("黑名单")) {
                         JsonElement bl = section2.get("黑名单");
-                        if (bl.isJsonArray()) {
+                        if (bl.isJsonObject()) {
+                            // ★ 第73批：嵌套对象格式 {"路径":"./黑名单","兼容模式":[...]}
+                            JsonObject blObj = bl.getAsJsonObject();
+                            if (blObj.has("路径")) {
+                                String path = blObj.get("路径").getAsString().trim();
+                                loadBlacklistFromPath(path);
+                            }
+                            if (blObj.has("兼容模式")) {
+                                JsonElement compat = blObj.get("兼容模式");
+                                if (compat.isJsonArray()) {
+                                    for (JsonElement el : compat.getAsJsonArray()) {
+                                        if (el.isJsonPrimitive()) {
+                                            blacklist.add(el.getAsString());
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (bl.isJsonArray()) {
+                            // 数组格式：直接加载关键词
                             for (JsonElement el : bl.getAsJsonArray()) {
                                 if (el.isJsonPrimitive()) {
                                     blacklist.add(el.getAsString());
+                                }
+                            }
+                        } else if (bl.isJsonPrimitive()) {
+                            // 字符串路径格式
+                            String path = bl.getAsString().trim();
+                            loadBlacklistFromPath(path);
+                        }
+                    }
+
+                    // ★ 第73批：自动扫描 openai/黑名单/ 目录下的所有 json 文件
+                    File blacklistDir = new File(openaiDir, "黑名单");
+                    if (blacklistDir.exists() && blacklistDir.isDirectory()) {
+                        File[] blFiles = blacklistDir.listFiles((dir, name) -> name.endsWith(".json"));
+                        if (blFiles != null) {
+                            for (File blFile : blFiles) {
+                                try {
+                                    String jsonContent = Files.readString(blFile.toPath(), StandardCharsets.UTF_8);
+                                    JsonArray blArray = JsonParser.parseString(jsonContent).getAsJsonArray();
+                                    for (JsonElement el : blArray) {
+                                        if (el.isJsonPrimitive()) {
+                                            blacklist.add(el.getAsString());
+                                        }
+                                    }
+                                    plugin.getLogger().info("[AI聊天] 已加载黑名单文件: " + blFile.getName());
+                                } catch (Exception e) {
+                                    plugin.getLogger().warning("[AI聊天] 加载黑名单文件失败: " + blFile.getName() + " - " + e.getMessage());
                                 }
                             }
                         }
@@ -956,8 +1000,9 @@ public class AIChatManager {
      */
     private String matchOffTopic(String text) {
         if (text == null) return null;
+        String lower = text.toLowerCase(java.util.Locale.ROOT);
         for (String kw : OFF_TOPIC_KEYWORDS) {
-            if (text.contains(kw)) return kw;
+            if (lower.contains(kw.toLowerCase(java.util.Locale.ROOT))) return kw;
         }
         return null;
     }
@@ -1504,15 +1549,79 @@ public class AIChatManager {
 
     public boolean isBlacklisted(String content) {
         if (content == null || content.isEmpty()) return false;
+        // ★ 第72批：匹配规则分语言
+        //   纯 ASCII 词（Java/html/404/阿里巴巴之外的英文）→ 大小写不敏感 + 完整包含，
+        //   不做前缀匹配（否则 "200" 会拦 "20个苹果"、"Java" 会拦 "Jack"）
+        //   含中文的词 → 保持 完整包含 + 前2字符前缀匹配（防 "阿里" 变体）
+        String lower = content.toLowerCase(java.util.Locale.ROOT);
         for (String kw : blacklist) {
             if (kw == null || kw.isEmpty()) continue;
-            // ★ 第58批续28-问题2：完整包含 → 拦截
-            if (content.contains(kw)) return true;
-            // ★ 前缀匹配：黑名单词的前2个字符出现在消息中 → 拦截
-            //   "测试一下" 的前2字符 "测试" 出现在 "让我们来做个测试" → 拦截
-            if (kw.length() >= 2 && content.contains(kw.substring(0, 2))) return true;
+            if (isAscii(kw)) {
+                if (lower.contains(kw.toLowerCase(java.util.Locale.ROOT))) return true;
+            } else {
+                if (content.contains(kw)) return true;
+                if (kw.length() >= 2 && content.contains(kw.substring(0, 2))) return true;
+            }
         }
         return false;
+    }
+
+    /** 是否纯 ASCII 字符串（无中文/特殊符号） */
+    private boolean isAscii(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) > 127) return false;
+        }
+        return true;
+    }
+
+    /**
+     * ★ 第73批：从相对路径加载黑名单。
+     * <p>
+     * 根目录 = 插件数据目录（plugins/Sdf1_login）。
+     * 路径必须相对插件数据目录，不允许越过插件目录（防污染插件目录之外）。
+     * <ul>
+     *   <li>"./黑名单"           → plugins/Sdf1_login/黑名单</li>
+     *   <li>"./关键词/黑名单"     → plugins/Sdf1_login/关键词/黑名单</li>
+     *   <li>"../黑名单"          → plugins/黑名单（越出插件目录，拒绝）</li>
+     *   <li>"/黑名单"            → plugins/Sdf1_login/黑名单</li>
+     * </ul>
+     *
+     * @param rawPath 相对路径（以 ./ ../ 或 / 开头）
+     */
+    private void loadBlacklistFromPath(String rawPath) {
+        if (rawPath == null || rawPath.isEmpty()) return;
+        // 统一转为相对路径：/ 开头 → 视为插件数据目录根
+        String relPath = rawPath.replace('\\', '/');
+        if (relPath.startsWith("/")) {
+            relPath = relPath.substring(1);
+        }
+        // 安全检查：不允许 .. 越出插件数据目录
+        File pluginDir = plugin.getDataFolder();
+        File resolved = new File(pluginDir, relPath);
+        String pluginAbs = pluginDir.getAbsoluteFile().toPath().normalize().toString();
+        String resolvedAbs = resolved.getAbsoluteFile().toPath().normalize().toString();
+        if (!resolvedAbs.equals(pluginAbs) && !resolvedAbs.startsWith(pluginAbs + java.io.File.separator)) {
+            plugin.getLogger().warning("[AI聊天] 黑名单路径越界，拒绝加载: " + rawPath);
+            return;
+        }
+        if (!resolved.exists()) {
+            plugin.getLogger().warning("[AI聊天] 黑名单路径不存在，跳过: " + rawPath);
+            return;
+        }
+        try {
+            String content = Files.readString(resolved.toPath(), StandardCharsets.UTF_8);
+            JsonArray arr = JsonParser.parseString(content).getAsJsonArray();
+            int count = 0;
+            for (JsonElement el : arr) {
+                if (el.isJsonPrimitive()) {
+                    blacklist.add(el.getAsString());
+                    count++;
+                }
+            }
+            plugin.getLogger().info("[AI聊天] 已从路径加载黑名单: " + rawPath + "（" + count + " 个关键词）");
+        } catch (Exception e) {
+            plugin.getLogger().warning("[AI聊天] 加载黑名单路径失败: " + rawPath + " - " + e.getMessage());
+        }
     }
 
     // ==================== 对话留档 ====================
