@@ -12136,12 +12136,16 @@ public class WebManager {
                     String javaStatus = "";
                     String javaSource = "php"; // web/admin → php, game → game
                     if ("game".equals(source)) javaSource = "game";
+                    // ★ 第66批修复（#349）：created_at 单位匹配
+                    //   Java 端自己存的是毫秒，PHP 拉回的是秒
+                    //   去重需同时匹配秒值和毫秒值，否则 Java 已有的记录匹配不上 → 重复插入 → 积分重复加分
                     try (PreparedStatement check = checkConn.prepareStatement(
-                            "SELECT id, status FROM credit_records WHERE target_player = ? AND source = ? AND created_at = ? AND reporter_player = ?")) {
+                            "SELECT id, status FROM credit_records WHERE target_player = ? AND source = ? AND reporter_player = ? AND (created_at = ? OR created_at = ?)")) {
                         check.setString(1, target);
                         check.setString(2, javaSource);
-                        check.setLong(3, createdAt);
-                        check.setString(4, reporter);
+                        check.setString(3, reporter);
+                        check.setLong(4, createdAt);          // 秒
+                        check.setLong(5, createdAt * 1000);   // 毫秒
                         ResultSet checkRs = check.executeQuery();
                         if (checkRs.next()) {
                             javaRecordId = checkRs.getInt("id");

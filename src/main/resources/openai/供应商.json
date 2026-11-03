@@ -42,14 +42,13 @@
     },
     "硅基流动": "https://api.siliconflow.cn/v1",
     "书生端砚": "https://discovery-api.intern-ai.org.cn/v1",
-    "商汤":"https://token.sensenova.cn/v1"
+    "商汤": "https://token.sensenova.cn/v1"
   },
   "非国产": {
     "OpenAI": "https://api.openai.com/v1",
     "Claude(Anthropic)": "https://api.anthropic.com/v1/",
     "推特(xAI Grok)": "https://api.x.ai/v1",
     "Gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
-    "英伟达": "https://integrate.api.nvidia.com/v1",
     "agnes": {
       "国际版": "https://apihub.agnes-ai.com/v1",
       "中国版": "https://apihub.agnes-ai.cn/v1",
@@ -60,6 +59,10 @@
       "go": "https://opencode.ai/zen/go/v1",
       "说明": "opencode zen可以通过9router或其它工具反代opencode cli终端免费使用。但不推荐，额度特别低。作者实测：反代出来跑了50万~100万左右就429限流。"
     },
-    "OpenRouter": "https://openrouter.ai/api/v1"
+    "OpenRouter": "https://openrouter.ai/api/v1",
+    "芯片厂商": {
+      "nvidia": "https://integrate.api.nvidia.com/v1",
+      "amd": "https://developer.amd.com.cn/radeon/api/v1"
+    }
   }
 }
