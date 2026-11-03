@@ -123,40 +123,63 @@ public class NumberParser {
         return -1;
     }
 
-    /** 英文数字词 → 阿拉伯数字替换 */
+    /**
+     * 英文数字词 → 阿拉伯数字。
+     * 只处理整串都是英文数字词的情况（中间允许空格/连字符），
+     * 否则原样返回（不污染混合内容）。
+     *
+     * 标准算法：小值累加到 cur，大单位（hundred/thousand/million）把 cur 固化到 total 并重置。
+     *   one hundred → 100 | one hundred twenty → 120 | two thousand → 2000
+     *   twenty one → 21 | twenty-one → 21 | one million → 1000000
+     *
+     * 限制：同一大单位最多出现一次（two hundred thousand 不支持，返回原串）。
+     */
     private static String normalizeEnglish(String s) {
-        Matcher m = EN_WORD_PATTERN.matcher(s);
-        StringBuffer sb = new StringBuffer();
-        while (m.find()) {
-            String word1 = m.group(1);
-            String word2 = m.group(2);
-            long val = enWordValue(word1);
-            // 连写：twenty one → 20 + 1 = 21
-            if (word2 != null) {
-                val += enWordValue(word2);
-            }
-            // hundred/thousand/million 作为单位
-            if (isMultiplierWord(word1)) {
-                // "one hundred" → 1 × 100
-                // 需要特殊处理：如果前面有数字词，取其值 × multiplier
-                // 简化处理：直接替换为 multiplier 的数值
-                sb.append(String.valueOf(val));
+        String t = s.trim().toLowerCase(java.util.Locale.ROOT);
+        if (t.isEmpty()) return s;
+
+        String[] words = t.split("[\\s-]+");
+        // 整串每个词都必须是英文数字词，否则原样返回
+        for (String w : words) {
+            if (enWordValue(w) < 0) return s;
+        }
+
+        long total = 0;
+        long cur = 0;
+        int hundredCount = 0, thousandCount = 0, millionCount = 0;
+
+        for (String w : words) {
+            long v = enWordValue(w);
+            if (v == 100) {
+                if (cur == 0) cur = 1;
+                cur *= 100;
+                hundredCount++;
+            } else if (v == 1000) {
+                if (cur == 0) cur = 1;
+                cur *= 1000;
+                thousandCount++;
+            } else if (v == 1000000) {
+                if (cur == 0) cur = 1;
+                cur *= 1000000;
+                millionCount++;
             } else {
-                sb.append(String.valueOf(val));
+                cur += v;
             }
         }
-        m.appendTail(sb);
-        String result = sb.toString().trim();
-        // 如果原串全是英文词，结果应该是纯数字
-        return result;
+        total = cur; // 单位词固化后 cur 就是最终值（小单位只出现一次时）
+
+        // 大单位重复出现 → 不支持（如 two hundred thousand）
+        if (hundredCount + thousandCount + millionCount > 1) return s;
+
+        return String.valueOf(total);
     }
 
-    /** 是否为乘法单位词（hundred/thousand/million） */
-    private static boolean isMultiplierWord(String w) {
-        return w.equalsIgnoreCase("hundred")
-                || w.equalsIgnoreCase("thousand")
-                || w.equalsIgnoreCase("million");
-    }
+    /** 英文词备选（动态构建的正则片段） */
+    private static final String EN_WORD_ALT =
+            "zero|one|two|three|four|five|six|seven|eight|nine|ten"
+            + "|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen"
+            + "|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety"
+            + "|hundred|thousand|million";
 
     /** 英文数字词值 */
     private static long enWordValue(String w) {
@@ -192,20 +215,17 @@ public class NumberParser {
             case "hundred": return 100;
             case "thousand": return 1000;
             case "million": return 1000000;
-            default: return 0;
+            default: return -1;   // 非数字词 → -1（不是 0！0 只属于 "zero"）
         }
     }
 
-    /** 尝试解析中文数字 */
+    /** 尝试解析中文数字（先归一化大写单位：拾→十 佰→百 仟→千 萬→万 億→亿） */
     private static int tryParseChinese(String s) {
         // 提取中文数字部分（去掉英文和标点）
         StringBuilder cn = new StringBuilder();
         for (char ch : s.toCharArray()) {
-            if (CN_DIGITS.containsKey(ch) || ch == '十' || ch == '百' || ch == '千' || ch == '万' || ch == '亿') {
-                cn.append(ch);
-            } else if (cn.length() > 0 && (ch == ' ' || ch == '，' || ch == ',' || ch == '、' || ch == ';' || ch == ';')) {
-                // 允许空格/标点分隔
-                cn.append(' ');
+            if (CN_DIGITS.containsKey(ch) || isUnitChar(ch)) {
+                cn.append(normalizeUnit(ch));
             }
         }
         if (cn.length() == 0) return -1;
@@ -214,6 +234,23 @@ public class NumberParser {
         if (cnStr.isEmpty()) return -1;
 
         return parseChineseNumber(cnStr);
+    }
+
+    private static boolean isUnitChar(char ch) {
+        return ch == '十' || ch == '百' || ch == '千' || ch == '万' || ch == '亿'
+                || ch == '拾' || ch == '佰' || ch == '仟' || ch == '萬' || ch == '億';
+    }
+
+    /** 大写位权字符 → 小写 */
+    private static char normalizeUnit(char ch) {
+        switch (ch) {
+            case '拾': return '十';
+            case '佰': return '百';
+            case '仟': return '千';
+            case '萬': return '万';
+            case '億': return '亿';
+            default: return ch;
+        }
     }
 
     /**
