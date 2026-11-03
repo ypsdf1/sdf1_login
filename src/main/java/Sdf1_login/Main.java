@@ -184,6 +184,10 @@ public class Main extends JavaPlugin
     /** 2FA(TOTP) 绑定管理（全部逻辑Java本地，PHP只展示二维码） */
     private TwoFactorManager twofa;
     private OrderManager orderManager;
+    // ★ 第66批：物品堆叠数量修改管理器
+    private StackConfigManager stackConfigMgr;
+    // ★ 第66批：玩家消息记录管理器
+    private PlayerMessageManager playerMsgMgr;
 
     public OrderManager getOrderManager() {
         return orderManager;
@@ -926,7 +930,16 @@ public class Main extends JavaPlugin
         achievementEffectGuard = new AchievementEffectGuard(this);
         getServer().getPluginManager().registerEvents(achievementEffectGuard, this);
         getLogger().info("[成就防作弊] 已启用：受管控成就 nether/all_potions、nether/all_effects");
-        
+
+        // ===== 第66批：物品堆叠数量修改 + 玩家消息记录 =====
+        stackConfigMgr = new StackConfigManager(this);
+        getServer().getPluginManager().registerEvents(stackConfigMgr, this);
+        getLogger().info("[物品堆叠] 管理器已注册（懒加载模式，玩家操作时自动检查配置变更）");
+
+        playerMsgMgr = new PlayerMessageManager(this);
+        playerMsgMgr.init();
+        getLogger().info("[消息记录] 管理器已启用，玩家发言将记录到 playermsg/msg.json");
+
         // 注册传送命令已在 onCommand 中通过条件分支完成
         
         getLogger().info("§b[Sdf1_login]启动完毕\n§lS欢迎使用sdf1系列插件，如有问题，您可在\nGitHub和Gitee提交反馈");
@@ -956,6 +969,16 @@ public class Main extends JavaPlugin
 
     public SnManager getSnManager() {
         return snManager;
+    }
+
+    /** 第66批：物品堆叠数量修改管理器（调试/指令用） */
+    public StackConfigManager getStackConfigManager() {
+        return stackConfigMgr;
+    }
+
+    /** 第66批：玩家消息记录管理器（调试/指令用） */
+    public PlayerMessageManager getPlayerMessageManager() {
+        return playerMsgMgr;
     }
 
     /** 交易记录库（订单/玩家出售偏好） */
@@ -4191,6 +4214,19 @@ public class Main extends JavaPlugin
         if (questTracker != null)
             questTracker.onPlayerChat(
                     e.getPlayer().getName());
+    }
+
+    // ★ 第66批：玩家消息记录（MONITOR 优先级，在所有过滤/取消逻辑之后执行）
+    //   只记录未被取消的消息——即实际会被广播的消息
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onChatRecord(AsyncPlayerChatEvent e) {
+        if (e.isCancelled()) return;
+        if (playerMsgMgr == null) return;
+        try {
+            playerMsgMgr.recordMessage(e.getPlayer(), e.getMessage());
+        } catch (Throwable t) {
+            getLogger().warning("[消息记录] 记录失败: " + t.getMessage());
+        }
     }
 
     // ===== 告示牌/编辑书/私信链接过滤 =====

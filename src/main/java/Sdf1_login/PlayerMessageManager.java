@@ -1,0 +1,185 @@
+package Sdf1_login;
+
+import com.google.gson.*;
+import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.text.SimpleDateFormat;
+import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * 玩家消息记录管理器（第66批，2026-11-02）。
+ * <p>
+ * 玩家发言时同步将消息写入 {@code playermsg/msg.json}，
+ * 方便后续复盘追责，不依赖日志文件。
+ * <p>
+ * 写入格式：
+ * <pre>
+ * [玩家名]:消息内容  [2026年11月2日 12点26分]
+ * </pre>
+ * 玩家名与消息内容之间用冒号，消息内容与时间之间用 4 个空格分隔。
+ */
+public class PlayerMessageManager {
+
+    private final Main plugin;
+    private final File dataDir;
+    private final File msgFile;
+
+    /** 消息记录列表（内存缓存，启动时加载） */
+    private final List<String> messages = new CopyOnWriteArrayList<>();
+
+    /** 最大记录条数（防止文件过大） */
+    private static final int MAX_MESSAGES = 5000;
+
+    public PlayerMessageManager(Main plugin) {
+        this.plugin = plugin;
+        this.dataDir = new File(plugin.getDataFolder(), "playermsg");
+        this.msgFile = new File(dataDir, "msg.json");
+    }
+
+    /** 初始化：提取资源文件 + 加载已有记录 */
+    public void init() {
+        // 提取文件到数据目录
+        if (!dataDir.exists()) {
+            dataDir.mkdirs();
+        }
+        if (!msgFile.isFile()) {
+            try (InputStream in = plugin.getResource("playermsg/msg.json")) {
+                if (in != null) {
+                    Files.copy(in, msgFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                }
+            } catch (Exception e) {
+                plugin.getLogger().warning("[消息记录] 提取配置文件失败: " + e.getMessage());
+            }
+        }
+        loadMessages();
+    }
+
+    /** 从文件加载已有消息记录 */
+    private void loadMessages() {
+        messages.clear();
+        if (!msgFile.isFile()) return;
+
+        try {
+            String content = Files.readString(msgFile.toPath(), StandardCharsets.UTF_8);
+            JsonObject obj = new Gson().fromJson(content, JsonObject.class);
+            if (obj == null) return;
+
+            JsonArray msgArray = obj.getAsJsonArray("消息记录");
+            if (msgArray != null) {
+                for (JsonElement el : msgArray) {
+                    messages.add(el.getAsString());
+                }
+            }
+            plugin.getLogger().info("[消息记录] 已加载 " + messages.size() + " 条历史记录");
+        } catch (Exception e) {
+            plugin.getLogger().warning("[消息记录] 加载历史失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 记录玩家消息。
+     * 在 AsyncChatEvent 中调用，必须是非阻塞的（异步写文件）。
+     *
+     * @param player 玩家
+     * @param message 消息内容
+     */
+    public void recordMessage(Player player, String message) {
+        String formatted = formatMessage(player.getName(), message);
+        messages.add(formatted);
+
+        // 超过上限时删除最早的
+        while (messages.size() > MAX_MESSAGES) {
+            messages.remove(0);
+        }
+
+        // 异步写文件
+        saveMessageAsync();
+    }
+
+    /**
+     * 格式化消息为标准格式。
+     * 格式：[玩家名]:消息内容  [2026年11月2日 12点26分]
+     *
+     * <p>示例：example 玩家发了 hello 消息：
+     * <pre>
+     * [example]:hello  [2026年11月2日 12点26分]
+     * </pre>
+     * 注意：消息内容与时间之间是 4 个空格。
+     */
+    private String formatMessage(String playerName, String message) {
+        String time = new SimpleDateFormat("yyyy年M月d日 H点m分")
+                .format(new Date(System.currentTimeMillis()));
+        return "[" + playerName + "]:" + message + "    [" + time + "]";
+    }
+
+    /** 异步保存消息到文件（原子写：临时文件 + move） */
+    private void saveMessageAsync() {
+        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+            try {
+                List<String> toSave = new ArrayList<>(messages);
+
+                JsonArray msgArray = new JsonArray();
+                for (String m : toSave) {
+                    msgArray.add(m);
+                }
+
+                JsonObject root = new JsonObject();
+                root.add("消息记录", msgArray);
+                root.addProperty("最后更新", System.currentTimeMillis());
+
+                File tempFile = new File(dataDir, "msg.json.tmp");
+                Files.writeString(tempFile.toPath(),
+                        new Gson().toJson(root),
+                        StandardCharsets.UTF_8);
+                Files.move(tempFile.toPath(), msgFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (Exception e) {
+                plugin.getLogger().warning("[消息记录] 保存失败: " + e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * 从内存中移除消息（被撤回的消息不记录）。
+     *
+     * @param playerName 玩家名
+     * @param message 消息内容
+     */
+    public void removeMessage(String playerName, String message) {
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            String m = messages.get(i);
+            if (m.startsWith("[" + playerName + "]:") && m.contains(message)) {
+                messages.remove(i);
+                break;
+            }
+        }
+    }
+
+    /** 获取消息记录（调试用） */
+    public List<String> getMessages() {
+        return new ArrayList<>(messages);
+    }
+
+    /** 按玩家名搜索消息 */
+    public List<String> searchByPlayer(String playerName) {
+        List<String> result = new ArrayList<>();
+        for (String m : messages) {
+            if (m.startsWith("[" + playerName + "]:")) {
+                result.add(m);
+            }
+        }
+        return result;
+    }
+
+    /** 清空所有消息记录 */
+    public void clearMessages() {
+        messages.clear();
+        saveMessageAsync();
+    }
+}

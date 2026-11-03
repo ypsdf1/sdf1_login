@@ -1,0 +1,401 @@
+package Sdf1_login;
+
+import com.google.gson.*;
+import org.bukkit.Material;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityPickupItemEvent;
+import org.bukkit.event.inventory.CraftItemEvent;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+
+import java.io.File;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.CRC32;
+
+/**
+ * 物品堆叠数量修改管理器（第66批，2026-11-02）。
+ * <p>
+ * 读取 {@code 物品堆叠修改/item.md} 配置，支持：
+ * <ul>
+ *   <li>英文物品名（apple, gold）</li>
+ *   <li>中文物品名（苹果, 黄金）—— 通过 OfficialTranslations 反向索引翻译</li>
+ *   <li>通配符 * （如 oak_* 匹配所有 oak 开头的物品）</li>
+ *   <li>中文通配符「所有」（如 所有羊毛 → 所有 *_wool 物品）</li>
+ * </ul>
+ * <p>
+ * 懒加载策略：玩家操作堆叠时检查配置文件 CRC32 指纹，
+ * 有变更则增量重载并在控台播报，无变更则静默跳过。
+ */
+public class StackConfigManager implements Listener {
+
+    private final Main plugin;
+    private final File configFile;
+
+    /** 当前生效的映射：Material → maxStackSize */
+    private final Map<Material, Integer> stackMap = new ConcurrentHashMap<>();
+
+    /** 配置来源的原始键值（用于变更播报） */
+    private final Map<String, Integer> rawConfig = new ConcurrentHashMap<>();
+
+    /** 文件指纹（CRC32），用于懒加载比对 */
+    private String lastFileHash = "";
+
+    /** 是否已完成首次加载 */
+    private boolean loaded = false;
+
+    public StackConfigManager(Main plugin) {
+        this.plugin = plugin;
+        this.configFile = new File(plugin.getDataFolder(), "物品堆叠修改/item.md");
+    }
+
+    // ===================== 懒加载 =====================
+
+    /**
+     * 懒加载检查：比对文件指纹，有变更则重新加载。
+     * 在玩家操作堆叠时调用。
+     *
+     * @return true = 有变更并已重载；false = 无变更或未加载
+     */
+    public boolean checkAndReload() {
+        // 首次加载：提取文件 + 加载
+        if (!loaded) {
+            extractAndLoad();
+            return true;
+        }
+        // 检查文件指纹
+        String hash = computeFileHash();
+        if (!hash.equals(lastFileHash)) {
+            reload();
+            return true;
+        }
+        return false;
+    }
+
+    /** 提取配置文件从 JAR 到数据目录（仅首次） */
+    private void extractAndLoad() {
+        if (!configFile.isFile()) {
+            try {
+                File targetDir = new File(plugin.getDataFolder(), "物品堆叠修改");
+                if (!targetDir.exists()) targetDir.mkdirs();
+                try (InputStream in = plugin.getResource("物品堆叠修改/item.md")) {
+                    if (in != null) {
+                        Files.copy(in, configFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                        plugin.getLogger().info("[物品堆叠] 已提取配置文件到数据目录");
+                    }
+                }
+            } catch (Exception e) {
+                plugin.getLogger().warning("[物品堆叠] 提取配置文件失败: " + e.getMessage());
+            }
+        }
+        reload();
+        loaded = true;
+    }
+
+    /** 计算文件 CRC32 指纹 */
+    private String computeFileHash() {
+        try {
+            if (!configFile.isFile()) return "";
+            byte[] bytes = Files.readAllBytes(configFile.toPath());
+            CRC32 crc = new CRC32();
+            crc.update(bytes);
+            return String.valueOf(crc.getValue());
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 重新加载配置 */
+    public void reload() {
+        Map<Material, Integer> newMap = new ConcurrentHashMap<>();
+        Map<String, Integer> newRaw = new ConcurrentHashMap<>();
+
+        if (!configFile.isFile()) {
+            stackMap.clear();
+            rawConfig.clear();
+            lastFileHash = computeFileHash();
+            return;
+        }
+
+        try {
+            String content = Files.readString(configFile.toPath(), StandardCharsets.UTF_8);
+            JsonObject rootObj = parseConfigJson(content);
+            if (rootObj == null) {
+                lastFileHash = computeFileHash();
+                return;
+            }
+
+            // 配置在「配置示范」键下（嵌套对象）
+            JsonObject config示范 = rootObj.getAsJsonObject("配置示范");
+            if (config示范 == null) {
+                config示范 = rootObj;
+            }
+
+            for (Map.Entry<String, JsonElement> entry : config示范.entrySet()) {
+                String key = entry.getKey();
+                JsonElement val = entry.getValue();
+                if (!val.isJsonPrimitive()) continue;
+                int stackSize = val.getAsInt();
+                newRaw.put(key, stackSize);
+                resolveAndAdd(key, stackSize, newMap);
+            }
+
+            // 检测变更并播报
+            List<String> changes = new ArrayList<>();
+            for (Map.Entry<Material, Integer> e : newMap.entrySet()) {
+                Integer old = stackMap.get(e.getKey());
+                if (old == null) {
+                    changes.add("新增: " + e.getKey().name() + " → " + e.getValue());
+                } else if (!old.equals(e.getValue())) {
+                    changes.add("修改: " + e.getKey().name() + " " + old + " → " + e.getValue());
+                }
+            }
+            for (Material m : stackMap.keySet()) {
+                if (!newMap.containsKey(m)) {
+                    changes.add("移除: " + m.name());
+                }
+            }
+
+            stackMap.clear();
+            stackMap.putAll(newMap);
+            rawConfig.clear();
+            rawConfig.putAll(newRaw);
+            lastFileHash = computeFileHash();
+
+            if (!changes.isEmpty()) {
+                plugin.getLogger().info("[物品堆叠] 配置已更新，变更项 " + changes.size() + " 个:");
+                for (String c : changes) {
+                    plugin.getLogger().info("  " + c);
+                }
+            }
+        } catch (Exception e) {
+            plugin.getLogger().warning("[物品堆叠] 加载配置失败: " + e.getMessage());
+        }
+    }
+
+    /** 从 item.md 内容中提取 JSON 对象 */
+    private JsonObject parseConfigJson(String content) {
+        int jsonStart = content.indexOf("```json");
+        if (jsonStart < 0) jsonStart = content.indexOf("```");
+        if (jsonStart < 0) return null;
+
+        int contentStart = content.indexOf('\n', jsonStart);
+        if (contentStart < 0) return null;
+
+        int jsonEnd = content.indexOf("```", contentStart);
+        if (jsonEnd < 0) return null;
+
+        String jsonStr = content.substring(contentStart + 1, jsonEnd).trim();
+        return new Gson().fromJson(jsonStr, JsonObject.class);
+    }
+
+    // ===================== 键名解析 =====================
+
+    /**
+     * 解析配置键名并添加到映射表。
+     * 支持：英文直接匹配、中文翻译、通配符 *、中文通配符「所有」。
+     */
+    private void resolveAndAdd(String key, int stackSize, Map<Material, Integer> out) {
+        // 1. 通配符 * （如 oak_* 或 *_wool）
+        if (key.contains("*")) {
+            String[] parts = key.split("\\*", -1);
+            String prefix = parts[0];
+            String suffix = parts.length > 1 ? parts[1] : "";
+            for (Material m : Material.values()) {
+                String name = m.name().toLowerCase(Locale.ROOT);
+                if (name.startsWith(prefix) && name.endsWith(suffix)
+                        && !m.name().equals("AIR")) {
+                    out.put(m, stackSize);
+                }
+            }
+            return;
+        }
+
+        // 2. 中文通配符「所有」+ 名称
+        if (key.startsWith("所有")) {
+            String zhPart = key.substring(2); // 去掉"所有"
+            String enPart = translateChinese(zhPart);
+            if (enPart != null && !enPart.isEmpty()) {
+                for (Material m : Material.values()) {
+                    String name = m.name().toLowerCase(Locale.ROOT);
+                    if (name.contains(enPart.toLowerCase(Locale.ROOT)) && !m.name().equals("AIR")) {
+                        out.put(m, stackSize);
+                    }
+                }
+            } else {
+                plugin.getLogger().warning("[物品堆叠] 无法翻译中文通配符: " + key);
+            }
+            return;
+        }
+
+        // 3. 直接英文 Material 名
+        Material direct = Material.matchMaterial(key);
+        if (direct != null) {
+            out.put(direct, stackSize);
+            return;
+        }
+
+        // 4. 中文精确名 → 英文（通过 OfficialTranslations 反向索引）
+        Map<String, List<String>> rev = OfficialTranslations.reverseMap();
+        if (!rev.isEmpty()) {
+            List<String> names = rev.get(key);
+            if (names != null) {
+                for (String en : names) {
+                    Material m = Material.matchMaterial(en);
+                    if (m != null) out.put(m, stackSize);
+                }
+                return;
+            }
+        }
+
+        plugin.getLogger().warning("[物品堆叠] 无法解析配置键: " + key);
+    }
+
+    /** 中文→英文翻译（利用 OfficialTranslations 反向索引） */
+    private String translateChinese(String zh) {
+        Map<String, List<String>> rev = OfficialTranslations.reverseMap();
+        if (rev.isEmpty()) return null;
+
+        List<String> names = rev.get(zh);
+        if (names != null && !names.isEmpty()) {
+            return names.get(0);
+        }
+
+        // 模糊匹配：找包含 zh 的中文键
+        for (Map.Entry<String, List<String>> entry : rev.entrySet()) {
+            if (entry.getKey().contains(zh) && !entry.getValue().isEmpty()) {
+                return entry.getValue().get(0);
+            }
+        }
+        return null;
+    }
+
+    // ===================== 应用堆叠数量 =====================
+
+    /** 获取物品的自定义堆叠上限，未配置返回 -1 */
+    public int getMaxStackSize(Material m) {
+        if (m == null) return -1;
+        Integer v = stackMap.get(m);
+        return v != null ? v : -1;
+    }
+
+    /**
+     * 对 ItemStack 应用自定义堆叠上限。
+     * 仅在配置了堆叠数量时才修改，避免副作用。
+     *
+     * @return true = 已修改；false = 未配置或无需修改
+     */
+    public boolean applyStackSize(ItemStack item) {
+        if (item == null || item.getType() == Material.AIR) return false;
+        int max = getMaxStackSize(item.getType());
+        if (max > 0 && item.getMaxStackSize() != max) {
+            ItemMeta meta = item.getItemMeta();
+            if (meta != null) {
+                meta.setMaxStackSize(max);
+                item.setItemMeta(meta);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // ===================== 事件监听 =====================
+
+    /**
+     * 玩家点击物品栏时触发懒加载 + 应用堆叠数量。
+     * LOWEST 优先级确保先于其它处理器执行。
+     */
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onInventoryClick(InventoryClickEvent e) {
+        if (!(e.getWhoClicked() instanceof Player)) return;
+
+        checkAndReload();
+
+        if (e.getClickedInventory().getHolder() instanceof Player) {
+            applyStackSize(e.getCurrentItem());
+        }
+        applyStackSize(e.getCursor());
+    }
+
+    /** 玩家拖拽物品时应用堆叠数量 */
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onInventoryDrag(InventoryDragEvent e) {
+        if (!(e.getWhoClicked() instanceof Player)) return;
+        checkAndReload();
+        // Paper 26.x 移除了 getNewContents()，改用 getNewItems()
+        java.util.Map<Integer, ItemStack> newItems = null;
+        try {
+            newItems = e.getNewItems();
+        } catch (Throwable t) {
+            try {
+                Object v = e.getClass().getMethod("getNewContents").invoke(e);
+                if (v instanceof java.util.Map) {
+                    @SuppressWarnings("unchecked")
+                    java.util.Map<Integer, ItemStack> m = (java.util.Map<Integer, ItemStack>) v;
+                    newItems = m;
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (newItems == null) return;
+        for (ItemStack item : newItems.values()) {
+            applyStackSize(item);
+        }
+    }
+
+    /** 玩家拾取地上物品时应用堆叠数量 */
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onItemPickup(EntityPickupItemEvent e) {
+        if (!(e.getEntity() instanceof Player)) return;
+        checkAndReload();
+        applyStackSize(e.getItem().getItemStack());
+    }
+
+    /** 玩家合成物品时应用堆叠数量 */
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onCraftItem(CraftItemEvent e) {
+        if (!(e.getWhoClicked() instanceof Player)) return;
+        checkAndReload();
+        // Paper 26.x: getResult() 返回 Event.Result<ItemStack>，旧版直接返回 ItemStack
+        Object resultObj;
+        try {
+            resultObj = e.getResult();
+        } catch (Throwable t) {
+            return;
+        }
+        if (resultObj == null) return;
+        ItemStack crafted = null;
+        if (resultObj instanceof ItemStack) {
+            crafted = (ItemStack) resultObj;
+        } else {
+            // Event.Result<ItemStack> → 取 .get()
+            try {
+                Object val = resultObj.getClass().getMethod("get").invoke(resultObj);
+                if (val instanceof ItemStack) {
+                    crafted = (ItemStack) val;
+                }
+            } catch (Throwable ignored) {}
+        }
+        applyStackSize(crafted);
+    }
+
+    // ===================== 调试 =====================
+
+    /** 获取当前配置映射（调试用） */
+    public Map<Material, Integer> getStackMap() {
+        return Collections.unmodifiableMap(stackMap);
+    }
+
+    /** 是否已加载 */
+    public boolean isLoaded() {
+        return loaded;
+    }
+}
