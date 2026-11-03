@@ -10,6 +10,7 @@ import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.inventory.CraftItemEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
@@ -423,9 +424,29 @@ public class StackConfigManager implements Listener {
         // 导致箱子里的 64 组苹果永远没有 max 组件，叠加上不去。
         // 点击事件在 LOWEST 优先级最先执行，meta 写完后
         // 服务端才执行实际的合并堆叠逻辑，因此生效。
-        boolean changed = applyStackSize(e.getCurrentItem());
-        changed |= applyStackSize(e.getCursor());
-        if (changed) logApplyThrottled(e.getCurrentItem(), e.getCursor());
+        //
+        // ★ 第74批：玩家背包(CraftInventoryPlayer)的 getCurrentItem() 返回
+        //   副本而非底层数组引用——改副本无效，服务端合并时读底层数组
+        //   （max=64）→ 背包里堆叠不上。箱子等容器返回引用，改即生效。
+        //   因此修改后必须显式 setItem() 写回槽位、setCursor() 写回光标。
+        Inventory clicked = e.getClickedInventory();
+        if (clicked == null) return; // 第67批 NPE 修复
+
+        boolean changed = false;
+
+        ItemStack current = e.getCurrentItem();
+        if (current != null && applyStackSize(current)) {
+            changed = true;
+            clicked.setItem(e.getRawSlot(), current);
+        }
+
+        ItemStack cursor = e.getCursor();
+        if (cursor != null && applyStackSize(cursor)) {
+            changed = true;
+            e.setCursor(cursor);
+        }
+
+        if (changed) logApplyThrottled(current, cursor);
     }
 
     /** 应用堆叠上限时记日志（30秒节流，防刷屏） */

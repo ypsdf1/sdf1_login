@@ -116,6 +116,10 @@ public class AIChatManager {
         boolean isCustom;  // true=自定义供应商(受自动补齐开关控制), false=内置供应商(总是拼接)
     }
 
+    // ★ 第74批：DeepSeek API key（用于联网搜索/抓取，与聊天 API 共用 key）
+    //   在 loadConfig 时自动从模型接口配置中提取 DeepSeek 供应商的 key
+    private String deepseekApiKey = "";
+
     public AIChatManager(Main plugin) {
         this.plugin = plugin;
         this.httpClient = HttpClient.newBuilder()
@@ -442,6 +446,14 @@ public class AIChatManager {
                 continue;
             }
 
+            // ★ 第74批：自动提取 DeepSeek API key（用于联网搜索/抓取）
+            //   DeepSeek Search/Fetch API 与聊天 API 共用同一个 key
+            //   只需检查 baseUrl 是否包含 api.deepseek.com
+            if (deepseekApiKey.isEmpty() && baseUrl.contains("api.deepseek.com") && !apiKey.isEmpty()) {
+                deepseekApiKey = apiKey;
+                if (!quiet) plugin.getLogger().info("[AI聊天-Agent] 已提取 DeepSeek API key，联网搜索可用");
+            }
+
             // 存储原始 baseUrl（尾斜杠统一在发送时按自动补齐开关处理）
             ModelEndpoint endpoint = new ModelEndpoint();
             endpoint.baseUrl = baseUrl;
@@ -765,7 +777,9 @@ public class AIChatManager {
 
         // 构建请求体
         String systemPrompt = buildSystemPrompt();
-        String jsonBody = buildChatRequest(modelFull, systemPrompt, prompt, endpoint.maxToken);
+        // ★ 第74批：agent 工具说明追加到 systemPrompt
+        String agentPrompt = buildAgentPrompt();
+        String jsonBody = buildChatRequest(modelFull, systemPrompt + "\n" + agentPrompt, prompt, endpoint.maxToken);
         String requestUrl = buildRequestUrl(endpoint);
 
         // ★ 400调试日志：请求发出前打印完整信息
@@ -862,6 +876,64 @@ public class AIChatManager {
                     player.sendMessage("§c[AI聊天] §f响应解析失败");
                 }
                 return;
+            }
+
+            // ★ 第74批：agent 工具调用循环
+            //   模型回复含 "TOOL:SEARCH:关键词" 标记 → 联网搜索 → 追加结果再请求一次
+            //   模型回复含 "TOOL:FETCH:URL" 标记 → 抓取该页面 → 追加内容再请求一次
+            //   最多循环 2 轮，防止死循环
+            int agentRound = 0;
+            while (agentRound < 2) {
+                ToolCall call = extractToolCall(reply);
+                if (call == null) break;
+
+                plugin.getLogger().info("[AI聊天-Agent] 第" + (agentRound + 1) + "轮工具调用: " + call.type + " \"" + call.arg + "\"");
+                String toolResults;
+                if (call.type == ToolCall.Type.FETCH) {
+                    toolResults = WebSearchTool.fetchUrl(call.arg, deepseekApiKey);
+                } else {
+                    toolResults = WebSearchTool.search(call.arg, deepseekApiKey);
+                }
+                if (toolResults == null) {
+                    plugin.getLogger().info("[AI聊天-Agent] 工具调用无结果，告知模型无法获取");
+                    reply = reply.replace("TOOL:" + call.type.name() + ":" + call.arg, "");
+                    // 追加说明让模型知道工具调用失败了，基于"不知道"回答
+                    reply = reply + "\n（系统提示：联网查询未获取到相关信息，请如实告知玩家你不知道。）";
+                    break;
+                }
+
+                plugin.getLogger().info("[AI聊天-Agent] 工具结果: " + toolResults.substring(0, Math.min(100, toolResults.length())) + "...");
+
+                // 构建第二轮请求：原问题 + 工具结果 + 让模型基于结果回答
+                String toolLabel = call.type == ToolCall.Type.FETCH ? "联网抓取结果" : "联网搜索结果";
+                String followUpPrompt = "【玩家原始问题】\n" + prompt
+                        + "\n\n【" + toolLabel + "】\n" + toolResults
+                        + "\n\n请基于以上信息回答玩家的问题。如果信息不相关，就如实说不知道。";
+                String followUpJson = buildChatRequest(finalModelFull, systemPrompt + "\n" + agentPrompt, followUpPrompt, endpoint.maxToken);
+
+                try {
+                    HttpRequest followUp = HttpRequest.newBuilder()
+                            .uri(URI.create(requestUrl))
+                            .header("Content-Type", "application/json; charset=utf-8")
+                            .header("Authorization", "Bearer " + endpoint.apiKey)
+                            .POST(HttpRequest.BodyPublishers.ofString(followUpJson, StandardCharsets.UTF_8))
+                            .timeout(Duration.ofSeconds(60))
+                            .build();
+
+                    HttpResponse<String> followUpResp = httpClient.send(followUp, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    if (followUpResp.statusCode() != 200) {
+                        plugin.getLogger().warning("[AI聊天-Agent] 第" + (agentRound + 1) + "轮请求失败: HTTP " + followUpResp.statusCode());
+                        break;
+                    }
+                    String followUpReply = parseChatResponse(followUpResp.body());
+                    if (followUpReply == null) break;
+                    // 过滤掉回复中可能残留的标记
+                    reply = followUpReply.replaceAll("TOOL:(SEARCH|FETCH):.*", "").trim();
+                } catch (Exception e) {
+                    plugin.getLogger().warning("[AI聊天-Agent] 第" + (agentRound + 1) + "轮请求异常: " + e.getMessage());
+                    break;
+                }
+                agentRound++;
             }
 
             // ★ 第69批-问题2：回复输出守卫（双保险），拦截代码块/破甲泄露
@@ -973,6 +1045,10 @@ public class AIChatManager {
         sb.append("   现实人物、其它平台的玩家名），一律当作「本服务器之外的事」婉拒，\n");
         sb.append("   不要猜测它的含义、不要尝试解释。例如玩家问「nighx是什么意思」，\n");
         sb.append("   你只回答「我不认识这些外面的词呢，咱们聊聊服务器里的事？」\n");
+        sb.append("7. ★ 知识诚实（防止编造）★ 游戏里的细节（合成配方、方块用途、版本变化、\n");
+        sb.append("   模组玩法等），你如果不确定，绝对不要凭记忆编造一个看似合理的答案。\n");
+        sb.append("   不确定时，你可以使用工具标记（见下方工具调用说明）联网查询后再回答，\n");
+        sb.append("   或者直接说「这个我还不太清楚」。编造错误信息比承认不知道糟糕得多。");
 
         // ★ 第67批：安全约束（防破甲/防代码输出）
         sb.append("\n【安全约束】\n");
@@ -984,6 +1060,76 @@ public class AIChatManager {
           .append("的口吻交流，不脱离角色。\n");
 
         return sb.toString();
+    }
+
+    /**
+     * ★ 第74批：agent 工具说明（追加到 systemPrompt）。
+     * <p>
+     * 告知模型：遇到不确定的游戏细节时，可以在回复开头加特殊标记，
+     * 系统会自动联网搜索/抓取并把结果回传，然后重新请求一次让模型基于结果回答。
+     */
+    private String buildAgentPrompt() {
+        return "\n【工具调用（第74批）】\n"
+                + "如果你不确定某个游戏细节（比如某个方块的合成配方、某个版本新增的内容、\n"
+                + "某个模组的玩法），不要凭记忆编造。你可以在回复开头加上特殊标记：\n"
+                + "TOOL:SEARCH:搜索关键词\n"
+                + "系统会自动联网搜索，把结果回传给你，你再基于搜索结果回答。\n"
+                + "如果你知道一个具体网页地址想读全文，可以用：\n"
+                + "TOOL:FETCH:https://example.com\n"
+                + "系统会抓取该页面内容返回给你。\n"
+                + "注意：\n"
+                + "1. 只有你确实不确定、怕答错的时候才用这些标记。\n"
+                + "2. 日常聊天、你确定的事、拒答外部话题时，不要用这些标记。\n"
+                + "3. 标记格式必须严格是 TOOL:SEARCH:关键词 或 TOOL:FETCH:URL。\n"
+                + "4. 如果搜索/抓取也找不到答案，就老实告诉玩家「这个我还不太清楚」，\n"
+                + "   绝对不要编造。";
+    }
+
+    /**
+     * ★ 第74批：agent 工具调用描述。
+     * type=SEARCH → arg=搜索关键词；type=FETCH → arg=URL
+     */
+    static class ToolCall {
+        enum Type { SEARCH, FETCH }
+        Type type;
+        String arg;
+        ToolCall(Type type, String arg) { this.type = type; this.arg = arg; }
+    }
+
+    /**
+     * ★ 第74批：从模型回复中提取 TOOL:SEARCH: 或 TOOL:FETCH: 标记。
+     *
+     * @return ToolCall 对象；无标记返回 null
+     */
+    private ToolCall extractToolCall(String reply) {
+        if (reply == null) return null;
+
+        // 优先匹配 FETCH（含 URL 特征），再匹配 SEARCH
+        // TOOL:FETCH:https://...
+        int fetchIdx = reply.indexOf("TOOL:FETCH:");
+        if (fetchIdx >= 0) {
+            String after = reply.substring(fetchIdx + "TOOL:FETCH:".length()).trim();
+            int newline = after.indexOf('\n');
+            if (newline >= 0) after = after.substring(0, newline).trim();
+            after = after.replaceAll("[。，、！？.!?,)$\\]]$", "").trim();
+            // URL 校验：必须含 http
+            if (after.startsWith("http") && after.length() <= 2000) {
+                return new ToolCall(ToolCall.Type.FETCH, after);
+            }
+        }
+
+        // TOOL:SEARCH:关键词
+        int idx = reply.indexOf("TOOL:SEARCH:");
+        if (idx >= 0) {
+            String after = reply.substring(idx + "TOOL:SEARCH:".length()).trim();
+            int newline = after.indexOf('\n');
+            if (newline >= 0) after = after.substring(0, newline).trim();
+            after = after.replaceAll("[。，、！？.!?,]$", "").trim();
+            if (!after.isEmpty() && after.length() <= 100) {
+                return new ToolCall(ToolCall.Type.SEARCH, after);
+            }
+        }
+        return null;
     }
 
     /**
@@ -1488,7 +1634,7 @@ public class AIChatManager {
             //   状态变化（失败→成功 或 成功→失败）时记一条恢复/告警
 
             // 异步发送
-            String systemPrompt = buildSystemPrompt();
+            String systemPrompt = buildSystemPrompt() + "\n" + buildAgentPrompt();
             String jsonBody = buildChatRequest(defaultModelFull, systemPrompt, prompt, endpoint.maxToken);
             String requestUrl = buildRequestUrl(endpoint);
 
