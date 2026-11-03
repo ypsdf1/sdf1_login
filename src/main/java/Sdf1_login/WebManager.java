@@ -2344,7 +2344,7 @@ public class WebManager {
                     timersBCPaused = true;  // ★ 全员下线：暂停Timer B/C
                     lastOnlineCheckTime = System.currentTimeMillis();
                     syncAfterAllOffline = true;
-                    plugin.getLogger().info("[合并C] ★ 全员下线，Timer B/C已暂停，仅保留Timer A(注册登录)");
+                    plugin.getLogger().warning("[合并C] ★ 全员下线，Timer B/C/D/E已暂停，仅保留Timer A(注册登录)");
                 } else if (syncAfterAllOffline && !lastSyncDone && (System.currentTimeMillis() - lastOnlineCheckTime > 60000)) {
                     allPlayersOffline = false;
                     syncAfterAllOffline = false;

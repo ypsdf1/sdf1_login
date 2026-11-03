@@ -418,12 +418,27 @@ public class StackConfigManager implements Listener {
 
         checkAndReload();
 
-        // 创意模式槽位点击时 getClickedInventory() 可能返回 null
-        org.bukkit.inventory.Inventory clicked = e.getClickedInventory();
-        if (clicked != null && clicked.getHolder() instanceof Player) {
-            applyStackSize(e.getCurrentItem());
+        // ★ 第71批：无条件对点击槽位应用（含箱子等容器）。
+        // 旧逻辑只对玩家背包(getHolder() instanceof Player)应用，
+        // 导致箱子里的 64 组苹果永远没有 max 组件，叠加上不去。
+        // 点击事件在 LOWEST 优先级最先执行，meta 写完后
+        // 服务端才执行实际的合并堆叠逻辑，因此生效。
+        boolean changed = applyStackSize(e.getCurrentItem());
+        changed |= applyStackSize(e.getCursor());
+        if (changed) logApplyThrottled(e.getCurrentItem(), e.getCursor());
+    }
+
+    /** 应用堆叠上限时记日志（30秒节流，防刷屏） */
+    private long lastApplyLog = 0;
+    private void logApplyThrottled(ItemStack... items) {
+        long now = System.currentTimeMillis();
+        if (now - lastApplyLog < 30000) return;
+        lastApplyLog = now;
+        StringBuilder sb = new StringBuilder("[物品堆叠] 已应用上限: ");
+        for (ItemStack it : items) {
+            sb.append(it == null ? "无" : it.getType().name() + "(max=" + it.getMaxStackSize() + ")").append(' ');
         }
-        applyStackSize(e.getCursor());
+        plugin.getLogger().info(sb.toString());
     }
 
     /** 玩家拖拽物品时应用堆叠数量 */
