@@ -11,6 +11,7 @@ target/
 .idea/libraries/
 *.iws
 *.iml
+.idea/
 *.ipr
 
 ### Eclipse ###
@@ -118,11 +119,19 @@ test.*
 # 屏蔽全部部署脚本(wb用)
 *.py
 # 屏蔽其它文件
-*.md
+/*.md
 # 过滤readme和配置文件
 !readme.md
+# 先放行 resources 文件夹本身（只是允许Git进去看，不等于放行里面文件）
+!/src/main/resources/
 # 屏蔽暂未开发的文件
-/src/main/resources/**/*
+/src/main/resources/*
 # 解封时，一个一个单独解，上面整个目录屏蔽的不解，以便提前把所需的文件丢在这里
 # openai资源文件已启用（第58批 AI聊天功能）
-!src/main/resources/openai/**/*
+!/src/main/resources/openai/
+!/src/main/resources/openai/**
+# 物品堆叠和玩家消息记录解封开始实现
+!/src/main/resources/playermsg/
+!/src/main/resources/playermsg/**
+!/src/main/resources/物品堆叠修改/
+!/src/main/resources/物品堆叠修改/**

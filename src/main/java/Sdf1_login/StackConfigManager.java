@@ -134,16 +134,20 @@ public class StackConfigManager implements Listener {
                 return;
             }
 
-            // 配置在「配置示范」键下（嵌套对象）
-            JsonObject config示范 = rootObj.getAsJsonObject("配置示范");
-            if (config示范 == null) {
-                config示范 = rootObj;
-            }
-
-            for (Map.Entry<String, JsonElement> entry : config示范.entrySet()) {
+            // ★ 第67批修复：跳过模板/元数据键，只解析实际物品配置
+            // 模板键包括：配置示范、示例内容、物品堆叠映射、食用方法、规范格式、example 等
+            // 实际配置是顶层键值对（键=物品名，值=数量）
+            for (Map.Entry<String, JsonElement> entry : rootObj.entrySet()) {
                 String key = entry.getKey();
                 JsonElement val = entry.getValue();
+
+                // 跳过元数据/模板键
+                if (isMetadataKey(key)) continue;
+                // 跳过非基本类型（对象/数组通常是模板）
                 if (!val.isJsonPrimitive()) continue;
+                // 跳过非数字值
+                if (!val.getAsJsonPrimitive().isNumber()) continue;
+
                 int stackSize = val.getAsInt();
                 newRaw.put(key, stackSize);
                 resolveAndAdd(key, stackSize, newMap);
@@ -196,6 +200,20 @@ public class StackConfigManager implements Listener {
 
         String jsonStr = content.substring(contentStart + 1, jsonEnd).trim();
         return new Gson().fromJson(jsonStr, JsonObject.class);
+    }
+
+    /**
+     * 判断是否为元数据/模板键（非实际物品配置）。
+     * 这些键的值是字符串说明或嵌套对象，不应被当作物品名解析。
+     */
+    private boolean isMetadataKey(String key) {
+        return key.equals("配置示范")
+                || key.equals("示例内容")
+                || key.equals("物品堆叠映射")
+                || key.equals("食用方法")
+                || key.equals("规范格式")
+                || key.equals("example")
+                || key.equals("玩家消息记录复盘");
     }
 
     // ===================== 键名解析 =====================
@@ -320,7 +338,9 @@ public class StackConfigManager implements Listener {
 
         checkAndReload();
 
-        if (e.getClickedInventory().getHolder() instanceof Player) {
+        // 创意模式槽位点击时 getClickedInventory() 可能返回 null
+        org.bukkit.inventory.Inventory clicked = e.getClickedInventory();
+        if (clicked != null && clicked.getHolder() instanceof Player) {
             applyStackSize(e.getCurrentItem());
         }
         applyStackSize(e.getCursor());
