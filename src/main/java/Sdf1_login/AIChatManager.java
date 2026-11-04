@@ -1269,6 +1269,11 @@ public class AIChatManager {
     private String sanitizeReply(String reply) {
         if (reply == null || reply.isEmpty()) return reply;
         String r = reply.trim();
+        // ★ 第84批：trim 后为空（纯空白/换行/空格）→ 返回婉拒，不广播空白
+        if (r.isEmpty()) {
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复为纯空白，拦截");
+            return fallbackDodge();
+        }
 
         // 1. 代码围栏（强信号，一定是破甲了）
         if (r.contains("```")) {
@@ -1469,9 +1474,15 @@ public class AIChatManager {
                     JsonObject first = choices.get(0).getAsJsonObject();
                     if (first.has("message")) {
                         JsonObject message = first.getAsJsonObject("message");
-                        if (message.has("content")) {
-                            return message.get("content").getAsString();
+                    if (message.has("content")) {
+                        String content = message.get("content").getAsString();
+                        if (content != null && !content.trim().isEmpty()) {
+                            return content;
                         }
+                        // ★ 第84批：content 为空/空白 → 返回 null，让上层走失败分支
+                        plugin.getLogger().warning("[AI聊天] 模型返回空 content，忽略");
+                        return null;
+                    }
                     }
                 }
             }
