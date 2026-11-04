@@ -1653,6 +1653,9 @@ public class ConfigManager {
             if (!mergeJsonMissing(root, tplEl.getAsJsonObject(), "", added)) {
                 return false; // 无缺失键，幂等
             }
+            // ★ 第77批修复（#353）：缺失键插入后按模板顺序重排，
+            //   否则新键追加到末尾而非模板对应位置
+            reorderToTemplateOrder(root, tplEl.getAsJsonObject());
             // ① 备份原文件 → .bak 并逐字节校验（失败=取消，原文件不动）
             File bak = new File(file.getParentFile(), file.getName() + ".bak");
             java.nio.file.Files.copy(file.toPath(), bak.toPath(),
@@ -1694,6 +1697,47 @@ public class ConfigManager {
         } catch (Exception e) {
             logger.warning("[" + label + "] JSON 配置升级异常（已跳过，保持原文件）: " + e.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * ★ 第77批修复（#353）：按模板键顺序重排 target 的顶层键。
+     * <p>
+     * mergeJsonMissing 用 target.add() 插入缺失键，Gson JsonObject
+     * 底层是 LinkedHashMap，add() 把新键追加到末尾而非模板对应位置。
+     * 此方法在 mergeJsonMissing 之后调用，按模板顺序重建 JsonObject。
+     * <p>
+     * 只重排顶层键（不递归到子对象），因为子对象内部的键顺序不影响
+     * 功能——只有顶层键顺序影响用户阅读。
+     *
+     * @param target 已补入缺失键的对象（会被重建）
+     * @param tpl    模板对象（提供键顺序）
+     */
+    private void reorderToTemplateOrder(com.google.gson.JsonObject target,
+                                        com.google.gson.JsonObject tpl) {
+        com.google.gson.JsonObject reordered = new com.google.gson.JsonObject();
+        // 先按模板顺序放入模板中存在的键
+        for (Map.Entry<String, com.google.gson.JsonElement> en : tpl.entrySet()) {
+            String k = en.getKey();
+            if (k.startsWith("#")) continue;
+            com.google.gson.JsonElement have = target.get(k);
+            if (have != null) {
+                reordered.add(k, have);
+            }
+        }
+        // 再放入 target 中存在但模板中没有的键（用户自定义键保留）
+        for (Map.Entry<String, com.google.gson.JsonElement> en : target.entrySet()) {
+            String k = en.getKey();
+            if (!reordered.has(k)) {
+                reordered.add(k, en.getValue());
+            }
+        }
+        // 清空原 target 并写入重排后的内容
+        for (String key : new java.util.ArrayList<>(target.keySet())) {
+            target.remove(key);
+        }
+        for (Map.Entry<String, com.google.gson.JsonElement> en : reordered.entrySet()) {
+            target.add(en.getKey(), en.getValue());
         }
     }
 

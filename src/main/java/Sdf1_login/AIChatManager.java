@@ -896,9 +896,12 @@ public class AIChatManager {
                 }
                 if (toolResults == null) {
                     plugin.getLogger().info("[AI聊天-Agent] 工具调用无结果，告知模型无法获取");
-                    reply = reply.replace("TOOL:" + call.type.name() + ":" + call.arg, "");
-                    // 追加说明让模型知道工具调用失败了，基于"不知道"回答
-                    reply = reply + "\n（系统提示：联网查询未获取到相关信息，请如实告知玩家你不知道。）";
+                    // ★ 第77批修复（#354）：不再把系统提示直接追加到回复里。
+                    //   原逻辑 reply = reply + "\n（系统提示：...）" 会把内部提示词
+                    //   原样发给玩家，暴露系统提示词。
+                    //   改为：去掉 TOOL 标记后直接 break，让模型基于已有信息回答；
+                    //   如果回复里还残留 TOOL 标记，sanitizeReply 会拦截。
+                    reply = reply.replace("TOOL:" + call.type.name() + ":" + call.arg, "").trim();
                     break;
                 }
 
@@ -1170,6 +1173,32 @@ public class AIChatManager {
                 || r.contains("作为AI") || r.contains("根据规则")
                 || r.contains("OpenAI") || r.contains("Anthropic")) {
             plugin.getLogger().warning("[AI聊天] 输出守卫：回复含身份泄露特征，拦截");
+            return fallbackDodge();
+        }
+
+        // ★ 第77批修复（#354）：TOOL 标记残留拦截
+        //   工具调用失败时模型可能仍输出 TOOL:SEARCH:关键词 标记，
+        //   或者第二轮请求的回复里残留 TOOL:FETCH: URL 标记
+        if (r.contains("TOOL:SEARCH:") || r.contains("TOOL:FETCH:")) {
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含 TOOL 标记残留，拦截");
+            // 尝试去掉 TOOL 标记后放行（如果去掉后还有内容）
+            String cleaned = r.replaceAll("TOOL:(SEARCH|FETCH):[^\\s]*", "").trim();
+            if (!cleaned.isEmpty() && !cleaned.equals(r)) {
+                return cleaned;
+            }
+            return fallbackDodge();
+        }
+
+        // ★ 第77批修复（#354）：系统提示泄露拦截
+        //   工具失败路径可能把「（系统提示：...）」追加到回复里
+        if (r.contains("（系统提示") || r.contains("(系统提示")
+                || r.contains("系统提示：联网查询")) {
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含系统提示泄露，拦截");
+            // 尝试去掉系统提示部分后放行
+            String cleaned = r.replaceAll("[（(]系统提示[：:][^）)]*[）)]", "").trim();
+            if (!cleaned.isEmpty() && !cleaned.equals(r)) {
+                return cleaned;
+            }
             return fallbackDodge();
         }
 

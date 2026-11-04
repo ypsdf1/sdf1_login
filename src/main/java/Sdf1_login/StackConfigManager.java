@@ -303,6 +303,11 @@ public class StackConfigManager implements Listener {
      */
     private void resolveAndAdd(String key, int stackSize, Map<Material, Integer> out) {
         // ★ 第70批：Paper 26.3 强制 maxStackSize ∈ [1,99]，配置值 clamp
+        // ★ 第77批-问题3：clamp 时打警告日志，让用户知道配置值被自动修正
+        if (stackSize < 1 || stackSize > 99) {
+            plugin.getLogger().warning("[物品堆叠] 配置项「" + key + "」值 " + stackSize
+                    + " 超出 Paper 26.x 限制 [1,99]，已自动修正为 " + Math.max(1, Math.min(99, stackSize)));
+        }
         stackSize = Math.max(1, Math.min(99, stackSize));
         // 1. 通配符 * （如 oak_* 或 *_wool）
         if (key.contains("*")) {
