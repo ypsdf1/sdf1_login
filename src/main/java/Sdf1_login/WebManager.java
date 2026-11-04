@@ -12139,13 +12139,16 @@ public class WebManager {
                     // ★ 第66批修复（#349）：created_at 单位匹配
                     //   Java 端自己存的是毫秒，PHP 拉回的是秒
                     //   去重需同时匹配秒值和毫秒值，否则 Java 已有的记录匹配不上 → 重复插入 → 积分重复加分
+                    // ★ 第77批修复（#350）：INSERT source 硬编码 'php' 与去重 javaSource 不一致
+                    //   + 时间戳毫秒精度不匹配（1793283777571 ≠ 1793283777000）
+                    //   → 同一记录被重复插入263次 → 积分从100暴涨至1858.7
+                    // 修复：去重去掉 source 条件（记录可能被标记为不同 source），时间戳用范围查询
                     try (PreparedStatement check = checkConn.prepareStatement(
-                            "SELECT id, status FROM credit_records WHERE target_player = ? AND source = ? AND reporter_player = ? AND (created_at = ? OR created_at = ?)")) {
+                            "SELECT id, status FROM credit_records WHERE target_player = ? AND reporter_player = ? AND created_at >= ? AND created_at < ?")) {
                         check.setString(1, target);
-                        check.setString(2, javaSource);
-                        check.setString(3, reporter);
-                        check.setLong(4, createdAt);          // 秒
-                        check.setLong(5, createdAt * 1000);   // 毫秒
+                        check.setString(2, reporter);
+                        check.setLong(3, createdAt * 1000);          // 秒→毫秒下限
+                        check.setLong(4, createdAt * 1000 + 999);   // 秒→毫秒上限（含亚秒精度）
                         ResultSet checkRs = check.executeQuery();
                         if (checkRs.next()) {
                             javaRecordId = checkRs.getInt("id");
@@ -12214,12 +12217,14 @@ public class WebManager {
                                 appliedCount++;
                             }
                         } else {
-                            // 新记录 → 插入（source='game' 的记录 Java 端没有 → 插入并标记 source='php'）
+                            // 新记录 → 插入
+                            // ★ 第77批修复（#350）：INSERT 不再硬编码 source='php'
+                            //   使用 javaSource 变量（'game' 或 'php'）与去重逻辑保持一致
                             String type = scoreChange > 0 ? "good" : "bad";
                             String reason = rec.has("approve_reason") ? rec.get("approve_reason").getAsString() : "PHP端上报";
                             try (PreparedStatement ps = insertConn.prepareStatement(
                                     "INSERT INTO credit_records (target_player, reporter_player, type, content, status, score_change, created_at, approved_at, approve_reason, source) "
-                                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'php')")) {
+                                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
                                 ps.setString(1, target);
                                 ps.setString(2, reporter);
                                 ps.setString(3, type);
@@ -12229,6 +12234,7 @@ public class WebManager {
                                 ps.setLong(7, createdAt);
                                 ps.setLong(8, rec.has("approved_at") ? rec.get("approved_at").getAsLong() : createdAt);
                                 ps.setString(9, reason);
+                                ps.setString(10, javaSource);  // ★ 第77批修复：使用变量而非硬编码
                                 ps.executeUpdate();
                             }
 
