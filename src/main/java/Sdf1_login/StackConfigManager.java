@@ -57,6 +57,9 @@ public class StackConfigManager implements Listener {
     /** 是否已完成首次加载 */
     private boolean loaded = false;
 
+    /** ★ 第83批：JSON 语法错误仅首条警告，JSON 恢复正常后重置 */
+    private boolean jsonErrorWarned = false;
+
     public StackConfigManager(Main plugin) {
         this.plugin = plugin;
         this.configFile = new File(plugin.getDataFolder(), "物品堆叠修改/item.md");
@@ -278,7 +281,16 @@ public class StackConfigManager implements Listener {
         if (jsonEnd < 0) return null;
 
         String jsonStr = content.substring(contentStart + 1, jsonEnd).trim();
-        return new Gson().fromJson(jsonStr, JsonObject.class);
+        try {
+            return new Gson().fromJson(jsonStr, JsonObject.class);
+        } catch (Exception e) {
+            // ★ 第83批：JSON 语法错误不持续报错，仅首条警告
+            if (!jsonErrorWarned) {
+                plugin.getLogger().warning("[物品堆叠] JSON 解析失败，降级解析 MD 表格: " + e.getMessage());
+                jsonErrorWarned = true;
+            }
+            return null;
+        }
     }
 
     /**

@@ -12136,19 +12136,18 @@ public class WebManager {
                     String javaStatus = "";
                     String javaSource = "php"; // web/admin → php, game → game
                     if ("game".equals(source)) javaSource = "game";
-                    // ★ 第66批修复（#349）：created_at 单位匹配
-                    //   Java 端自己存的是毫秒，PHP 拉回的是秒
-                    //   去重需同时匹配秒值和毫秒值，否则 Java 已有的记录匹配不上 → 重复插入 → 积分重复加分
-                    // ★ 第77批修复（#350）：INSERT source 硬编码 'php' 与去重 javaSource 不一致
-                    //   + 时间戳毫秒精度不匹配（1793283777571 ≠ 1793283777000）
-                    //   → 同一记录被重复插入263次 → 积分从100暴涨至1858.7
-                    // 修复：去重去掉 source 条件（记录可能被标记为不同 source），时间戳用范围查询
+                    // ★ 第78批修复（#351）：去重同时匹配秒值和毫秒范围
+                    //   Java 端 INSERT 时存的是 PHP 返回的秒值 createdAt
+                    //   但去重只查 createdAt*1000 ~ createdAt*1000+999（毫秒范围）
+                    //   秒值不在毫秒范围内 → 去重永远失败 → 每轮重复插入 → 积分暴涨
+                    //   修复：同时匹配 created_at = 秒值 或 created_at 在毫秒范围内
                     try (PreparedStatement check = checkConn.prepareStatement(
-                            "SELECT id, status FROM credit_records WHERE target_player = ? AND reporter_player = ? AND created_at >= ? AND created_at < ?")) {
+                            "SELECT id, status FROM credit_records WHERE target_player = ? AND reporter_player = ? AND (created_at = ? OR (created_at >= ? AND created_at < ?))")) {
                         check.setString(1, target);
                         check.setString(2, reporter);
-                        check.setLong(3, createdAt * 1000);          // 秒→毫秒下限
-                        check.setLong(4, createdAt * 1000 + 999);   // 秒→毫秒上限（含亚秒精度）
+                        check.setLong(3, createdAt);                 // 秒值（PHP返回的）
+                        check.setLong(4, createdAt * 1000);          // 毫秒下限
+                        check.setLong(5, createdAt * 1000 + 999);    // 毫秒上限（含亚秒精度）
                         ResultSet checkRs = check.executeQuery();
                         if (checkRs.next()) {
                             javaRecordId = checkRs.getInt("id");
@@ -12222,6 +12221,17 @@ public class WebManager {
                             //   使用 javaSource 变量（'game' 或 'php'）与去重逻辑保持一致
                             String type = scoreChange > 0 ? "good" : "bad";
                             String reason = rec.has("approve_reason") ? rec.get("approve_reason").getAsString() : "PHP端上报";
+                            // ★ 第78批修复（#351）：PHP 端 admin_adjust_score 写 records 时 approved_at=0
+                            //   Java 端插入后应用积分，必须设置 approved_at=当前时间戳
+                            //   否则下轮同步时 approved_at=0 → 判定"未应用" → 重复应用 → 积分暴涨
+                            long javaApprovedAt = rec.has("approved_at") ? rec.get("approved_at").getAsLong() : 0;
+                            if (javaApprovedAt <= 0 && "approved".equals(phpStatus) && scoreChange != 0) {
+                                // PHP 端 approved_at=0 但 status=approved → Java 端即将应用积分
+                                // 设置 approved_at=当前毫秒时间戳，标记"已应用"
+                                javaApprovedAt = System.currentTimeMillis();
+                            } else if (javaApprovedAt <= 0) {
+                                javaApprovedAt = createdAt;
+                            }
                             try (PreparedStatement ps = insertConn.prepareStatement(
                                     "INSERT INTO credit_records (target_player, reporter_player, type, content, status, score_change, created_at, approved_at, approve_reason, source) "
                                     + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
@@ -12232,7 +12242,7 @@ public class WebManager {
                                 ps.setString(5, phpStatus);
                                 ps.setDouble(6, scoreChange);
                                 ps.setLong(7, createdAt);
-                                ps.setLong(8, rec.has("approved_at") ? rec.get("approved_at").getAsLong() : createdAt);
+                                ps.setLong(8, javaApprovedAt);
                                 ps.setString(9, reason);
                                 ps.setString(10, javaSource);  // ★ 第77批修复：使用变量而非硬编码
                                 ps.executeUpdate();

@@ -394,7 +394,7 @@ public class CreditManager {
             ps.setString(2, type);
             ps.setString(3, reason);
             ps.setDouble(4, amount);
-            ps.setString(5, java.time.LocalDateTime.now().toString());
+            ps.setLong(5, System.currentTimeMillis()); // 修复：Unix时间戳（毫秒），不是 LocalDateTime.toString()
             ps.executeUpdate();
             ps.close();
         } catch (Exception e) {
@@ -1666,6 +1666,30 @@ public class CreditManager {
                         sender.sendMessage("§7用法: /credits user <玩家名> [give/remove <数值> [备注]]");
                         return true;
                     }
+                }
+
+                // ★ /credits user clear <玩家名> — 管理员清空积分归零到初始值
+                if (arg1.equals("clear")) {
+                    if (args.length < 3) {
+                        sender.sendMessage("§c用法: /credits user clear <玩家名>");
+                        return true;
+                    }
+                    boolean isAdmin;
+                    if (sender instanceof Player) {
+                        isAdmin = plugin.isAdmin((Player) sender);
+                    } else {
+                        isAdmin = true; // 控台默认有权限
+                    }
+                    if (!isAdmin) {
+                        sender.sendMessage("§c§l[信誉积分] §c权限不足");
+                        return true;
+                    }
+                    String clearTarget = args[2];
+                    double oldScore = getScore(clearTarget);
+                    setScore(clearTarget, DEFAULT_INIT_SCORE);
+                    sender.sendMessage("§d§l[信誉积分] §f已将 " + clearTarget + " 的积分从 §e" + formatScore(oldScore)
+                            + " §7重置为初始值 §e" + DEFAULT_INIT_SCORE);
+                    return true;
                 }
 
                 // /credits user <玩家名> [give/remove <数值> [备注>] — 查积分或快捷加减分
