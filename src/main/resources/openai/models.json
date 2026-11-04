@@ -55,6 +55,8 @@
           "key请填写deepseek的apikey。",
           "deepseek的api会产生计费。一口价：1000次成功5块",
           "抓取失败/错误时暂不计费",
+          "自动切换：使用内置deepseek供应商→自动使用deepseek的抓取服务",
+          "使用其它供应商、自定义的则读取type值",
           "具体费用请留意deepseek官网动态",
           "此费用由deepseek公司收取，与插件无关",
           "介意者请留空type"

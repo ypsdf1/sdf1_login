@@ -1762,8 +1762,12 @@ public class AIChatManager {
             // ★ 日志静默：正常触发不打印"触发自动互动"，只在失败时记一条简要错误
             //   状态变化（失败→成功 或 成功→失败）时记一条恢复/告警
 
-            // 异步发送
-            String systemPrompt = buildSystemPrompt() + "\n" + buildAgentPrompt();
+            // 异步发送（自动抛题：建议模型直接抛题，仅在必要时才调用工具）
+            String systemPrompt = buildSystemPrompt() + "\n" + buildAgentPrompt()
+                    + "\n\n【自动抛题引导】\n"
+                    + "你是主动抛话题带动气氛的角色。请优先基于你的训练知识、服务器人设和 Minecraft 主题直接抛出有趣的话题，\n"
+                    + "不需要调用联网搜索工具。只有在玩家讨论的内容确实超出你的知识范围时，才考虑调用工具查询。\n"
+                    + "直接抛题能节省时间和费用，让互动更自然流畅。";
             String jsonBody = buildChatRequest(defaultModelFull, systemPrompt, prompt, endpoint.maxToken);
             String requestUrl = buildRequestUrl(endpoint);
 
@@ -1837,6 +1841,7 @@ public class AIChatManager {
 
                 String reply = parseChatResponse(response.body());
                 if (reply != null) {
+                    reply = sanitizeReply(reply);
                     Bukkit.broadcastMessage("§d§l[AI] §f" + reply);
                     recordIssue("[自动] " + prompt.substring(0, Math.min(100, prompt.length())), reply,
                             "system", defaultModelFull, 200, null);
