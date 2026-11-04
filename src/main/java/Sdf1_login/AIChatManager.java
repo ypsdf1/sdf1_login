@@ -541,6 +541,14 @@ public class AIChatManager {
         return null;
     }
 
+    /** 找第一个空白字符位置（空格/换行/制表符） */
+    private static int indexOfWhitespace(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isWhitespace(s.charAt(i))) return i;
+        }
+        return -1;
+    }
+
     /**
      * 从字符串中提取 token：中文段 + 英文/数字段。
      * "讯飞maas" → [讯飞, maas]
@@ -901,7 +909,8 @@ public class AIChatManager {
                     //   原样发给玩家，暴露系统提示词。
                     //   改为：去掉 TOOL 标记后直接 break，让模型基于已有信息回答；
                     //   如果回复里还残留 TOOL 标记，sanitizeReply 会拦截。
-                    reply = reply.replace("TOOL:" + call.type.name() + ":" + call.arg, "").trim();
+                    // ★ 第77批-新bug：用 regex 替换，覆盖 arg 含中文/空格/特殊字符的情况
+                    reply = reply.replaceAll("TOOL:" + call.type.name() + ":[^\\s]*", "").trim();
                     break;
                 }
 
@@ -930,8 +939,9 @@ public class AIChatManager {
                     }
                     String followUpReply = parseChatResponse(followUpResp.body());
                     if (followUpReply == null) break;
-                    // 过滤掉回复中可能残留的标记
-                    reply = followUpReply.replaceAll("TOOL:(SEARCH|FETCH):.*", "").trim();
+                    // ★ 第77批-新bug：过滤 TOOL 标记，只匹配标记本身+参数，不误删同行答案
+                    //   原 .* 会匹配到行尾，如果模型把答案写在 TOOL 标记同行会误删答案
+                    reply = followUpReply.replaceAll("TOOL:(SEARCH|FETCH):[^\\s]*", "").trim();
                 } catch (Exception e) {
                     plugin.getLogger().warning("[AI聊天-Agent] 第" + (agentRound + 1) + "轮请求异常: " + e.getMessage());
                     break;
@@ -1127,28 +1137,16 @@ public class AIChatManager {
         int fetchIdx = reply.indexOf("TOOL:FETCH:");
         if (fetchIdx >= 0) {
             String after = reply.substring(fetchIdx + "TOOL:FETCH:".length()).trim();
-            int newline = after.indexOf('\n');
-            if (newline >= 0) after = after.substring(0, newline).trim();
-            after = after.replaceAll("[。，、！？.!?,)$\\]]$", "").trim();
-            // URL 校验：必须含 http
-            if (after.startsWith("http") && after.length() <= 2000) {
-                return new ToolCall(ToolCall.Type.FETCH, after);
-            }
         }
 
         // TOOL:SEARCH:关键词
         int idx = reply.indexOf("TOOL:SEARCH:");
         if (idx >= 0) {
             String after = reply.substring(idx + "TOOL:SEARCH:".length()).trim();
-            int newline = after.indexOf('\n');
-            if (newline >= 0) after = after.substring(0, newline).trim();
-            after = after.replaceAll("[。，、！？.!?,]$", "").trim();
-            if (!after.isEmpty() && after.length() <= 100) {
-                return new ToolCall(ToolCall.Type.SEARCH, after);
-            }
         }
         return null;
     }
+
 
     /**
      * ★ 第69批-问题2：回复输出守卫（双保险）。
@@ -1181,8 +1179,12 @@ public class AIChatManager {
         //   或者第二轮请求的回复里残留 TOOL:FETCH: URL 标记
         if (r.contains("TOOL:SEARCH:") || r.contains("TOOL:FETCH:")) {
             plugin.getLogger().warning("[AI聊天] 输出守卫：回复含 TOOL 标记残留，拦截");
-            // 尝试去掉 TOOL 标记后放行（如果去掉后还有内容）
+            // ★ 第77批-新bug：模型可能把内部过程描述写在 TOOL 标记同行
+            //   例: "TOOL:SEARCH:关键词 一 联网搜索玩家问..."
+            //   只删 TOOL 标记本身（标记+参数，不删同行答案），再删内部过程描述
             String cleaned = r.replaceAll("TOOL:(SEARCH|FETCH):[^\\s]*", "").trim();
+            // 删除开头的「一/壹 联网搜索/查询/抓取」等内部过程描述
+            cleaned = cleaned.replaceAll("^[一壹]\\s*[联网查询搜索抓取获取]\\s*", "").trim();
             if (!cleaned.isEmpty() && !cleaned.equals(r)) {
                 return cleaned;
             }

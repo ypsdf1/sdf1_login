@@ -1650,12 +1650,16 @@ public class ConfigManager {
             }
             com.google.gson.JsonObject root = oldEl.getAsJsonObject();
             List<String> added = new ArrayList<>();
-            if (!mergeJsonMissing(root, tplEl.getAsJsonObject(), "", added)) {
-                return false; // 无缺失键，幂等
-            }
+            boolean merged = mergeJsonMissing(root, tplEl.getAsJsonObject(), "", added);
+            // ★ 第77批-后续修复：清理根级多余键（如 填写规范/配置填写示例 被误加到根级）
+            //   这些键在模板中存在于 配置部分.2 内，不应出现在根级
+            boolean cleaned = removeRootLevelDuplicates(root);
             // ★ 第77批修复（#353）：缺失键插入后按模板顺序重排，
             //   否则新键追加到末尾而非模板对应位置
             reorderToTemplateOrder(root, tplEl.getAsJsonObject());
+            if (!merged && !cleaned) {
+                return false; // 无缺失键且无多余键，幂等
+            }
             // ① 备份原文件 → .bak 并逐字节校验（失败=取消，原文件不动）
             File bak = new File(file.getParentFile(), file.getName() + ".bak");
             java.nio.file.Files.copy(file.toPath(), bak.toPath(),
@@ -1698,6 +1702,30 @@ public class ConfigManager {
             logger.warning("[" + label + "] JSON 配置升级异常（已跳过，保持原文件）: " + e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * ★ 第77批-后续修复：清理根级多余键。
+     * <p>
+     * 历史同步 bug 导致某些本应嵌套在 配置部分.2 内的键
+     * （如 填写规范、配置填写示例）被误加到 JSON 根级，
+     * 造成键值重复（29对括号 vs 模板21对）。
+     * <p>
+     * 此方法删除根级中模板不存在的键——模板根级只有
+     * 「人设部分」和「配置部分」，任何其他根级键都是误加的。
+     */
+    private boolean removeRootLevelDuplicates(com.google.gson.JsonObject root) {
+        List<String> toRemove = new ArrayList<>();
+        for (String key : root.keySet()) {
+            if (!key.equals("人设部分") && !key.equals("配置部分")) {
+                toRemove.add(key);
+            }
+        }
+        for (String key : toRemove) {
+            root.remove(key);
+            logger.info("[配置升级] 清理根级多余键: " + key + "（应存在于配置部分.2 内）");
+        }
+        return !toRemove.isEmpty();
     }
 
     /**
