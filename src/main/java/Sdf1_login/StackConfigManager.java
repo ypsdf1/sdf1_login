@@ -10,6 +10,7 @@ import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.inventory.CraftItemEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -409,9 +410,13 @@ public class StackConfigManager implements Listener {
 
     // ===================== 事件监听 =====================
 
-    /**
-     * 玩家点击物品栏时触发懒加载 + 应用堆叠数量。
-     * LOWEST 优先级确保先于其它处理器执行。
+    /** 玩家点击物品栏时触发懒加载 + 应用堆叠数量。
+     *  LOWEST 优先级确保先于其它处理器执行。
+     *
+     *  ★ 第77批修复（#352）：此事件在服务端处理点击**之后**才触发，
+     *    即使 LOWEST 优先级也晚了——服务端合并时读的是旧的 maxStackSize=64。
+     *    真正的修复在 onInventoryOpen 中预先写入。
+     *    此事件仅作为兜底，处理拖拽/光标等边角场景。
      */
     @EventHandler(priority = EventPriority.LOWEST)
     public void onInventoryClick(InventoryClickEvent e) {
@@ -447,6 +452,44 @@ public class StackConfigManager implements Listener {
         }
 
         if (changed) logApplyThrottled(current, cursor);
+    }
+
+    /**
+     * ★ 第77批修复（#352）：打开背包时预先给所有物品写入 maxStackSize
+     *
+     * 根因：InventoryClickEvent 在服务端处理点击之后才触发，
+     *       即使 LOWEST 优先级也晚了——服务端合并时读的是旧的 maxStackSize=64。
+     *       背包里堆叠不上的根因就在这里。
+     *
+     * 修复：InventoryOpenEvent 在背包打开时、玩家操作之前触发，
+     *       此时给背包所有槽位写入正确的 maxStackSize，
+     *       后续玩家拖拽/点击时服务端读到的已经是修正后的 maxStackSize。
+     *
+     * 注意：只处理玩家主背包（CraftInventoryPlayer），不处理箱子等容器
+     *       ——容器里的物品在 InventoryClickEvent 里 setItem 已生效（容器返回引用）。
+     */
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onInventoryOpen(InventoryOpenEvent e) {
+        if (!(e.getPlayer() instanceof Player)) return;
+        checkAndReload();
+
+        Inventory inv = e.getInventory();
+        // 只处理玩家主背包（玩家自己打开的背包）
+        if (!(inv.getHolder() instanceof Player)) return;
+
+        int changed = 0;
+        ItemStack[] contents = inv.getContents();
+        for (int i = 0; i < contents.length; i++) {
+            ItemStack item = contents[i];
+            if (item != null && item.getType() != Material.AIR && applyStackSize(item)) {
+                inv.setItem(i, item);
+                changed++;
+            }
+        }
+
+        if (changed > 0) {
+            plugin.getLogger().info("[物品堆叠] 打开背包时预写入 " + changed + " 个物品的 maxStackSize");
+        }
     }
 
     /** 应用堆叠上限时记日志（30秒节流，防刷屏） */

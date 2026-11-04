@@ -7,6 +7,7 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
+import java.sql.Connection;
 import java.sql.Statement;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -174,6 +175,89 @@ public class CreditManager {
 
         } catch (Exception e) {
             plugin.getLogger().warning("[信誉积分] 建表失败: " + e.getMessage());
+        }
+
+        // ★ 第77批修复（#350）：启动时自动清理重复积分记录
+        //   根因：pullCreditFromPhp 的 INSERT 硬编码 source='php'，但去重检查用 javaSource
+        //   + 时间戳毫秒精度不匹配 → 同一记录被重复插入263次 → 积分暴涨
+        //   修复：启动时清理所有重复记录，重新计算积分
+        cleanupDuplicateRecords();
+    }
+
+    /**
+     * ★ 第77批修复（#350）：清理 credit_records 表中的重复记录并重新计算积分
+     *
+     * 重复判定标准：target_player + reporter_player + type + score_change + created_at 完全相同
+     * 保留每组最早的记录（rowid 最小），删除其余重复。
+     * 清理后重新计算所有受影响玩家的 credit_score = DEFAULT_INIT_SCORE + sum(approved score_change)
+     */
+    private void cleanupDuplicateRecords() {
+        try {
+            Connection conn = db.getConnection();
+
+            // 查找重复记录
+            List<String> dupPlayers = new ArrayList<>();
+            PreparedStatement ps = conn.prepareStatement(
+                "SELECT DISTINCT target_player FROM credit_records WHERE rowid NOT IN " +
+                "(SELECT MIN(rowid) FROM credit_records GROUP BY target_player, reporter_player, type, score_change, created_at, source) " +
+                "AND target_player IN (SELECT target_player FROM credit_records GROUP BY target_player, reporter_player, type, score_change, created_at HAVING COUNT(*) > 1)"
+            );
+            ResultSet rs = ps.executeQuery();
+            while (rs.next()) {
+                dupPlayers.add(rs.getString(1));
+            }
+            rs.close();
+            ps.close();
+
+            if (dupPlayers.isEmpty()) {
+                plugin.getLogger().info("[信誉积分] 无重复记录，跳过清理");
+                return;
+            }
+
+            plugin.getLogger().warning("[信誉积分] 检测到 " + dupPlayers.size() + " 名玩家存在重复记录，开始清理...");
+
+            // 删除重复记录（保留每组最早的）
+            PreparedStatement del = conn.prepareStatement(
+                "DELETE FROM credit_records WHERE rowid NOT IN " +
+                "(SELECT MIN(rowid) FROM credit_records GROUP BY target_player, reporter_player, type, score_change, created_at, source) " +
+                "AND target_player IN (SELECT target_player FROM credit_records GROUP BY target_player, reporter_player, type, score_change, created_at HAVING COUNT(*) > 1)"
+            );
+            int deleted = del.executeUpdate();
+            del.close();
+            plugin.getLogger().warning("[信誉积分] 清理重复记录: " + deleted + " 条");
+
+            // 重新计算受影响玩家的积分
+            for (String player : dupPlayers) {
+                double sum = 0;
+                PreparedStatement sumPs = conn.prepareStatement(
+                    "SELECT COALESCE(SUM(CAST(score_change AS REAL)), 0) FROM credit_records WHERE target_player = ? AND status = 'approved'"
+                );
+                sumPs.setString(1, player);
+                ResultSet sumRs = sumPs.executeQuery();
+                if (sumRs.next()) {
+                    sum = sumRs.getDouble(1);
+                }
+                sumRs.close();
+                sumPs.close();
+
+                double correctScore = DEFAULT_INIT_SCORE + sum;
+                PreparedStatement upPs = conn.prepareStatement(
+                    "UPDATE users SET credit_score = ? WHERE player_name = ?"
+                );
+                upPs.setDouble(1, correctScore);
+                upPs.setString(2, player);
+                upPs.executeUpdate();
+                upPs.close();
+
+                plugin.getLogger().warning("[信誉积分] " + player + " 积分修正: " + sum + " → " + correctScore);
+            }
+
+            // 清空积分缓存，强制下次查询重新读取
+            scoreCache.clear();
+            plugin.getLogger().warning("[信誉积分] 重复记录清理完成，共修正 " + dupPlayers.size() + " 名玩家积分");
+
+        } catch (Exception e) {
+            plugin.getLogger().warning("[信誉积分] 清理重复记录失败: " + e.getMessage());
         }
     }
 
