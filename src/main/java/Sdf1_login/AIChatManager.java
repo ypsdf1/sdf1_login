@@ -1113,6 +1113,10 @@ public class AIChatManager {
         sb.append("   - 编程语言、代码、脚本、软件、网站、服务器运维/搭建/部署\n");
         sb.append("   - 网络协议、文件格式、数据结构、HTTP、JSON、XML、YAML、SQL\n");
         sb.append("   - 科学原理、数学证明、医学、法律\n");
+        sb.append("   ★ 重要区分：Minecraft 游戏内机制（音符盒音色、红石电路、方块合成、\n");
+        sb.append("     乐器制作、版本更新内容等）属于「游戏里的事」，是话题域内必须回答的内容。\n");
+        sb.append("     玩家问「方波音色怎么用音符盒做」「牛铃音色怎么造」→ 直接回答或调用工具，\n");
+        sb.append("     不要当成「现实世界的音乐理论」婉拒。只有玩家问现实世界的音乐理论时才婉拒。\n");
         sb.append("3. 拒答时保持角色口吻，自然地把话题转回游戏，例如：\n");
         sb.append("   「我是").append(assistantName.isEmpty() ? "小助手" : assistantName)
           .append("，脑子里只装着咱们服务器的事情呢，外面的事我可不明白～你想听哪里刚出了稀有矿？」\n");
@@ -1295,6 +1299,22 @@ public class AIChatManager {
             if (!cleaned.isEmpty() && !cleaned.equals(r)) {
                 return cleaned;
             }
+            return fallbackDodge();
+        }
+
+        // ★ 第82批：裸搜索关键词拦截
+        //   自动抛题路径没有 agent loop，模型输出的搜索关键词被直接广播
+        //   例: "音符盒 方波 音色 调制" 或 "关键词 → 联网搜索"
+        if (r.contains("→ 联网搜索") || r.contains("→ 联网抓取")
+                || r.matches("^[\\w\\s\\u4e00-\u9fa5]{2,30}\\s*→\\s*联网.*")) {
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含裸搜索关键词，拦截");
+            return fallbackDodge();
+        }
+        // 裸关键词：整条回复只有搜索词，没有正常对话内容
+        if (r.length() <= 30 && r.matches("^[\\w\\s\\u4e00-\u9fa5]+$")
+                && (r.contains("音符盒") || r.contains("音色") || r.contains("合成")
+                    || r.contains("红石") || r.contains("配方") || r.contains("方块"))) {
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复为裸搜索关键词，拦截");
             return fallbackDodge();
         }
 
