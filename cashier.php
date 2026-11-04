@@ -568,10 +568,11 @@ function setPayMode(pm) {
 // ★ 费率从后端配置读取，不再硬编码
 // 背包（环保单）费率：尊重游戏内 green_discount 设置。
 //   green_discount=10（未设置游戏折扣）→ 用 cart_backpack_rate(默认0.98=98折)；
-//   green_discount<10（如9=9折）→ 以游戏折扣为准（×0.9），覆盖默认98折。
-//   与后端 api/shop.php buy_cart 计算保持一致，避免"界面显示98折、实付却是更低折"。
+//   green_discount 1~10（如9=9折）→ 以游戏折扣为准（×0.9）；
+//   green_discount<1（如0.88）→ 视为系数直接用（×0.88）。
+//   与后端 api/shop.php buy_cart 计算保持一致。
 const backpackRate = (STATE.green_discount != null && STATE.green_discount < 10)
-    ? (STATE.green_discount / 10)
+    ? (STATE.green_discount < 1 ? STATE.green_discount : STATE.green_discount / 10)
     : (STATE.backpack_rate || 0.98);
 const RATES = { backpack: backpackRate, shulker: (STATE.shulker_rate || 1.00) };
 async function recalc() {

@@ -398,7 +398,9 @@ function shopBuyCart($token) {
         //   游戏内设置了打折（green_discount < 10）时，以游戏折扣为准（如 setgreen 9 → ×0.9），
         //   覆盖默认的 cart_backpack_rate(0.98=98折)；未设置（=10）时仍走 cart_backpack_rate 保持原有环保优惠。
         $greenDiscount = (float)($cfg['green_discount'] ?? 10);
-        $rate = ($greenDiscount < 10) ? ($greenDiscount / 10) : $rawBackpackRate;
+        // ★ 第84批修复：green_discount < 1 时视为系数（如0.88=88%），直接用，不除10
+        //   green_discount 1~10 → 折数语义（9=9折=0.9）；< 1 → 系数语义（0.88=88%）
+        $rate = ($greenDiscount < 1) ? $greenDiscount : ($greenDiscount < 10 ? ($greenDiscount / 10) : $rawBackpackRate);
         $modeName = '塞背包（环保单）';
         $colorFee = 0;
         $colorName = '';

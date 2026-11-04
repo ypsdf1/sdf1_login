@@ -326,21 +326,21 @@ switch ($action) {
         if ($row = $res->fetchArray(SQLITE3_ASSOC)) $target = $row['target_player'];
         if (!$target) error('记录不存在');
         // 更新记录
-        $stmt = $db->prepare("UPDATE credit_records SET status = 'approved', score_change = ?, approved_at = ?, approve_reason = ? WHERE id = ?");
+        // ★ 第84批修复：approve 也不直接更新 users.credit_score
+        //   PHP 端直接 UPDATE users → Java 拉回后再次 UPDATE → 双写
+        //   approved_at=0 标记"PHP端未应用"，Java 拉回后统一应用并标记
+        $stmt = $db->prepare("UPDATE credit_records SET status = 'approved', score_change = ?, approved_at = 0, approve_reason = ? WHERE id = ?");
         $stmt->bindValue(1, $amount, SQLITE3_FLOAT);
-        $stmt->bindValue(2, time(), SQLITE3_INTEGER);
+        // approved_at=0：PHP端未应用，Java端拉回后统一应用
         $stmt->bindValue(3, $reason, SQLITE3_TEXT);
         $stmt->bindValue(4, $recordId, SQLITE3_INTEGER);
         $stmt->execute();
-        // 更新积分
-        $stmt = $db->prepare("UPDATE users SET credit_score = credit_score + ? WHERE player_name = ?");
-        $stmt->bindValue(1, $amount, SQLITE3_FLOAT);
-        $stmt->bindValue(2, $target, SQLITE3_TEXT);
-        $stmt->execute();
+        // ★ 第84批修复：不再直接 UPDATE users.credit_score
+        //   Java 端 pullCreditFromPhp 拉回后统一应用积分并设置 approved_at
 
         // ★ 第58批续29-问题2：审批通过后通知Java立即拉取信誉积分
         creditNotifyJavaSync($db, $target);
-        success(['target' => $target, 'amount' => $amount], '审批通过，积分已更新');
+        success(['target' => $target, 'amount' => $amount], '审批通过，积分已更新（待Java端同步应用）');
         break;
 
     // ====== 管理员：审批驳回 ======
@@ -444,6 +444,9 @@ switch ($action) {
         break;
 
     // ====== 管理员：手动加减积分（直接调整玩家积分） ======
+    // ★ 第78批修复（#351）：PHP端只写credit_records，不直接更新users.credit_score
+    //   之前PHP端直接UPDATE users + 写records → Java拉回后再次UPDATE → 双写 → 积分暴涨
+    //   现在PHP端写records时approved_at=0（表示PHP端未应用），Java端拉回后统一应用
     case 'admin_adjust_score':
         creditRequireAdmin();
         $target = getParam('target', '');
@@ -452,24 +455,20 @@ switch ($action) {
         if (!$target) error('缺少玩家名');
         if ($amount == 0) error('积分变动值不能为0');
 
-        // 查当前积分
+        // 查当前积分（仅用于前端展示，不更新users表）
         $stmt = $db->prepare("SELECT credit_score FROM users WHERE player_name = ?");
         $stmt->bindValue(1, $target, SQLITE3_TEXT);
         $res = $stmt->execute();
         $oldScore = 100;
         if ($row = $res->fetchArray(SQLITE3_ASSOC)) $oldScore = (float)$row['credit_score'];
-
-        // 更新积分
         $newScore = $oldScore + $amount;
         if ($newScore < 0) $newScore = 0;
-        if ($newScore > 1000) $newScore = 1000; // 上限防溢出
-        $stmt = $db->prepare("UPDATE users SET credit_score = ? WHERE player_name = ?");
-        $stmt->bindValue(1, $newScore, SQLITE3_FLOAT);
-        $stmt->bindValue(2, $target, SQLITE3_TEXT);
-        $stmt->execute();
+        if ($newScore > 1000) $newScore = 1000;
 
+        // ★ 第78批修复：不直接更新users.credit_score，只写credit_records
+        //   approved_at=0 表示PHP端未应用，Java端拉回后统一应用
         // 记录一条 credit_record（source='admin' 标记管理员手动调整）
-        $stmt = $db->prepare("INSERT INTO credit_records (target_player, reporter_player, type, content, status, score_change, created_at, approved_at, approve_reason, source) VALUES (?, ?, ?, ?, 'approved', ?, ?, ?, ?, 'admin')");
+        $stmt = $db->prepare("INSERT INTO credit_records (target_player, reporter_player, type, content, status, score_change, created_at, approved_at, approve_reason, source) VALUES (?, ?, ?, ?, 'approved', ?, ?, 0, ?, 'admin')");
         $type = $amount > 0 ? 'good' : 'bad';
         $stmt->bindValue(1, $target, SQLITE3_TEXT);
         $stmt->bindValue(2, $_SESSION['admin_user'] ?? 'admin', SQLITE3_TEXT);
@@ -477,14 +476,14 @@ switch ($action) {
         $stmt->bindValue(4, $reason, SQLITE3_TEXT);
         $stmt->bindValue(5, $amount, SQLITE3_FLOAT);
         $stmt->bindValue(6, time(), SQLITE3_INTEGER);
-        $stmt->bindValue(7, time(), SQLITE3_INTEGER);
-        $stmt->bindValue(8, $reason, SQLITE3_TEXT);
+        // approved_at=0：PHP端未应用，Java端拉回后统一应用
+        $stmt->bindValue(7, $reason, SQLITE3_TEXT);
         $stmt->execute();
 
         // ★ 第58批续29-问题2：管理员手动调整积分后通知Java立即拉取
         creditNotifyJavaSync($db, $target);
         success(['target' => $target, 'old_score' => $oldScore, 'new_score' => $newScore, 'amount' => $amount],
-            '积分已调整: ' . $target . ' ' . ($amount > 0 ? '+' : '') . $amount . ' (当前: ' . $newScore . ')');
+            '积分已调整: ' . $target . ' ' . ($amount > 0 ? '+' : '') . $amount . ' (预计: ' . $newScore . ')');
         break;
 
     // ====== Java 推送同步：接收 Java 端推送的积分数据（覆盖 PHP 副本） ======
