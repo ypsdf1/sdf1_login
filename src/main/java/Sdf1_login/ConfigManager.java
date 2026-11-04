@@ -1729,14 +1729,13 @@ public class ConfigManager {
     }
 
     /**
-     * ★ 第77批修复（#353）：按模板键顺序重排 target 的顶层键。
+     * ★ 第77批修复（#353）：按模板键顺序重排 target 的键（递归处理嵌套对象）。
      * <p>
      * mergeJsonMissing 用 target.add() 插入缺失键，Gson JsonObject
      * 底层是 LinkedHashMap，add() 把新键追加到末尾而非模板对应位置。
      * 此方法在 mergeJsonMissing 之后调用，按模板顺序重建 JsonObject。
      * <p>
-     * 只重排顶层键（不递归到子对象），因为子对象内部的键顺序不影响
-     * 功能——只有顶层键顺序影响用户阅读。
+     * 递归处理嵌套对象（如 配置部分.2 内的键顺序），确保所有层级都按模板排列。
      *
      * @param target 已补入缺失键的对象（会被重建）
      * @param tpl    模板对象（提供键顺序）
@@ -1750,6 +1749,10 @@ public class ConfigManager {
             if (k.startsWith("#")) continue;
             com.google.gson.JsonElement have = target.get(k);
             if (have != null) {
+                // 递归重排嵌套对象
+                if (have.isJsonObject() && en.getValue().isJsonObject()) {
+                    reorderToTemplateOrder(have.getAsJsonObject(), en.getValue().getAsJsonObject());
+                }
                 reordered.add(k, have);
             }
         }
@@ -1757,6 +1760,10 @@ public class ConfigManager {
         for (Map.Entry<String, com.google.gson.JsonElement> en : target.entrySet()) {
             String k = en.getKey();
             if (!reordered.has(k)) {
+                // 递归重排嵌套对象
+                if (en.getValue().isJsonObject()) {
+                    reorderToTemplateOrder(en.getValue().getAsJsonObject(), new com.google.gson.JsonObject());
+                }
                 reordered.add(k, en.getValue());
             }
         }

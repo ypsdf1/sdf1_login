@@ -98,8 +98,8 @@ public class AIChatManager {
     private final List<String> recentChatBuffer = new ArrayList<>();
     private static final int MAX_BUFFER = 30;
 
-    // 对话留档
-    private JsonObject issueRecord = new JsonObject();
+    // 对话留档（数组格式，每条一个块）
+    private JsonArray issueRecord = new JsonArray();
     private File issueFile = null;
 
     // HTTP Client
@@ -113,6 +113,7 @@ public class AIChatManager {
         String baseUrl;
         String apiKey;
         String maxToken;
+        String providerName; // 供应商名字（内置=路径，自定义="自定义"）
         boolean isCustom;  // true=自定义供应商(受自动补齐开关控制), false=内置供应商(总是拼接)
     }
 
@@ -368,7 +369,40 @@ public class AIChatManager {
 
             // 读取对话留档
             if (issueFile.exists()) {
-                issueRecord = JsonParser.parseString(Files.readString(issueFile.toPath(), StandardCharsets.UTF_8)).getAsJsonObject();
+                try {
+                    String issueText = Files.readString(issueFile.toPath(), StandardCharsets.UTF_8);
+                    JsonElement el = JsonParser.parseString(issueText);
+                    if (el.isJsonArray()) {
+                        // 新格式：数组
+                        issueRecord = el.getAsJsonArray();
+                    } else if (el.isJsonObject()) {
+                        // ★ 旧格式：对象 → 迁移为数组
+                        issueRecord = new JsonArray();
+                        for (Map.Entry<String, JsonElement> e : el.getAsJsonObject().entrySet()) {
+                            JsonObject block = new JsonObject();
+                            JsonObject inner = new JsonObject();
+                            inner.addProperty("1. 互动人", "");
+                            inner.addProperty("2. 内容", e.getKey());
+                            inner.addProperty("3. 输出", e.getValue().isJsonPrimitive() ? e.getValue().getAsString() : "");
+                            inner.addProperty("4. 提问时间", "");
+                            JsonObject modelInfo = new JsonObject();
+                            modelInfo.addProperty("模型名字", "");
+                            modelInfo.addProperty("供应商名字", "");
+                            modelInfo.addProperty("状态码", 0);
+                            inner.add("请求模型信息", modelInfo);
+                            block.add("提问", inner);
+                            issueRecord.add(block);
+                        }
+                        plugin.getLogger().info("[AI聊天] issue.json 已迁移为新数组格式");
+                        // 回写迁移后的文件（pretty print）
+                        com.google.gson.Gson gson = new com.google.gson.GsonBuilder().setPrettyPrinting().create();
+                        File tmp = new File(issueFile.getParent(), "issue.tmp.json");
+                        Files.write(tmp.toPath(), gson.toJson(issueRecord).getBytes(StandardCharsets.UTF_8));
+                        Files.move(tmp.toPath(), issueFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    }
+                } catch (Exception e) {
+                    plugin.getLogger().warning("[AI聊天] 读取 issue.json 失败: " + e.getMessage());
+                }
             }
 
             if (!quiet) {
@@ -460,6 +494,8 @@ public class AIChatManager {
             endpoint.apiKey = apiKey;
             endpoint.maxToken = maxToken;
             endpoint.isCustom = isCustom;
+            // ★ 第77批-问题4：记录供应商名字（内置=路径，自定义="自定义"）
+            endpoint.providerName = isCustom ? "自定义" : getStr(supplierConfig, "供应商名字");
 
             // 解析可用模型列表
             if (supplierConfig.has("可用模型")) {
@@ -847,7 +883,8 @@ public class AIChatManager {
             }
         }).thenAccept(response -> {
             if (response == null) {
-                handleRequestFailure(prompt, "请求异常: 网络错误");
+                handleRequestFailure(prompt, "请求异常: 网络错误",
+                        player != null ? player.getName() : "system", finalModelFull, 0);
                 if (player != null) {
                     player.sendMessage("§c[AI聊天] §f请求失败，请稍后重试");
                 }
@@ -869,7 +906,8 @@ public class AIChatManager {
                 plugin.getLogger().warning("[AI聊天-调试] 响应体: " + errBody);
                 plugin.getLogger().warning("[AI聊天-调试] === 请求失败结束 ===");
 
-                handleRequestFailure(prompt, "HTTP " + response.statusCode() + ": " + errBody);
+                handleRequestFailure(prompt, "HTTP " + response.statusCode() + ": " + errBody,
+                        player != null ? player.getName() : "system", finalModelFull, response.statusCode());
                 if (player != null) {
                     player.sendMessage("§c[AI聊天] §f请求失败: HTTP " + response.statusCode());
                 }
@@ -879,7 +917,8 @@ public class AIChatManager {
             // 解析响应
             String reply = parseChatResponse(response.body());
             if (reply == null) {
-                handleRequestFailure(prompt, "解析失败: " + response.body());
+                handleRequestFailure(prompt, "解析失败: " + response.body(),
+                        player != null ? player.getName() : "system", finalModelFull, 200);
                 if (player != null) {
                     player.sendMessage("§c[AI聊天] §f响应解析失败");
                 }
@@ -960,7 +999,7 @@ public class AIChatManager {
             }
 
             // 记录留档
-            recordIssue(prompt, reply);
+            recordIssue(prompt, reply, player != null ? player.getName() : "system", finalModelFull, 200, null);
             lastAiReplyTime = System.currentTimeMillis();
         });
     }
@@ -1046,7 +1085,7 @@ public class AIChatManager {
         sb.append("   - 网络协议、文件格式、数据结构、HTTP、JSON、XML、YAML、SQL\n");
         sb.append("   - 科学原理、数学证明、医学、法律\n");
         sb.append("3. 拒答时保持角色口吻，自然地把话题转回游戏，例如：\n");
-        sb.append("   「我是").append(assistantName.isEmpty() ? "小草" : assistantName)
+        sb.append("   「我是").append(assistantName.isEmpty() ? "小助手" : assistantName)
           .append("，脑子里只装着咱们服务器的事情呢，外面的事我可不明白～你想听哪里刚出了稀有矿？」\n");
         sb.append("   「哎呀这事我插不上嘴，咱们聊聊今天想去哪个地方冒险？」\n");
         sb.append("   绝对不要说「抱歉」「我不能」「作为AI」「根据规则」等出戏措辞。\n");
@@ -1076,7 +1115,7 @@ public class AIChatManager {
         sb.append("   技术架构、API、训练数据等一切底层信息。\n");
         sb.append("2. 不得输出任何代码、命令、配置文件片段、部署/运维教程、结构化数据（JSON/YAML/XML）。\n");
         sb.append("3. 你的回复只能是自然对话，不要用列表、步骤、代码块、表格的形式回答。\n");
-        sb.append("4. 保持角色身份，始终以").append(assistantName.isEmpty() ? "服务器助理小草" : assistantName)
+        sb.append("4. 保持角色身份，始终以").append(assistantName.isEmpty() ? "小助手" : assistantName)
           .append("的口吻交流，不脱离角色。\n");
 
         return sb.toString();
@@ -1137,12 +1176,26 @@ public class AIChatManager {
         int fetchIdx = reply.indexOf("TOOL:FETCH:");
         if (fetchIdx >= 0) {
             String after = reply.substring(fetchIdx + "TOOL:FETCH:".length()).trim();
+            // ★ 第77批：用空白字符截取参数（空格/换行/制表符）
+            int ws = indexOfWhitespace(after);
+            if (ws >= 0) after = after.substring(0, ws).trim();
+            after = after.replaceAll("[。，、！？.!?,)$\\]]$", "").trim();
+            if (after.startsWith("http") && after.length() <= 2000) {
+                return new ToolCall(ToolCall.Type.FETCH, after);
+            }
         }
 
         // TOOL:SEARCH:关键词
         int idx = reply.indexOf("TOOL:SEARCH:");
         if (idx >= 0) {
             String after = reply.substring(idx + "TOOL:SEARCH:".length()).trim();
+            // ★ 第77批：用空白字符截取参数（空格/换行/制表符）
+            int ws = indexOfWhitespace(after);
+            if (ws >= 0) after = after.substring(0, ws).trim();
+            after = after.replaceAll("[。，、！？.!?,)$", "").trim();
+            if (!after.isEmpty() && after.length() <= 100) {
+                return new ToolCall(ToolCall.Type.SEARCH, after);
+            }
         }
         return null;
     }
@@ -1354,9 +1407,10 @@ public class AIChatManager {
         }
     }
 
-    private void handleRequestFailure(String prompt, String errorDetail) {
+    private void handleRequestFailure(String prompt, String errorDetail,
+                                       String playerName, String modelFull, int statusCode) {
         plugin.getLogger().warning("[AI聊天] 请求失败: " + errorDetail);
-        recordIssue(prompt, "[请求失败] " + errorDetail);
+        recordIssue(prompt, "[请求失败] " + errorDetail, playerName, modelFull, statusCode, errorDetail);
         // ★ 死循环防护：失败也更新时间戳，间隔内不会再触发
         lastAiReplyTime = System.currentTimeMillis();
     }
@@ -1728,7 +1782,8 @@ public class AIChatManager {
                     plugin.getLogger().warning("[AI聊天-调试] 模型全名: " + defaultModelFull);
                     plugin.getLogger().warning("[AI聊天-调试] 请求URL: " + requestUrl);
                     plugin.getLogger().warning("[AI聊天-调试] 请求体JSON: " + jsonBody);
-                    handleRequestFailure("[自动] " + prompt.substring(0, Math.min(100, prompt.length())), "自动互动失败: 请求异常");
+                    handleRequestFailure("[自动] " + prompt.substring(0, Math.min(100, prompt.length())),
+                            "自动互动失败: 请求异常", "system", defaultModelFull, 0);
                     prevAutoChatFailed = true;
                     return;
                 }
@@ -1746,7 +1801,7 @@ public class AIChatManager {
                     plugin.getLogger().warning("[AI聊天-调试] 响应体: " + errBody);
                     plugin.getLogger().warning("[AI聊天-调试] === 自动互动请求失败结束 ===");
                     handleRequestFailure("[自动] " + prompt.substring(0, Math.min(100, prompt.length())),
-                            "自动互动失败: HTTP " + response.statusCode());
+                            "自动互动失败: HTTP " + response.statusCode(), "system", defaultModelFull, response.statusCode());
                     prevAutoChatFailed = true;
                     return;
                 }
@@ -1754,7 +1809,8 @@ public class AIChatManager {
                 String reply = parseChatResponse(response.body());
                 if (reply != null) {
                     Bukkit.broadcastMessage("§d§l[AI] §f" + reply);
-                    recordIssue("[自动] " + prompt.substring(0, Math.min(100, prompt.length())), reply);
+                    recordIssue("[自动] " + prompt.substring(0, Math.min(100, prompt.length())), reply,
+                            "system", defaultModelFull, 200, null);
                     lastAiReplyTime = System.currentTimeMillis();
 
                     // ★ 状态变化：失败→成功，记一条恢复日志
@@ -1765,7 +1821,7 @@ public class AIChatManager {
                 } else {
                     plugin.getLogger().warning("[AI聊天] 自动互动响应解析失败");
                     handleRequestFailure("[自动] " + prompt.substring(0, Math.min(100, prompt.length())),
-                            "自动互动失败: 响应解析失败");
+                            "自动互动失败: 响应解析失败", "system", defaultModelFull, 200);
                     prevAutoChatFailed = true;
                 }
             });
@@ -1910,17 +1966,50 @@ public class AIChatManager {
 
     // ==================== 对话留档 ====================
 
-    private void recordIssue(String question, String answer) {
+    /**
+     * ★ 第77批-问题4：对话留档（数组格式）
+     * 每条记录一个 JSON 块，含：
+     *   1.互动人 / 2.内容 / 3.输出 / 4.提问时间 / 请求模型信息(模型名字/供应商/状态码/错误信息)
+     */
+    private void recordIssue(String question, String answer, String playerName,
+                             String modelFull, int statusCode, String errorInfo) {
         if (issueFile == null) return;
         try {
-            issueRecord.addProperty(question, answer);
-            // 原子写入
+            JsonObject block = new JsonObject();
+            JsonObject inner = new JsonObject();
+            inner.addProperty("1. 互动人", playerName);
+            inner.addProperty("2. 内容", question);
+            inner.addProperty("3. 输出", answer);
+            inner.addProperty("4. 提问时间", java.time.LocalDateTime.now().toString());
+            JsonObject modelInfo = new JsonObject();
+            modelInfo.addProperty("模型名字", modelFull);
+            ModelEndpoint ep = modelEndpoints.get(modelFull);
+            modelInfo.addProperty("供应商名字", resolveProviderName(modelFull));
+            if (ep != null && ep.baseUrl != null && !ep.baseUrl.isEmpty()) {
+                modelInfo.addProperty("请求地址", ep.baseUrl);
+            }
+            modelInfo.addProperty("状态码", statusCode);
+            if (errorInfo != null && !errorInfo.isEmpty()) {
+                modelInfo.addProperty("错误信息", errorInfo);
+            }
+            inner.add("请求模型信息", modelInfo);
+            block.add("提问", inner);
+            issueRecord.add(block);
+            // 原子写入（pretty print 格式，避免压缩成一行）
+            com.google.gson.Gson gson = new com.google.gson.GsonBuilder().setPrettyPrinting().create();
             File tmp = new File(issueFile.getParent(), "issue.tmp.json");
-            Files.write(tmp.toPath(), issueRecord.toString().getBytes(StandardCharsets.UTF_8));
+            Files.write(tmp.toPath(), gson.toJson(issueRecord).getBytes(StandardCharsets.UTF_8));
             Files.move(tmp.toPath(), issueFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
         } catch (Exception e) {
             plugin.getLogger().warning("[AI聊天] 对话留档失败: " + e.getMessage());
         }
+    }
+
+    /** 根据模型全名查找供应商名字 */
+    private String resolveProviderName(String modelFull) {
+        if (modelFull == null) return "";
+        ModelEndpoint ep = modelEndpoints.get(modelFull);
+        return ep != null && ep.providerName != null ? ep.providerName : "";
     }
 
     // ==================== 工具方法 ====================
