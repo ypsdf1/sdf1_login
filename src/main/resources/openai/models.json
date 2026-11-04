@@ -48,7 +48,17 @@
         ]
       },
       "联网模式": {
-        "说明": "如果填sk-开头的，则默认使用deepseek的接口，填内置/留空则表示使用代码内置的简易agent抓取",
+        "说明": [
+          "type类型留空→使用内置接口",
+          "type类型填内置→使用内置接口",
+          "type类型填sk-example→使用deepseek的search/fetch接口",
+          "key请填写deepseek的apikey。",
+          "deepseek的api会产生计费。一口价：1000次成功5块",
+          "抓取失败/错误时暂不计费",
+          "具体费用请留意deepseek官网动态",
+          "此费用由deepseek公司收取，与插件无关",
+          "介意者请留空type"
+        ],
         "type": ""
       },
       "填写规范": {
