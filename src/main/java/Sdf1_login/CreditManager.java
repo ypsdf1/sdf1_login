@@ -1517,6 +1517,26 @@ public class CreditManager {
         // 判断第一个参数是否是已知子命令
         boolean isSubCommand = sub.equals("user") || sub.equals("审批") || sub.equals("approve")
                 || sub.equals("give") || sub.equals("remove");
+        // ★ 第85批：/credits <玩家名> clear 只有2个参数，必须在 length>=3 分支前拦截，
+        //   否则落到下方"快捷查积分"分支，把玩家名当查询对象（clear 永远不生效的根因）。
+        if (!isSubCommand && args.length == 2 && args[1].equalsIgnoreCase("clear")) {
+            boolean isAdmin;
+            if (sender instanceof Player) {
+                isAdmin = plugin.isAdmin((Player) sender);
+            } else {
+                isAdmin = true; // 控台默认有权限
+            }
+            if (!isAdmin) {
+                sender.sendMessage("§c§l[信誉积分] §c权限不足");
+                return true;
+            }
+            String clearTarget = args[0];
+            double oldScore = getScore(clearTarget);
+            setScore(clearTarget, DEFAULT_INIT_SCORE);
+            sender.sendMessage("§d§l[信誉积分] §f已将 " + clearTarget + " 的积分从 §e" + formatScore(oldScore)
+                    + " §7重置为初始值 §e" + DEFAULT_INIT_SCORE);
+            return true;
+        }
         // ★ 第58批-问题3修复：/credits <玩家名> give/remove <数值> [备注] — 给他人加减分
         //   之前只判断第一个参数，WRW 被当成玩家名查询，give/remove 被忽略。
         //   现在先检查第二个参数是不是 give/remove，是的话走加减分流程。
@@ -1554,25 +1574,6 @@ public class CreditManager {
                 sender.sendMessage("§d§l[信誉积分] §f对 " + targetName + " " + (isGive ? "加分" : "扣分") + "成功: §e"
                         + (amount > 0 ? "+" : "") + formatScore(amount)
                         + " §7目标当前积分: §e" + formatScore(newScore));
-                return true;
-            }
-            // ★ 第84批：/credits <玩家名> clear — 管理员清空积分归零
-            if (arg1Lower.equals("clear")) {
-                boolean isAdmin;
-                if (sender instanceof Player) {
-                    isAdmin = plugin.isAdmin((Player) sender);
-                } else {
-                    isAdmin = true; // 控台默认有权限
-                }
-                if (!isAdmin) {
-                    sender.sendMessage("§c§l[信誉积分] §c权限不足");
-                    return true;
-                }
-                String clearTarget = args[0];
-                double oldScore = getScore(clearTarget);
-                setScore(clearTarget, DEFAULT_INIT_SCORE);
-                sender.sendMessage("§d§l[信誉积分] §f已将 " + clearTarget + " 的积分从 §e" + formatScore(oldScore)
-                        + " §7重置为初始值 §e" + DEFAULT_INIT_SCORE);
                 return true;
             }
         }

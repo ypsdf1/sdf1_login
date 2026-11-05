@@ -2558,15 +2558,27 @@ public class AreaProtection implements Listener {
 
     public AreaConfig getArea(String worldName,
                               int x, int y, int z) {
+        // ★ 第85批修复：子领地权限独立生效。
+        //   areas 是 ConcurrentHashMap，遍历顺序不定——坐标同时落在父/子领地时，
+        //   先命中父领地就 return，子领地的 denyWax/denyAllDamage 等独立权限全部失效。
+        //   现在扫全部命中项，取【面积最小】者：子领地完全包含于父领地（仅1级嵌套），
+        //   面积必然更小 → 面积最小 = 最具体领地 = 子领地，子领地权限独立生效。
+        //   与第57批续22 move 检查的"面积最小优先"语义保持一致。
+        AreaConfig best = null;
+        long bestArea = Long.MAX_VALUE;
         for (AreaConfig ac : areas.values()) {
-            if (ac.world.equalsIgnoreCase(worldName)
-                    && inRect(x, z, ac)
-                    && y >= ac.yMin
-                    && y <= ac.yMax) {
-                return ac;
+            if (ac == null) continue;
+            if (!ac.world.equalsIgnoreCase(worldName)) continue;
+            if (!inRect(x, z, ac)) continue;
+            if (y < ac.yMin || y > ac.yMax) continue;
+            long curArea = (long) (Math.abs(ac.x1 - ac.x2) + 1)
+                    * (Math.abs(ac.z1 - ac.z2) + 1);
+            if (best == null || curArea <= bestArea) {
+                best = ac;
+                bestArea = curArea;
             }
         }
-        return null;
+        return best;
     }
 
     private boolean inRect(int x, int z, AreaConfig ac) {
