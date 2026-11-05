@@ -15,7 +15,19 @@
     "deepseek": "https://api.deepseek.com",
     "kimi": "https://api.moonshot.cn/v1",
     "智谱GLM": "https://open.bigmodel.cn/api/paas/v4",
-    "通义千问": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "火山引擎(方舟)": {
+      "通用(按量/Agent)": "https://ark.cn-beijing.volces.com/api/v3",
+      "Coding Plan(仅编程)": "https://ark.cn-beijing.volces.com/api/coding/v3"
+    },
+    "千问AI平台": {
+      "按量计费": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "Coding Plan": "https://coding.dashscope.aliyuncs.com/v1",
+      "说明": "千问ai是原阿里百炼"
+    },
+    "QwenCloud": {
+      "按量计费": "https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1",
+      "Token Plan": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+    },
     "百度AIStudio": "https://aistudio.baidu.com/llm/lmapi/v3",
     "MiniMax": "https://api.minimax.cn/v1",
     "阶跃星辰": {
@@ -25,7 +37,6 @@
     "零一万物": "https://api.lingyiwanwu.com/v1",
     "百川": "https://api.baichuan-ai.com/v1",
     "美团": "https://api.longcat.chat/openai",
-    "抖音云(豆包/火山)": "https://ark.cn-beijing.volces.com/api/v3",
     "讯飞": {
       "讯飞星火": "https://spark-api-open.xf-yun.com/v1",
       "讯飞星辰MaaS": {

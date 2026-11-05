@@ -910,6 +910,12 @@ public class AIChatManager {
                 return null;
             }
         }).thenAccept(response -> {
+            // ★ 第86批：整个处理体无 try-catch 时，此处任何 RuntimeException
+            //   （最可能是跨线程调用 Bukkit API：player.sendMessage/Bukkit.broadcastMessage）
+            //   会被 CompletableFuture 链静默吞掉——无日志、无回复、无留档
+            //   （症状：@//ai/ 请求发出、日志记录请求开始，但既无回复也无 issue.json 记录）。
+            //   现在整体捕获并强制留档。
+            try {
             if (response == null) {
                 handleRequestFailure(prompt, "请求异常: 网络错误",
                         player != null ? player.getName() : "system", finalModelFull, 0);
@@ -1030,6 +1036,32 @@ public class AIChatManager {
             // 记录留档
             recordIssue(prompt, reply, player != null ? player.getName() : "system", finalModelFull, 200, null);
             lastAiReplyTime = System.currentTimeMillis();
+            } catch (Throwable ex) {
+                // ★ 第86批：异常兜底——此前处理体里的任何异常都被 CompletableFuture
+                //   静默吞掉（无日志/无回复/无留档）。现在统一捕获：
+                //   1) 完整异常日志（类型+消息+栈前5层）
+                //   2) 给玩家发失败提示（本身再 try-catch 防二次异常）
+                //   3) 强制 handleRequestFailure 留档，保证必定写入 issue.json
+                plugin.getLogger().severe("[AI聊天-调试] === 请求处理异常 ===");
+                plugin.getLogger().severe("[AI聊天-调试] 异常类型: " + ex.getClass().getName());
+                plugin.getLogger().severe("[AI聊天-调试] 异常消息: " + ex.getMessage());
+                StackTraceElement[] st = ex.getStackTrace();
+                for (int i = 0; i < Math.min(5, st.length); i++) {
+                    plugin.getLogger().severe("[AI聊天-调试] 栈: " + st[i].toString());
+                }
+                plugin.getLogger().severe("[AI聊天-调试] === 请求处理异常结束 ===");
+
+                String failName = player != null ? player.getName() : "system";
+                handleRequestFailure(prompt, "处理异常: " + ex.getClass().getSimpleName() + ": " + ex.getMessage(),
+                        failName, finalModelFull, 200);
+                if (player != null) {
+                    try {
+                        player.sendMessage("§c[AI聊天] §f请求处理异常，请稍后重试");
+                    } catch (Exception ignore) {
+                        // 通知玩家失败也不能再抛异常
+                    }
+                }
+            }
         });
     }
 

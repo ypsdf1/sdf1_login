@@ -1,6 +1,7 @@
 package Sdf1_login;
 
 import com.google.gson.*;
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -11,7 +12,9 @@ import org.bukkit.event.inventory.CraftItemEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
@@ -179,9 +182,87 @@ public class StackConfigManager implements Listener {
                 for (String c : changes) {
                     plugin.getLogger().info("  " + c);
                 }
+                // ★ 第86批修复（#359）：预写只在打开背包那一刻生效，配置变更后
+                //   背包里已有物品的 max 仍是旧值（点击合并时读旧 max → 堆叠失败）。
+                //   变更确定后立即补扫所有在线玩家：主背包 + 当前打开的容器都重写 max。
+                rescanOnlinePlayers();
             }
         } catch (Exception e) {
             plugin.getLogger().warning("[物品堆叠] 加载配置失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * ★ 第86批修复（#359）：配置变更后补扫在线玩家背包。
+     *
+     * 背景：onInventoryOpen 的预写只在打开背包那一刻生效。一旦配置变更
+     * （如后台改 item.md），背包里已有物品的 maxStackSize 停留在旧值，
+     * 玩家点击合并时服务端读到旧 max（如 64），仍然堆叠失败——
+     * 表现为「必须重新进出容器才能堆叠」。
+     *
+     * 修复：配置变更后遍历在线玩家，对主背包 + 当前打开的容器重新
+     * 应用 applyStackSize 并 setItem 写回（写回是必须的：CraftInventoryPlayer
+     * getContents 返回副本，只改副本不生效）。
+     */
+    private void rescanOnlinePlayers() {
+        Collection<? extends Player> online;
+        try {
+            online = Bukkit.getServer().getOnlinePlayers();
+        } catch (Exception e) {
+            plugin.getLogger().warning("[物品堆叠] 获取在线玩家列表失败: " + e.getMessage());
+            return;
+        }
+        if (online.isEmpty()) return;
+        try {
+            for (Player p : online) {
+                try {
+                    rescanPlayerInventory(p, p.getInventory(), "主背包");
+                    // 玩家当前打开的容器（箱子等）也要重写，打开容器期间配置变更的角落场景
+                    try {
+                        InventoryView view = p.getOpenInventory();
+                        if (view != null) {
+                            Inventory top = view.getTopInventory();
+                            if (top != null && top != p.getInventory()) {
+                                rescanPlayerInventory(p, top, "打开的容器");
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // 玩家瞬间下线/关闭容器，忽略单次失败
+                    }
+                } catch (Exception e) {
+                    plugin.getLogger().warning("[物品堆叠] 补扫玩家 " + p.getName() + " 失败: " + e.getMessage());
+                }
+            }
+            plugin.getLogger().info("[物品堆叠] 配置变更后已补扫在线玩家背包（" + online.size() + " 人）");
+        } catch (Exception e) {
+            plugin.getLogger().warning("[物品堆叠] 补扫在线玩家背包失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * ★ 第86批：重写指定玩家某个背包容器内所有物品的 maxStackSize。
+     *
+     * 与 onInventoryOpen 预写逻辑一致：getContents 拿到副本 → applyStackSize
+     * 改 meta → setItem 写回槽位。变更数 > 0 时记日志。
+     */
+    private void rescanPlayerInventory(Player player, Inventory inv, String label) {
+        int changed = 0;
+        try {
+            ItemStack[] contents = inv.getContents();
+            if (contents == null) return;
+            for (int i = 0; i < contents.length; i++) {
+                ItemStack item = contents[i];
+                if (item != null && item.getType() != Material.AIR && applyStackSize(item)) {
+                    inv.setItem(i, item);
+                    changed++;
+                }
+            }
+        } catch (Exception e) {
+            plugin.getLogger().warning("[物品堆叠] 补扫" + label + "异常: " + e.getMessage());
+            return;
+        }
+        if (changed > 0) {
+            plugin.getLogger().info("[物品堆叠] 补扫玩家 " + player.getName() + " 的" + label + ": " + changed + " 个物品已更新");
         }
     }
 
@@ -459,7 +540,13 @@ public class StackConfigManager implements Listener {
         ItemStack current = e.getCurrentItem();
         if (current != null && applyStackSize(current)) {
             changed = true;
-            clicked.setItem(e.getRawSlot(), current);
+            // ★ 第86批：创造模式点击槽位 rawSlot 可达 45，而 CraftInventoryPlayer
+            //   只有 43 槽（0-42），直接 setItem 抛 AIOOBE 中断整个处理器
+            //   （连 cursor 写回都丢失）。必须先做边界守卫。
+            int rawSlot = e.getRawSlot();
+            if (rawSlot >= 0 && rawSlot < clicked.getSize()) {
+                clicked.setItem(rawSlot, current);
+            }
         }
 
         ItemStack cursor = e.getCursor();
@@ -506,6 +593,27 @@ public class StackConfigManager implements Listener {
 
         if (changed > 0) {
             plugin.getLogger().info("[物品堆叠] 打开背包时预写入 " + changed + " 个物品的 maxStackSize");
+        }
+    }
+
+    /**
+     * ★ 第86批修复（#359）：玩家加入时补扫背包。
+     *
+     * 背景：玩家背包里可能已有上次登出时按旧配置堆好的物品（max 停留在旧值），
+     * 直接操作堆叠时读旧 max → 堆叠失败。
+     *
+     * 修复：加入后立即对主背包应用当前配置的 maxStackSize 并写回。
+     * MONITOR 优先级：等其它系统（领地/权限/背包同步等）都处理完再扫，
+     * 避免与登录流程抢数据。
+     */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPlayerJoin(PlayerJoinEvent e) {
+        Player p = e.getPlayer();
+        checkAndReload();
+        try {
+            rescanPlayerInventory(p, p.getInventory(), "主背包");
+        } catch (Exception ex) {
+            plugin.getLogger().warning("[物品堆叠] 玩家加入补扫失败: " + ex.getMessage());
         }
     }
 
