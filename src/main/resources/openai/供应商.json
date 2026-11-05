@@ -3,8 +3,19 @@
   "添加方法": [
     "键值对格式，键是供应商名字，值是请求地址",
     "如果供应商有区分按量计费、token-plan则用一堆花括号即可。可参考mimo的写法",
-    "如果要备注，就用花括号展开，比如向Agnes、opencode一样",
-    "额外说明：本文件默认会从插件内置的服务器定期拉取更新。"
+    "如果要备注，就用花括号展开，比如向Agnes、opencode一样"
+  ],
+  "特别说明": [
+    "OpenRouter（纯中转）",
+    "硅基流动（纯中转）",
+    "BazaarLink（纯中转，中国台湾平台）",
+    "API.airforce（纯中转）",
+    "Kilo Gateway（纯中转网关）",
+    "上述平台均为中转站，模型输出质量、调用倍率会和原厂有区别。需格外注意",
+    "------",
+    "opencode（混合）",
+    "讯飞星辰maas（混合）",
+    "上述平台均为混合，你订阅的模型/套餐可能来自开源社区或厂家自研，需格外注意"
   ],
   "国产": {
     "mimo": {
@@ -15,18 +26,18 @@
     "deepseek": "https://api.deepseek.com",
     "kimi": "https://api.moonshot.cn/v1",
     "智谱GLM": "https://open.bigmodel.cn/api/paas/v4",
-    "火山引擎(方舟)": {
-      "通用(按量/Agent)": "https://ark.cn-beijing.volces.com/api/v3",
-      "Coding Plan(仅编程)": "https://ark.cn-beijing.volces.com/api/coding/v3"
+    "火山引擎": {
+      "通用": "https://ark.cn-beijing.volces.com/api/v3",
+      "Coding-Plan": "https://ark.cn-beijing.volces.com/api/coding/v3"
     },
     "千问AI平台": {
       "按量计费": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-      "Coding Plan": "https://coding.dashscope.aliyuncs.com/v1",
+      "Coding-Plan": "https://coding.dashscope.aliyuncs.com/v1",
       "说明": "千问ai是原阿里百炼"
     },
     "QwenCloud": {
       "按量计费": "https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1",
-      "Token Plan": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+      "Token-Plan": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
     },
     "百度AIStudio": "https://aistudio.baidu.com/llm/lmapi/v3",
     "MiniMax": "https://api.minimax.cn/v1",
@@ -41,24 +52,36 @@
       "讯飞星火": "https://spark-api-open.xf-yun.com/v1",
       "讯飞星辰MaaS": {
         "标准": "https://maas-api.cn-huabei-1.xf-yun.com/v2",
-        "Coding Plan": "https://maas-coding-api.cn-huabei-1.xf-yun.com/v2",
-        "Token Plan": "https://maas-token-api.cn-huabei-1.xf-yun.com/v2"
+        "Coding-Plan": "https://maas-coding-api.cn-huabei-1.xf-yun.com/v2",
+        "Token-Plan": "https://maas-token-api.cn-huabei-1.xf-yun.com/v2",
+        "说明": [
+          "讯飞maas的情况比较复杂，它即不算openrouter、硅基流动一样算纯中转",
+          "也不能说纯自研",
+          "原因有几点，1. 它里面确实有自研模型(如讯飞spark) 2. 但他也确实有第三方模型(如智普GLM、深度求索deepseek)",
+          "所以，使用讯飞maas值得注意的是你的模型可能不是讯飞自己做的",
+          "但白嫖还是很不错的。10.24程序员节免费送spark2.6的10亿token"
+        ]
       }
     },
     "腾讯云": {
-      "Token Plan": "https://api.lkeap.cloud.tencent.com/plan/v3",
-      "Coding Plan": "https://api.lkeap.cloud.tencent.com/coding/v3",
+      "Token-Plan": "https://api.lkeap.cloud.tencent.com/plan/v3",
+      "Coding-Plan": "https://api.lkeap.cloud.tencent.com/coding/v3",
       "TokenHub(广州)": "https://tokenhub.tencentmaas.com",
       "TokenHub(新加坡)": "https://tokenhub-intl.tencentmaas.com"
     },
     "硅基流动": "https://api.siliconflow.cn/v1",
     "书生端砚": "https://discovery-api.intern-ai.org.cn/v1",
-    "商汤": "https://token.sensenova.cn/v1"
+    "商汤": "https://token.sensenova.cn/v1",
+    "BytePlus ModelArk": {
+      "按量计费": "https://ark.ap-southeast.bytepluses.com/api/v3",
+      "Coding-Plan": "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
+      "备注": "BytePlus 为字节跳动海外品牌；Coding-Plan 的 Key 与按量计费不互通，混用会额外扣费"
+    }
   },
   "非国产": {
     "OpenAI": "https://api.openai.com/v1",
     "Claude(Anthropic)": "https://api.anthropic.com/v1/",
-    "推特(xAI Grok)": "https://api.x.ai/v1",
+    "推特": "https://api.x.ai/v1",
     "Gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
     "agnes": {
       "国际版": "https://apihub.agnes-ai.com/v1",
@@ -68,12 +91,31 @@
     "opencode": {
       "zen": "https://opencode.ai/zen/v1",
       "go": "https://opencode.ai/zen/go/v1",
-      "说明": "opencode zen可以通过9router或其它工具反代opencode cli终端免费使用。但不推荐，额度特别低。作者实测：反代出来跑了50万~100万左右就429限流。"
+      "说明":[
+        "严格意义上说，opencode其实和openrouter、硅基流动一样算中转站",
+        "但从实际角度来看，又不能直接通称为中转站。",
+        "对于开源模型(比如GLM、deepseek、mimo)他们会选择集群自部署，和nVidia、amd一样",
+        "对于闭源模型(比如gpt、Claude)他们会选择中转(只提供路由+计费)",
+        "所以他和讯飞maas一样，你订购的模型并不来自opencode自研",
+        "而很有可能来自opencode集群自部署或中转",
+        "但白嫖它(如通过9router反代cli)也算一个不错的选择",
+        "白嫖方法如下",
+        "第一步：装配npm环境",
+        "第二步：npm i -g 9router@latest",
+        "第三步：npm i -g opencode@latest",
+        "到这就结束，打开9rt面板，就能看到opencode zen的免费模型",
+        "但opencode zen近期调整了极其严格的滥用+额度缩水",
+        "你很有可能会遇到类似的错误：FreeTierError(403泛滥用)、FreeUsageLimitError(429额度用完了)",
+        "插件作者和社区做了实测，每天每个ip的额度约10万-180万左右"
+      ]
     },
-    "OpenRouter": "https://openrouter.ai/api/v1",
-    "芯片厂商": {
-      "nvidia": "https://integrate.api.nvidia.com/v1",
-      "amd": "https://developer.amd.com.cn/radeon/api/v1"
-    }
+    "OpenRouter": "https://openrouter.ai/api/v1"
+  },
+  "芯片厂商": {
+    "nvidia": "https://integrate.api.nvidia.com/v1",
+    "amd": "https://developer.amd.com.cn/radeon/api/v1"
+  },
+  "中国台湾": {
+    "BazaarLink": "https://api.bazaarlink.ai/v1"
   }
 }

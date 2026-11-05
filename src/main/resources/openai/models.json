@@ -35,11 +35,18 @@
         "开关": true,
         "备注": {
           "常见问题1": "什么时候需要将此开关设为false？",
-          "回答1": "你的厂家自动补chat/completions",
+          "回答1": [
+            "你的厂家自动补chat/completions或存在个人身份令牌。",
+            "即如果你的url是https://example.com/v1/chat/completions?token=123456，此时请关闭自动补齐自己手写完整地址",
+            "如果你的url地址本身就是https://example.com/v1/chat/completions，关闭/开启都无所谓",
+            "部分旧版本地ai服务若不兼容v1/chat/completions而兼容旧版v1/completions时，请将自动补齐设为false，自己填完整url"
+          ],
           "常见问题2": "什么时候需要将此开关设为true？",
           "回答2": "一般情况下设为true即可",
           "常见问题3": "我能不能直接传入完整链接？",
-          "回答3": "可以，如果你写了chat/completions，插件不会帮你补。"
+          "回答3": "可以，如果你写了chat/completions，插件不会帮你补。",
+          "常见问题4": "什么厂家都能自动补齐吗？",
+          "回答4": "针对Microsoft Azure、awa亚马逊等非固定url的，插件不作为内置供应商，但会自动帮你补chat/completions。"
         }
       },
       "互动指标": {
