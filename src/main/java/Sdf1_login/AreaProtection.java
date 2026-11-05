@@ -1262,6 +1262,7 @@ public class AreaProtection implements Listener {
                 try { ac.denySpawnEgg = rs.getInt("deny_spawn_egg") == 1; } catch (Exception ignored) {}
                 try { ac.denyWax = rs.getInt("deny_wax") == 1; } catch (Exception ignored) {}
                 try { ac.denyVillagerTrade = rs.getInt("deny_villager_trade") == 1; } catch (Exception ignored) {}
+                try { ac.denyLiquidUse = rs.getInt("deny_liquid_use") == 1; } catch (Exception ignored) {} // ★ 第85批
             try { ac.badEffects = parseEffectsString(rs.getString("bad_effects")); } catch (Exception ignored) { ac.badEffects = new ArrayList<>(); }
         try { ac.confiscateCount = rs.getInt("confiscate_count"); } catch (Exception ignored) {}
         try { ac.returnOnLeave = rs.getInt("return_on_leave") == 1; } catch (Exception ignored) {}
@@ -1571,6 +1572,8 @@ public class AreaProtection implements Listener {
             try { stmt.executeUpdate("ALTER TABLE area_lands ADD COLUMN deny_wax INTEGER DEFAULT 0"); } catch (Exception ignored) {}
             // ★ 村民交易权限列（2026-10-10：领地主控制玩家能否与领地内村民交易）
             try { stmt.executeUpdate("ALTER TABLE area_lands ADD COLUMN deny_villager_trade INTEGER DEFAULT 0"); } catch (Exception ignored) {}
+            // ★ 第85批：液体使用权限列（禁止舀水/岩浆含炼药锅）；子领地独立不继承父领地
+            try { stmt.executeUpdate("ALTER TABLE area_lands ADD COLUMN deny_liquid_use INTEGER DEFAULT 0"); } catch (Exception ignored) {}
         try { stmt.executeUpdate("ALTER TABLE area_lands ADD COLUMN bad_effects TEXT DEFAULT ''"); } catch (Exception ignored) {}
         // ★ 违禁品管理面板（2026-10-11）：没收计数 + 退出是否归还
         try { stmt.executeUpdate("ALTER TABLE area_lands ADD COLUMN confiscate_count INTEGER DEFAULT 0"); } catch (Exception ignored) {}
@@ -3337,6 +3340,7 @@ public class AreaProtection implements Listener {
             case "denySpawnEgg": return ac.denySpawnEgg;
             case "denyVillagerTrade": return ac.denyVillagerTrade;
             case "denyWax": return ac.denyWax;
+            case "denyLiquidUse": return ac.denyLiquidUse; // ★ 第85批：液体使用（舀水/岩浆含炼药锅）
             case "peaceMode": return ac.peaceMode;
             default: return false;
         }
@@ -5999,6 +6003,48 @@ public class AreaProtection implements Listener {
             if (lvl == PermissionLevel.VISITOR) return "白名单访客豁免";
         } catch (Exception ignored) {}
         return "未知(请反馈该日志)";
+    }
+
+    // ===== 液体使用权限（denyLiquidUse，第85批）—— 独立一级权限 =====
+    // 禁止普通访客用桶舀领地内的水/岩浆（含从炼药锅舀取）。
+    // 原版空桶对水/岩浆/装有液体的炼药锅交互都会触发 PlayerBucketFillEvent，
+    // e.getBlock() 为液体来源方块（水/岩浆/炼药锅），按该方块定位领地。
+    // 子领地权限独立：getArea 面积最小优先，父领地禁止不影响子领地允许。
+    @EventHandler
+    public void onLiquidUse(PlayerBucketFillEvent e) {
+        Player p = e.getPlayer();
+        Block src = e.getBlock();
+        if (src == null) return;
+        Material mat = src.getType();
+        boolean isLiquidBlock = mat == Material.WATER || mat == Material.LAVA;
+        boolean isCauldron = mat == Material.CAULDRON;
+        if (!isLiquidBlock && !isCauldron) return;
+        // 空炼药锅（无液体）不构成"舀液体"，放行
+        if (isCauldron) {
+            try {
+                // Paper 1.21+ 移除了 Cauldron 接口，改用 Levelled 块数据取液体等级
+                if (src.getState().getBlockData() instanceof org.bukkit.block.data.Levelled) {
+                    org.bukkit.block.data.Levelled lvl = (org.bukkit.block.data.Levelled) src.getState().getBlockData();
+                    if (lvl.getLevel() <= 0) return;
+                } else {
+                    return;
+                }
+            } catch (Exception ex) {
+                return;
+            }
+        }
+        AreaConfig ac = getArea(src.getWorld().getName(), src.getX(), src.getY(), src.getZ());
+        if (ac == null) return;
+        if (getEffectiveDeny(p, ac, "denyLiquidUse")) {
+            e.setCancelled(true);
+            p.sendMessage("§c§l[区域防护] §f此领地禁止舀取水/岩浆");
+            return;
+        }
+        // 诊断日志：权限已开却放行时记录原因（与 denyWax 同款）
+        if (ac.denyLiquidUse) {
+            plugin.getLogger().info("[防护] 放行舀液体: 玩家=" + p.getName()
+                    + " 领地=" + ac.name + " 来源=" + mat.name());
+        }
     }
 
     // 替换整个 onInteract 方法
@@ -11087,8 +11133,8 @@ public class AreaProtection implements Listener {
                     + "confiscate_msg, enable_announce, announce_template, txt_content, created_at, "
                     + "deny_thrown_projectiles, deny_glowing, deny_redstone_interaction, deny_door_interaction, "
                     + "deny_noteblock_jukebox, deny_lead, deny_crop_harvest, deny_wool_shear, deny_animal_feeding, "
-                    + "warp_x, warp_y, warp_z, warp_yaw, warp_pitch, warp_world, deny_container, deny_mob_attack, deny_sign_edit, is_public_building, allow_visitor_teleport, deny_farmland_trample, deny_ender_teleport, create_cost, deny_spawn_egg, deny_wax, bad_effects, deny_villager_trade, confiscate_count, return_on_leave, parent_id) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    + "warp_x, warp_y, warp_z, warp_yaw, warp_pitch, warp_world, deny_container, deny_mob_attack, deny_sign_edit, is_public_building, allow_visitor_teleport, deny_farmland_trample, deny_ender_teleport, create_cost, deny_spawn_egg, deny_wax, bad_effects, deny_villager_trade, confiscate_count, return_on_leave, parent_id, deny_liquid_use) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                     + "ON CONFLICT(name) DO UPDATE SET "
                     + "owner=excluded.owner, world=excluded.world, x1=excluded.x1, z1=excluded.z1, x2=excluded.x2, z2=excluded.z2, y_min=excluded.y_min, y_max=excluded.y_max, "
                     + "confiscate_items=excluded.confiscate_items, deny_use_items=excluded.deny_use_items, give_effects=excluded.give_effects, clear_effects=excluded.clear_effects, clear_all_bad=excluded.clear_all_bad, "
@@ -11101,7 +11147,7 @@ public class AreaProtection implements Listener {
                     + "confiscate_msg=excluded.confiscate_msg, enable_announce=excluded.enable_announce, announce_template=excluded.announce_template, txt_content=excluded.txt_content, created_at=excluded.created_at, "
                     + "deny_thrown_projectiles=excluded.deny_thrown_projectiles, deny_glowing=excluded.deny_glowing, deny_redstone_interaction=excluded.deny_redstone_interaction, deny_door_interaction=excluded.deny_door_interaction, "
                     + "deny_noteblock_jukebox=excluded.deny_noteblock_jukebox, deny_lead=excluded.deny_lead, deny_crop_harvest=excluded.deny_crop_harvest, deny_wool_shear=excluded.deny_wool_shear, deny_animal_feeding=excluded.deny_animal_feeding, "
-                    + "warp_x=excluded.warp_x, warp_y=excluded.warp_y, warp_z=excluded.warp_z, warp_yaw=excluded.warp_yaw, warp_pitch=excluded.warp_pitch, warp_world=excluded.warp_world, deny_container=excluded.deny_container, deny_mob_attack=excluded.deny_mob_attack, deny_sign_edit=excluded.deny_sign_edit, is_public_building=excluded.is_public_building, allow_visitor_teleport=excluded.allow_visitor_teleport, deny_farmland_trample=excluded.deny_farmland_trample, deny_ender_teleport=excluded.deny_ender_teleport, create_cost=excluded.create_cost, deny_spawn_egg=excluded.deny_spawn_egg, deny_wax=excluded.deny_wax, bad_effects=excluded.bad_effects, deny_villager_trade=excluded.deny_villager_trade, confiscate_count=excluded.confiscate_count, return_on_leave=excluded.return_on_leave, parent_id=excluded.parent_id");
+                    + "warp_x=excluded.warp_x, warp_y=excluded.warp_y, warp_z=excluded.warp_z, warp_yaw=excluded.warp_yaw, warp_pitch=excluded.warp_pitch, warp_world=excluded.warp_world, deny_container=excluded.deny_container, deny_mob_attack=excluded.deny_mob_attack, deny_sign_edit=excluded.deny_sign_edit, is_public_building=excluded.is_public_building, allow_visitor_teleport=excluded.allow_visitor_teleport, deny_farmland_trample=excluded.deny_farmland_trample, deny_ender_teleport=excluded.deny_ender_teleport, create_cost=excluded.create_cost, deny_spawn_egg=excluded.deny_spawn_egg, deny_wax=excluded.deny_wax, bad_effects=excluded.bad_effects, deny_villager_trade=excluded.deny_villager_trade, confiscate_count=excluded.confiscate_count, return_on_leave=excluded.return_on_leave, parent_id=excluded.parent_id, deny_liquid_use=excluded.deny_liquid_use");
 
             stmt.setString(1, ac.name);
             stmt.setString(2, ac.owner != null ? ac.owner : "");
@@ -11180,6 +11226,7 @@ public class AreaProtection implements Listener {
             stmt.setInt(75, ac.confiscateCount);
             stmt.setInt(76, ac.returnOnLeave ? 1 : 0);
             stmt.setInt(77, ac.parentId); // ★ 第57批续21 子领地父ID（0=主领地）
+            stmt.setInt(78, ac.denyLiquidUse ? 1 : 0); // ★ 第85批：液体使用
             stmt.executeUpdate();
             stmt.close();
             // ★ 领地设置变更：立即触发PHP同步（防抖10秒）
@@ -11616,6 +11663,7 @@ public class AreaProtection implements Listener {
             case "deny_mob_attack":     ac.denyMobAttack = "1".equals(value); break;
             case "deny_item_frame":     ac.denyItemFrame = "1".equals(value); break;
             case "deny_villager_trade": ac.denyVillagerTrade = "1".equals(value); break;
+            case "deny_liquid_use":  ac.denyLiquidUse = "1".equals(value); break; // ★ 第85批
             case "return_on_leave":    ac.returnOnLeave = "1".equals(value); break;
             case "confiscate_count":
                 try { ac.confiscateCount = Integer.parseInt(value); } catch (Exception ignored) {}
@@ -14106,6 +14154,10 @@ public class AreaProtection implements Listener {
         // ★ 村民交易（右键村民开交易窗 / 交易窗内完成交易）——独立一级权限：
         //   开启后普通访客禁止与领地内村民交易，领地主/插件管理员/已授权玩家豁免
         public boolean denyVillagerTrade = false;
+        // ★ 第85批：液体使用（桶舀领地内的水/岩浆，含从炼药锅舀取）——独立一级权限：
+        //   开启后普通访客禁止舀领地内的水/岩浆，领地主/插件管理员/已授权玩家豁免
+        //   子领地不继承父领地此权限（copyLandPermissions 不包含，新建子领地默认允许舀水）
+        public boolean denyLiquidUse = false;
         public boolean enableAnnounce = false;
         public String announceTemplate = "";
         public String txtContent = "";

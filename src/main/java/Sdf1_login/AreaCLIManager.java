@@ -588,6 +588,7 @@ public class AreaCLIManager {
             case "block_break": oldState = land.denyBlockBreak; land.denyBlockBreak = !land.denyBlockBreak; break;
             case "spawn_egg": oldState = land.denySpawnEgg; land.denySpawnEgg = !land.denySpawnEgg; break;
             case "wax": oldState = land.denyWax; land.denyWax = !land.denyWax; break;
+            case "liquid": oldState = land.denyLiquidUse; land.denyLiquidUse = !land.denyLiquidUse; break;
             case "entity_interact": oldState = land.denyEntityInteract; land.denyEntityInteract = !land.denyEntityInteract; break;
             case "container": oldState = land.denyContainer; land.denyContainer = !land.denyContainer; break;
             case "pvp": oldState = land.denyPVP; land.denyPVP = !land.denyPVP; break;
@@ -651,6 +652,7 @@ public class AreaCLIManager {
             case "block_break": return "denyBlockBreak";
             case "spawn_egg": return "denySpawnEgg";
             case "wax": return "denyWax";
+            case "liquid": return "denyLiquidUse";
             case "entity_interact": return "denyEntityInteract";
             case "container": return "denyContainer";
             case "pvp": return "denyPVP";
@@ -715,6 +717,7 @@ public class AreaCLIManager {
         perms.add(new PermItem("block_break", "破坏方块", !land.denyBlockBreak));
         perms.add(new PermItem("spawn_egg", "生物蛋", !land.denySpawnEgg));
         perms.add(new PermItem("wax", "涂蜡/刮蜡", !land.denyWax));
+        perms.add(new PermItem("liquid", land.denyLiquidUse ? "禁止舀水/岩浆(含炼药锅)" : "允许舀水/岩浆(含炼药锅)", !land.denyLiquidUse));
         perms.add(new PermItem("entity_interact", "实体交互(船/矿车/盔甲架/展示框)", !land.denyEntityInteract));
         perms.add(new PermItem("container", "容器管理", !land.denyContainer));
         perms.add(new PermItem("pvp", "玩家对战", !land.denyPVP));
@@ -1185,6 +1188,7 @@ public class AreaCLIManager {
                 {"block_break", "破坏方块", "denyBlockBreak"},
                 {"spawn_egg", "生物蛋", "denySpawnEgg"},
                 {"wax", "涂蜡/刮蜡", "denyWax"},
+                {"liquid", "液体使用(舀水/岩浆/炼药锅)", "denyLiquidUse"},
                 {"entity_interact", "实体交互", "denyEntityInteract"},
                 {"container", "容器管理", "denyContainer"},
                 {"pvp", "玩家对战", "denyPVP"},
@@ -1295,6 +1299,7 @@ public class AreaCLIManager {
             case "denyBlockBreak": return land.denyBlockBreak;
             case "denySpawnEgg": return land.denySpawnEgg;
             case "denyWax": return land.denyWax;
+            case "denyLiquidUse": return land.denyLiquidUse;
             case "denyEntityInteract": return land.denyEntityInteract;
             case "denyContainer": return land.denyContainer;
             case "denyPVP": return land.denyPVP;

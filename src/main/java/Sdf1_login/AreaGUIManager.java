@@ -497,7 +497,7 @@ public class AreaGUIManager implements Listener {
         // 权限列表
         String[][] permDefs = {
                 {"移动", "denyMove"}, {"放置方块", "denyBlockPlace"}, {"破坏方块", "denyBlockBreak"},
-                {"生物蛋", "denySpawnEgg"}, {"涂蜡/刮蜡", "denyWax"},
+                {"生物蛋", "denySpawnEgg"}, {"涂蜡/刮蜡", "denyWax"}, {"液体使用", "denyLiquidUse"},
                 {"实体交互", "denyEntityInteract"},
                 {"容器管理", "denyContainer"}, {"玩家对战", "denyPVP"}, {"骑乘坐具", "denyMount"}, {"投掷末影珍珠", "denyEnderPearl"},
                 {"投掷物", "denyThrownProjectiles"}, {"禁止袭击", "denyRaid"}, {"弓箭射击", "denyBow"},
@@ -609,6 +609,7 @@ public class AreaGUIManager implements Listener {
             case "denyBlockBreak": return land.denyBlockBreak;
             case "denySpawnEgg": return land.denySpawnEgg;
             case "denyWax": return land.denyWax;
+            case "denyLiquidUse": return land.denyLiquidUse;
             case "denyMobAttack": return land.denyMobAttack;
             case "denyFarmlandTrample": return land.denyFarmlandTrample;
             case "denyEnderTeleport": return land.denyEnderTeleport;
@@ -699,6 +700,7 @@ public class AreaGUIManager implements Listener {
         perms.add(new PermEntry("破坏方块", !land.denyBlockBreak));
         perms.add(new PermEntry("生物蛋", !land.denySpawnEgg));
         perms.add(new PermEntry("涂蜡/刮蜡", !land.denyWax));
+        perms.add(new PermEntry("液体使用", !land.denyLiquidUse));
         perms.add(new PermEntry("实体交互(船/矿车/盔甲架/展示框)", !land.denyEntityInteract));
         perms.add(new PermEntry("容器管理", !land.denyContainer));
         perms.add(new PermEntry("玩家对战", !land.denyPVP));
@@ -762,6 +764,7 @@ public class AreaGUIManager implements Listener {
             case "破坏方块": land.denyBlockBreak = !land.denyBlockBreak; break;
             case "生物蛋": land.denySpawnEgg = !land.denySpawnEgg; break;
             case "涂蜡/刮蜡": land.denyWax = !land.denyWax; break;
+            case "液体使用": land.denyLiquidUse = !land.denyLiquidUse; break;
             case "实体交互(船/矿车/盔甲架/展示框)": land.denyEntityInteract = !land.denyEntityInteract; break;
             case "容器管理": land.denyContainer = !land.denyContainer; break;
             case "玩家对战": land.denyPVP = !land.denyPVP; break;
@@ -1238,7 +1241,7 @@ public class AreaGUIManager implements Listener {
                 // 切换权限
                 String[][] permDefs = {
                         {"移动", "denyMove"}, {"放置方块", "denyBlockPlace"}, {"破坏方块", "denyBlockBreak"},
-                        {"生物蛋", "denySpawnEgg"}, {"涂蜡/刮蜡", "denyWax"},
+                        {"生物蛋", "denySpawnEgg"}, {"涂蜡/刮蜡", "denyWax"}, {"液体使用", "denyLiquidUse"},
                         {"实体交互", "denyEntityInteract"},
                         {"容器管理", "denyContainer"}, {"玩家对战", "denyPVP"}, {"骑乘坐具", "denyMount"}, {"投掷末影珍珠", "denyEnderPearl"},
                         {"投掷物", "denyThrownProjectiles"}, {"禁止袭击", "denyRaid"}, {"弓箭射击", "denyBow"},
