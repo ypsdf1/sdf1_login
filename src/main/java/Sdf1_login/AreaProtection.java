@@ -13134,7 +13134,7 @@ public class AreaProtection implements Listener {
                 totalRemoved += count;
                 if (!confiscatedNames.isEmpty())
                     confiscatedNames += "§7、§e";
-                confiscatedNames += "§e" + matname(mat)
+                confiscatedNames += "§e" + ItemNameResolver.toChinese(mat)
                         + " x" + count;
             }
         }
@@ -13154,14 +13154,16 @@ public class AreaProtection implements Listener {
             String msg = (ac.confiscateMsg != null
                     && !ac.confiscateMsg.isEmpty())
                     ? ac.confiscateMsg
-                    : "你携带了违禁品，已被没收";
+                    : (ac.returnOnLeave
+                        ? "你的物品被设为违禁品，离开领地时会自动退还"
+                        : "你携带了违禁品，已被没收");
             // ★ 替换变量
             msg = msg.replace("{player}", p.getName())
                     .replace("{area}", ac.name)
                     .replace("{count}", String.valueOf(totalRemoved))
                     .replace("{items}", confiscatedNames);
             p.sendMessage("§c§l[区域防护] §f" + msg);
-            p.sendMessage("§7没收物品: " + confiscatedNames);
+            p.sendMessage("§7" + (ac.returnOnLeave ? "违禁物品: " : "没收物品: ") + confiscatedNames);
 
             if (ac.enableAnnounce
                     && ac.announceTemplate != null
@@ -13227,12 +13229,12 @@ public class AreaProtection implements Listener {
             }
             returned += it.getAmount();
             if (names.length() > 0) names.append("§7、§e");
-            names.append("§e").append(matname(it.getType()))
+            names.append("§e").append(ItemNameResolver.toChinese(it.getType()))
                     .append(" x").append(it.getAmount());
         }
         if (returned > 0) {
             p.sendMessage("§a§l[区域防护] §f你离开领地 §e" + areaName
-                    + "§f，已退还没收物品: " + names);
+                    + "§f，你的物品在此领地被设为违禁品，离开时已自动退还: " + names);
         }
     }
 

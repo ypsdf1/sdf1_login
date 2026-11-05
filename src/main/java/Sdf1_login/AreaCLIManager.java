@@ -630,7 +630,10 @@ public class AreaCLIManager {
 
         String permName = getPermNameByKey(permKey);
         boolean newState = !oldState;
-        p.sendMessage("§a已切换 §e" + permName + " §7→ " + (newState ? "§a已启用" : "§c已关闭"));
+        // ★ 显示语义与列表渲染保持一致：列表 enabled 对 deny 类开关=!denyXXX（切换后 =oldState），
+        //   对 allow/和平/公共类=字段值本身（切换后 =newState）。避免「消息已启用/列表已禁用」错位。
+        boolean shownOn = shortKeyToDenyField(permKey).startsWith("deny") ? oldState : newState;
+        p.sendMessage("§a已切换 §e" + permName + " §7→ " + (shownOn ? "§a✔已启用" : "§c✘已禁用"));
     }
 
     /**
@@ -717,7 +720,7 @@ public class AreaCLIManager {
         perms.add(new PermItem("block_break", "破坏方块", !land.denyBlockBreak));
         perms.add(new PermItem("spawn_egg", "生物蛋", !land.denySpawnEgg));
         perms.add(new PermItem("wax", "涂蜡/刮蜡", !land.denyWax));
-        perms.add(new PermItem("liquid", land.denyLiquidUse ? "禁止舀水/岩浆(含炼药锅)" : "允许舀水/岩浆(含炼药锅)", !land.denyLiquidUse));
+        perms.add(new PermItem("liquid", "液体使用", !land.denyLiquidUse));
         perms.add(new PermItem("entity_interact", "实体交互(船/矿车/盔甲架/展示框)", !land.denyEntityInteract));
         perms.add(new PermItem("container", "容器管理", !land.denyContainer));
         perms.add(new PermItem("pvp", "玩家对战", !land.denyPVP));
@@ -765,6 +768,7 @@ public class AreaCLIManager {
             case "block_break": return "破坏方块";
             case "spawn_egg": return "生物蛋";
             case "wax": return "涂蜡/刮蜡";
+            case "liquid": return "液体使用";
             case "container": return "容器管理";
             case "pvp": return "玩家对战";
             case "mount": return "骑乘坐具";
@@ -1140,7 +1144,9 @@ public class AreaCLIManager {
         areaProtect.setPlayerPerm(landId, targetPlayer, denyField, newVal);
 
         String permName = getPermNameByKey(permKey);
-        p.sendMessage("§a已设置 §e" + targetPlayer + " §a的 §e" + permName + " §7→ " + (newVal ? "§a允许" : "§c禁止"));
+        // ★ 语义与列表渲染一致：列表 enabled = !deny值（!newVal），deny 类和 allow/和平/公共类均成立
+        boolean shownAllowed = !newVal;
+        p.sendMessage("§a已设置 §e" + targetPlayer + " §a的 §e" + permName + " §7→ " + (shownAllowed ? "§a✔已启用" : "§c✘已禁用"));
 
         // 刷新页面
         showPlayerPerm(p, landName, targetPlayer, page);
