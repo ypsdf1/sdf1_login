@@ -1481,11 +1481,11 @@ public class AIChatManager {
         String lower = text.toLowerCase(java.util.Locale.ROOT);
         for (String kw : ADMIN_CONTENT_KEYWORDS) {
             if (isAscii(kw)) {
-                // ★ 第91批-问题4：玩家用下划线/空格变体绕过 barrier → B_A_R_R_I_E_R、command_block 等。
-                //  纯 contains 精确匹配可被分隔符绕开，故 ASCII 词一律先归一化（去空格/下划线/连字符）再比，
-                //  一条 "commandblock" 即覆盖 command_block / command block / COMMAND_BLOCK / B_A_R_R_I_E_R。
-                String normContent = lower.replaceAll("[\\s_\\-]+", "");
-                String normKw = kw.toLowerCase(java.util.Locale.ROOT).replaceAll("[\\s_\\-]+", "");
+                // ★ 第91批-问题5：玩家用点号变体绕过 barrier → B_A_R_R_I_E_R、C...o...m...m...a...n...d Block。
+                //  纯 contains 精确匹配可被分隔符绕开，故 ASCII 词一律先归一化（去空格/下划线/连字符/点号）再比，
+                //  一条 "commandblock" 即覆盖 command block / command_block / COMMAND_BLOCK / B_A_R_R_I_E_R / c...o...m...m...a...n...d block 等全部变体。
+                String normContent = lower.replaceAll("[\\s_\\-.]+", "");
+                String normKw = kw.toLowerCase(java.util.Locale.ROOT).replaceAll("[\\s_\\-.]+", "");
                 if (normContent.contains(normKw)) return kw;
             } else {
                 // 中文词：保持完整包含 + 前2字符前缀匹配（防变体）
