@@ -4,12 +4,14 @@ import com.google.gson.*;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.inventory.CraftItemEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryCreativeEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
@@ -419,20 +421,36 @@ public class StackConfigManager implements Listener {
 
         // 2. 中文通配符「所有」+ 名称
         if (key.startsWith("所有")) {
-            String zhPart = key.substring(2); // 去掉"所有"
-            String enPart = translateChinese(zhPart);
-            if (enPart != null && !enPart.isEmpty()) {
-                for (Material m : Material.values()) {
-                    String name = m.name().toLowerCase(Locale.ROOT);
-                    if (name.contains(enPart.toLowerCase(Locale.ROOT)) && !m.name().equals("AIR")) {
-                        out.put(m, stackSize);
-                    }
+            String zhPart = key.substring(2); // 去掉"所有"，如 羊毛
+            if (zhPart.isEmpty()) {
+                plugin.getLogger().warning("[物品堆叠] 无法解析中文通配符: " + key);
+                return;
+            }
+            // ★ 第89批修复（2026-11-06）：原逻辑把中文先翻译成单个英文键（如 羊毛 → white_wool），
+            //   再 name.contains("white_wool") → 只匹配白色羊毛，「所有羊毛」实际只匹配一种。
+            //   新逻辑：遍历全部 Material，查其官方中文名，中文名包含 zhPart 即匹配。
+            //   「所有羊毛」→ 16 种颜色羊毛全部命中；「所有橡木」→ 所有橡木系方块命中。
+            int matched = 0;
+            for (Material m : Material.values()) {
+                if (m.name().equals("AIR")) continue;
+                String zh;
+                try {
+                    zh = OfficialTranslations.lookUp(m.name());
+                } catch (Exception e) {
+                    zh = null;
                 }
-            } else {
-                plugin.getLogger().warning("[物品堆叠] 无法翻译中文通配符: " + key);
+                if (zh != null && !zh.isEmpty() && zh.contains(zhPart)) {
+                    out.put(m, stackSize);
+                    matched++;
+                }
+            }
+            if (matched == 0) {
+                plugin.getLogger().warning("[物品堆叠] 中文通配符「所有" + zhPart
+                        + "」未匹配任何物品（翻译库可能为空或未加载）");
             }
             return;
         }
+
 
         // 3. 直接英文 Material 名
         Material direct = Material.matchMaterial(key);
@@ -653,6 +671,56 @@ public class StackConfigManager implements Listener {
             sb.append(it == null ? "无" : it.getType().name() + "(max=" + it.getMaxStackSize() + ")").append(' ');
         }
         plugin.getLogger().info(sb.toString());
+    }
+
+    /**
+     * ★ 第89批修复（#362）：创造性面板拖入玩家背包时堆叠到配置上限（2026-11-06）。
+     *
+     * 背景：生存模式堆叠正常，创造性模式拖动只到 64（原文：煤炭/苹果拖动上限=64）。
+     *
+     * 根因（vanilla handleSetCreativeModeSlot 26.3 字节码分析，非 26.2）：
+     *   事件触发前，客户端用创造性面板物品模板（vanilla max=64）构造
+     *   isValidItem = count <= stack.getMaxStackSize()（65 > 64 判死）；
+     *   事件后按 Result 分支：
+     *     ALLOW   → 强制 isValidItem=true → setByPlayer(事件 cursor)+setRemoteSlot → 服务端管控写入
+     *     DEFAULT → 使用前置计算的 isValidItem 决定是否写入
+     *     DENY    → 恢复原内容+清光标，不写入
+     *   因此：InventoryCreativeEvent + Result.ALLOW 是 vanilla 留给插件的强制写入入口，
+     *   服务端可按修正后的 cursor 写入。
+     *
+     * 处理范围（沿用 vanilla isPlayerInventory 判据）：slotNum 1..45 = 玩家背包槽。
+     *   rawSlot=-999（vanilla 传 -999 表示光标槽）→ ALLOW 会让 vanilla 丢出物品，绝不处理；
+     *   rawSlot>45（创造性面板格子）→ 不干预，走 vanilla 默认。
+     *
+     * 仅处理"配置了自定义上限的物品"：
+     *   - 面板来源特征：客户端发的 count 等于该 stack 的完整一组（== stack.getMaxStackSize()=64），
+     *     vanilla 创造性语义即"取一组"→ 服务端提升到配置上限（99）符合"一组"语义；
+     *   - 玩家背包内拖动（count < max，如 40 个）→ 保持原数不凭空添加，仅写入正确上限组件；
+     *   - 超过配置上限的 count → 截断到上限。
+     *
+     * vanilla 前置跳过：目标槽位已有同物品时事件不触发，vanilla 直接按客户端 stack 写；
+     * 此时槽位物品已带我们写入的上限组件，客户端合并按新上限计算，天然成立。
+     */
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onInventoryCreative(InventoryCreativeEvent e) {
+        int slot = e.getRawSlot(); // vanilla slotNum：<1 光标(-999)，1..45 玩家背包槽，>45 面板格子
+        if (slot < 1 || slot > 45) return;
+        checkAndReload();
+        ItemStack cur = e.getCursor(); // 客户端发来的 stack
+        if (cur == null || cur.getType() == Material.AIR) return;
+        int target = getMaxStackSize(cur.getType()); // 未配置返回 -1
+        if (target <= 0) return;         // 未配置 → 交给 vanilla 默认逻辑
+        target = Math.max(1, Math.min(99, target));
+        if (cur.getAmount() > target) {
+            // 超过配置上限 → 截断
+            cur.setAmount(target);
+        } else if (cur.getAmount() >= cur.getMaxStackSize()) {
+            // 完整一组（面板拖入特征：count==stack.getMaxStackSize()==64）→ 提升到上限（一组语义）
+            cur.setAmount(target);
+        }
+        applyStackSize(cur); // 写入正确 max 组件
+        e.setCursor(cur);
+        e.setResult(Event.Result.ALLOW); // vanilla 强制写入入口
     }
 
     /** 玩家拖拽物品时应用堆叠数量 */

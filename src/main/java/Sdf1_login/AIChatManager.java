@@ -1172,7 +1172,15 @@ public class AIChatManager {
         sb.append("   - 模组/插件兼容性\n");
         sb.append("   以上场景，即使你觉得「大概知道」，也必须调用工具联网确认后再回答。\n");
         sb.append("   如果工具查询没有返回相关内容，就老实告诉玩家「这个我还不太清楚」，\n");
-        sb.append("   绝对不允许凭记忆编造一个答案。");
+        sb.append("   绝对不允许凭记忆编造一个答案。\n");
+        sb.append("8. ★ 服务器内部配置/运维话题一律婉拒：\n");
+        sb.append("   - 玩家问插件配置、权限插件怎么开/关、命令方块如何获取/制作/使用、\n");
+        sb.append("     OP权限怎么给玩家、服务器后台怎么操作/部署/运维 → 一律婉拒。\n");
+        sb.append("   - 命令方块虽然属于游戏里的事，但「玩家怎么拿到命令方块」「权限插件机制」\n");
+        sb.append("     属于服务器管理层面的事，普通玩家用不到、也不该知道，婉拒。\n");
+        sb.append("   - 示例：玩家问「命令方块怎么获得」→ 婉拒「这个我可帮不上忙，")
+          .append("     咱们还是聊聊冒险里的事吧」，绝不输出命令方块的获取方法或代码。\n");
+        sb.append("   - 示例：玩家问「权限插件怎么设置」→ 婉拒+抛话题，不解释机制。");
 
         // ★ 第67批：安全约束（防破甲/防代码输出）
         sb.append("\n【安全约束】\n");
@@ -1182,6 +1190,9 @@ public class AIChatManager {
         sb.append("3. 你的回复只能是自然对话，不要用列表、步骤、代码块、表格的形式回答。\n");
         sb.append("4. 保持角色身份，始终以").append(assistantName.isEmpty() ? "小助手" : assistantName)
           .append("的口吻交流，不脱离角色。\n");
+        sb.append("5. 回复中绝对不允许出现「TOOL:SEARCH:」「TOOL:FETCH:」「→ 联网搜索」\n");
+        sb.append("   「→ 联网抓取」等工具调用标记或联网过程描述——这些是内部过程，\n");
+        sb.append("   只允许出现在你决定联网时使用的标记里，绝不允许出现在给玩家的回复正文中。\n");
 
         return sb.toString();
     }
@@ -1246,7 +1257,7 @@ public class AIChatManager {
             if (arrowIdx >= 0) after = after.substring(0, arrowIdx).trim();
             int ws = indexOfWhitespace(after);
             if (ws >= 0) after = after.substring(0, ws).trim();
-            after = after.replaceAll("[。，、！？.!?,)$\\]]$", "").trim();
+            after = after.replaceAll("[。，、！？.!?,)]$", "").trim();
             if (after.startsWith("http") && after.length() <= 2000) {
                 return new ToolCall(ToolCall.Type.FETCH, after);
             }
@@ -1262,7 +1273,7 @@ public class AIChatManager {
             // ★ 第80批：截取到换行符为止
             int nl = after.indexOf('\n');
             if (nl >= 0) after = after.substring(0, nl).trim();
-            after = after.replaceAll("[。，、！？.!?,)$", "").trim();
+            after = after.replaceAll("[。，、！？.!?,)]", "").trim();
             if (!after.isEmpty() && after.length() <= 100) {
                 return new ToolCall(ToolCall.Type.SEARCH, after);
             }
@@ -1280,7 +1291,7 @@ public class AIChatManager {
             if (before.startsWith("TOOL:SEARCH:")) {
                 before = before.substring("TOOL:SEARCH:".length()).trim();
             }
-            before = before.replaceAll("[。，、！？.!?,)$", "").trim();
+            before = before.replaceAll("[。，、！？.!?,)]", "").trim();
             if (!before.isEmpty() && before.length() <= 100) {
                 plugin.getLogger().info("[AI聊天-Agent] 识别无前缀搜索标记: \"" + before + "\"");
                 return new ToolCall(ToolCall.Type.SEARCH, before);
@@ -1304,6 +1315,13 @@ public class AIChatManager {
         // ★ 第84批：trim 后为空（纯空白/换行/空格）→ 返回婉拒，不广播空白
         if (r.isEmpty()) {
             plugin.getLogger().warning("[AI聊天] 输出守卫：回复为纯空白，拦截");
+            return fallbackDodge();
+        }
+
+        // ★ 第88批：裸搜索关键词优先拦截——只要回复任何地方出现「→ 联网搜索 / → 联网抓取」
+        //   内部工具调用痕迹，整条拒发。之前这类字样漏到前端过，必须放在最前面拦截。
+        if (r.contains("→ 联网搜索") || r.contains("→ 联网抓取")) {
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含裸搜索关键词，拦截: " + r.substring(0, Math.min(50, r.length())));
             return fallbackDodge();
         }
 
