@@ -187,7 +187,8 @@ public class PVPTestManager implements Listener {
         w.setGameRule(GameRules.SPAWN_MONSTERS, false);
         w.setGameRule(GameRules.KEEP_INVENTORY, false);
         w.setTime(6000);
-        w.setKeepSpawnInMemory(false);
+        // ★ 不常驻出生点区块：原 setKeepSpawnInMemory(false) 自 1.21.9 起已失效
+        //   (vanilla 移除 spawn chunks 概念，调用为纯 no-op)，保留注释仅供追溯。
 
         // ★ 测试场必须非和平：主世界和平时 MC 会在和平难度下瞬间移除所有敌对生物（含插件生成的练习生物）。
         //   此处在世界创建/加载即生效，不依赖进入测试的流程（之前只在 startTest 内设置，导致加载出的世界仍是和平）。

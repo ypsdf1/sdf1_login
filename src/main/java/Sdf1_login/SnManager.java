@@ -26,7 +26,7 @@ import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
-import org.bukkit.event.player.PlayerRecipeBookClickEvent;
+import com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
@@ -1269,8 +1269,11 @@ public class SnManager implements Listener {
 
     /**
      * 配方书一键合成同样要拦。
-     * PlayerRecipeBookClickEvent 不暴露合成矩阵，改为
-     * 「点击时快照背包里的 SN 物品 -> 下一 tick 复查」：
+     * ★ 第90批：org.bukkit.event.player.PlayerRecipeBookClickEvent 已标记
+     *   @Deprecated(forRemoval=true)，改用 Paper 维护的非弃用等价事件
+     *   com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent
+     *   （26.3 字节码确认两者在 handlePlaceRecipe 中均实际触发，后者未弃用）。
+     * 事件不暴露合成矩阵，改为「点击时快照背包里的 SN 物品 -> 下一 tick 复查」：
      * SN 消失即说明被配方消耗，永久绑定落库。
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

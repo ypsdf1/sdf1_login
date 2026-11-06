@@ -361,7 +361,8 @@ public class PVPArenaManager implements Listener {
         //   单个区块被拖到十几秒卡死的主因。hill/water/cave/tree 等自然地形特征不受影响，
         //   仍保持"真实自然地形"，只是不再生成人造结构。
         c.generateStructures(false);
-        // 注意：Paper 26.x 已移除 WorldCreator.keepSpawnInMemory(boolean)，改由 reapplyWorldRules 的 setKeepSpawnInMemory(false) 控制
+        // 注意：Paper 26.x 已移除 WorldCreator.keepSpawnInMemory(boolean)；
+        // World.setKeepSpawnInMemory 自 1.21.9 起失效（vanilla 移除 spawn chunks 概念），不再调用。
 
         plugin.getLogger().info("[PVP] 生成PVP竞技场世界 " + pvpWorldName + " 种子=" + seed + " (NORMAL真实自然地形, 主线程同步createWorld)");
         World pvpWorld = Bukkit.createWorld(c);
@@ -553,8 +554,8 @@ public class PVPArenaManager implements Listener {
         w.setGameRule(GameRules.ADVANCE_TIME, false);
         w.setGameRule(GameRules.ADVANCE_WEATHER, false);
         w.setTime(6000);
-        // ★ 不常驻出生点区块（与 WorldCreator.keepSpawnInMemory(false) 一致），避免同步加载区块卡主线程
-        w.setKeepSpawnInMemory(false);
+        // ★ 不常驻出生点区块：原 setKeepSpawnInMemory(false) 自 1.21.9 起已失效
+        //   (vanilla 移除 spawn chunks 概念，调用为纯 no-op)，保留注释仅供追溯。
     }
 
     /**
