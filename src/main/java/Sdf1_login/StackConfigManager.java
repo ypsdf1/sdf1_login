@@ -714,8 +714,15 @@ public class StackConfigManager implements Listener {
         if (cur.getAmount() > target) {
             // 超过配置上限 → 截断
             cur.setAmount(target);
-        } else if (cur.getAmount() >= cur.getMaxStackSize()) {
-            // 完整一组（面板拖入特征：count==stack.getMaxStackSize()==64）→ 提升到上限（一组语义）
+        } else if (cur.getMaxStackSize() == 64 && cur.getAmount() == 64) {
+            // ★ 第91批-问题2：仅当"vanilla 面板特征"（客户端 max==64 且 count==64）时提升。
+            //   旧判据 cur.getAmount() >= cur.getMaxStackSize() 过于宽松：
+            //   创造模式玩家背包内双击复制一起时，服务端读到的 cursor 也是满组语义，
+            //   导致后端把 35 个的一堆也「秒变99」——玩家背包里 2 个分散堆叠，
+            //   双击其中一堆后总数翻倍（99+35 的真实场景）。
+            //   判据修复：客户端栈必须仍是 vanilla 默认 max=64 且 count=64，
+            //   才是「creative 面板拖入一组」语义；背包内已应用过我们写入的
+            //   目标上限（max=target）的 stack 一律只截断、不提升。
             cur.setAmount(target);
         }
         applyStackSize(cur); // 写入正确 max 组件
