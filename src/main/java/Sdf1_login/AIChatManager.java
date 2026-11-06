@@ -812,8 +812,13 @@ public class AIChatManager {
 
         // 黑名单检查
         // ★ 第58批-问题6：命中黑名单直接返回固定文案，不告知玩家命中，掐断 API
-        if (isBlacklisted(prompt)) {
-            plugin.getLogger().info("[AI聊天] 黑名单拦截: " + prompt.substring(0, Math.min(50, prompt.length())));
+        // ★ 第91批-问题6：命中黑名单时日志打出命中的具体关键词，
+        //   便于运维在玩家正常聊天被拦截时定位是哪个词误伤（用户反馈案例：
+        //   「服务器里玩家WRW的一个碑，你觉得放主城大门口好还是放主城出生点比较好」被拦后日志无法追因）。
+        String blacklistHit = matchBlacklistKeyword(prompt);
+        if (blacklistHit != null) {
+            plugin.getLogger().info("[AI聊天] 黑名单拦截[关键词:" + blacklistHit + "]: "
+                    + prompt.substring(0, Math.min(50, prompt.length())));
             if (player != null) {
                 player.sendMessage("§c[AI聊天] §f我无法就此问题，展开讨论和回答");
             }
@@ -2046,8 +2051,12 @@ public class AIChatManager {
 
     // ==================== 黑名单 ====================
 
-    public boolean isBlacklisted(String content) {
-        if (content == null || content.isEmpty()) return false;
+    /**
+     * ★ 第91批-问题6：返回命中的黑名单关键词（未命中返回 null）。
+     * 供 sendToModel 在日志中打出命中词，便于运维定位玩家正常聊天被拦的原因。
+     */
+    public String matchBlacklistKeyword(String content) {
+        if (content == null || content.isEmpty()) return null;
         // ★ 第72批：匹配规则分语言
         //   纯 ASCII 词（Java/html/404/阿里巴巴之外的英文）→ 大小写不敏感 + 完整包含，
         //   不做前缀匹配（否则 "200" 会拦 "20个苹果"、"Java" 会拦 "Jack"）
@@ -2056,13 +2065,18 @@ public class AIChatManager {
         for (String kw : blacklist) {
             if (kw == null || kw.isEmpty()) continue;
             if (isAscii(kw)) {
-                if (lower.contains(kw.toLowerCase(java.util.Locale.ROOT))) return true;
+                if (lower.contains(kw.toLowerCase(java.util.Locale.ROOT))) return kw;
             } else {
-                if (content.contains(kw)) return true;
-                if (kw.length() >= 2 && content.contains(kw.substring(0, 2))) return true;
+                if (content.contains(kw)) return kw;
+                if (kw.length() >= 2 && content.contains(kw.substring(0, 2))) return kw;
             }
         }
-        return false;
+        return null;
+    }
+
+    /** 是否命中黑名单（调用 matchBlacklistKeyword 内部方法，逻辑不变） */
+    public boolean isBlacklisted(String content) {
+        return matchBlacklistKeyword(content) != null;
     }
 
     /** 是否纯 ASCII 字符串（无中文/特殊符号） */
