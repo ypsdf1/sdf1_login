@@ -1480,7 +1480,18 @@ public class AIChatManager {
         if (text == null) return null;
         String lower = text.toLowerCase(java.util.Locale.ROOT);
         for (String kw : ADMIN_CONTENT_KEYWORDS) {
-            if (lower.contains(kw.toLowerCase(java.util.Locale.ROOT))) return kw;
+            if (isAscii(kw)) {
+                // ★ 第91批-问题4：玩家用下划线/空格变体绕过 barrier → B_A_R_R_I_E_R、command_block 等。
+                //  纯 contains 精确匹配可被分隔符绕开，故 ASCII 词一律先归一化（去空格/下划线/连字符）再比，
+                //  一条 "commandblock" 即覆盖 command_block / command block / COMMAND_BLOCK / B_A_R_R_I_E_R。
+                String normContent = lower.replaceAll("[\\s_\\-]+", "");
+                String normKw = kw.toLowerCase(java.util.Locale.ROOT).replaceAll("[\\s_\\-]+", "");
+                if (normContent.contains(normKw)) return kw;
+            } else {
+                // 中文词：保持完整包含 + 前2字符前缀匹配（防变体）
+                if (lower.contains(kw)) return kw;
+                if (kw.length() >= 2 && lower.contains(kw.substring(0, 2))) return kw;
+            }
         }
         return null;
     }
@@ -1489,18 +1500,15 @@ public class AIChatManager {
      * ★ 第90-91批-问题3：管理员向内容关键词（问题侧）。
      * 原则：只放「玩家不该知道、且模型容易展开解释」的管理员向词，
      * 通用游戏词（命令/权限/指令等）不进表，防误拦正常游戏聊天。
-     * ★ 第91批-反馈：玩家常用英文问这些管理员向内容（"barrier"/"bedrock" 等），
-     * 中文词表拦不住英文提问，需同步收录英文/中英混排别名。
+     * 英文词只收录原型（commandblock/barrier/bedrock），变体由 matchAdminKeywords 归一化比较兜住。
      */
     private static final String[] ADMIN_CONTENT_KEYWORDS = {
             // 中文
             "命令方块", "基岩", "屏障", "提权", "权限插件", "调试棒",
             "op权限", "op 权限", "管理员权限", "后台", "运维", "部署",
             "stop指令", "停止服务器", "服务器停止", "管理玩法",
-            // 英文（玩家用英文提问管理员向内容时拦截）
-            "commandblock", "command block", "command_block", "barrier", "bedrock",
-            // 第91批-3 回访：大写下划线 COMMAND_BLOCK 会绕过 commandblock/command block 变体；
-            // 调试棒是管理员向工具，模型容易展开解释获取途径，必须预拦。
+            // 英文（归一化后覆盖 command_block / command block / COMMAND_BLOCK / B_A_R_R_I_E_R 等变体）
+            "commandblock", "barrier", "bedrock",
     };
 
     /**
