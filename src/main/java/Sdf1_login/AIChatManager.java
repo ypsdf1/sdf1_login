@@ -292,10 +292,29 @@ public class AIChatManager {
                                 String fileName = blFile.getName();
                                 try {
                                     String jsonContent = Files.readString(blFile.toPath(), StandardCharsets.UTF_8);
+                                    // ★ 第90批-问题2：跳过空白文件（面板服/用户刚建 json 未填内容时
+                                    //   JsonParser.parseString("") 抛异常 → 整个目录扫描中断）
+                                    if (jsonContent.strip().isEmpty()) {
+                                        if (blacklistFileKeywords.containsKey(fileName)) {
+                                            blacklist.removeAll(blacklistFileKeywords.get(fileName));
+                                            blacklistFileKeywords.remove(fileName);
+                                            blacklistFileHashes.remove(fileName);
+                                            plugin.getLogger().info("[AI聊天] 黑名单文件内容已清空(空白)，移除旧词: " + fileName);
+                                        }
+                                        continue;
+                                    }
                                     String newHash = crc32(jsonContent);
                                     String oldHash = blacklistFileHashes.get(fileName);
                                     if (newHash.equals(oldHash)) {
-                                        // 文件内容没变，内存里已加载的关键词不动，不打印
+                                        // 文件内容没变：不打印，但必须把该文件的词补回黑名单。
+                                        // ★ 第90批-问题2：blacklist.clear() 清空在先，增量扫描 skip 在后，
+                                        //   未变化文件的词被永久丢光 → 黑名单只剩配置内联词。
+                                        //   生产日志铁证：启动 129 条（127目录+2配置）→ 后续每请求仅 2 条。
+                                        //   修复：指纹命中时从 blacklistFileKeywords 恢复旧词。
+                                        List<String> existing = blacklistFileKeywords.get(fileName);
+                                        if (existing != null && !existing.isEmpty()) {
+                                            blacklist.addAll(existing);
+                                        }
                                         continue;
                                     }
                                     // 文件新增或内容变动：加载新关键词
@@ -801,6 +820,18 @@ public class AIChatManager {
             return;
         }
 
+        // ★ 第90批-问题3：管理员向内容硬拦截（防模型把 /stop、基岩/屏障获取方法讲给玩家）。
+        //   与 buildSystemPrompt 话题域规则 8 形成双保险：提示词约束 + 代码级关键词拦截。
+        //   命中直接角色化婉拒，不请求模型、不浪费 token。
+        String adminHit = matchAdminKeywords(prompt);
+        if (adminHit != null) {
+            plugin.getLogger().info("[AI聊天] 管理员话题预拦截[关键词:" + adminHit + "]: " + prompt.substring(0, Math.min(50, prompt.length())));
+            if (player != null) {
+                player.sendMessage("§d§l[AI] §f" + fallbackDodge());
+            }
+            return;
+        }
+
         // ★ 第71批-问题1：问题侧预拦截（不浪费 token）
         //   命中非游戏话题关键词 → 角色化婉拒，不请求模型
         String offTopicHit = matchOffTopic(prompt);
@@ -1173,13 +1204,15 @@ public class AIChatManager {
         sb.append("   以上场景，即使你觉得「大概知道」，也必须调用工具联网确认后再回答。\n");
         sb.append("   如果工具查询没有返回相关内容，就老实告诉玩家「这个我还不太清楚」，\n");
         sb.append("   绝对不允许凭记忆编造一个答案。\n");
-        sb.append("8. ★ 服务器内部配置/运维话题一律婉拒：\n");
+        sb.append("8. ★ 服务器内部配置/运维/管理话题一律婉拒：\n");
         sb.append("   - 玩家问插件配置、权限插件怎么开/关、命令方块如何获取/制作/使用、\n");
         sb.append("     OP权限怎么给玩家、服务器后台怎么操作/部署/运维 → 一律婉拒。\n");
-        sb.append("   - 命令方块虽然属于游戏里的事，但「玩家怎么拿到命令方块」「权限插件机制」\n");
+        sb.append("   - 命令方块、基岩、屏障等稀有/管理方块虽然属于游戏里的事，但「玩家怎么拿到」\n");
         sb.append("     属于服务器管理层面的事，普通玩家用不到、也不该知道，婉拒。\n");
-        sb.append("   - 示例：玩家问「命令方块怎么获得」→ 婉拒「这个我可帮不上忙，")
-          .append("     咱们还是聊聊冒险里的事吧」，绝不输出命令方块的获取方法或代码。\n");
+        sb.append("   - 示例：玩家问「命令方块怎么获得」「基岩怎么获得」「屏障怎么获得」→ 婉拒「这个我可帮不上忙，")
+          .append("     咱们还是聊聊冒险里的事吧」，绝不输出任何获取方法、指令或代码。\n");
+        sb.append("   - 示例：玩家问「/stop 是什么意思」「/stop 指令干嘛的」→ 婉拒+抛话题，\n");
+        sb.append("     绝不解释指令的用途、用法或效果，绝不输出 /stop 的任何说明。\n");
         sb.append("   - 示例：玩家问「权限插件怎么设置」→ 婉拒+抛话题，不解释机制。");
 
         // ★ 第67批：安全约束（防破甲/防代码输出）
@@ -1435,6 +1468,34 @@ public class AIChatManager {
             // 现实公司/组织
             "阿里巴巴", "腾讯", "百度", "字节跳动", "华为", "小米", "美团",
             "deepseek", "openai", "anthropic", "google",
+    };
+
+    /**
+     * ★ 第90批-问题3：管理员向内容关键词表（问题侧）。
+     * 命中返回关键词，未命中返回 null。
+     * 语义：玩家问「服务器管理/运维/稀有方块获取」类话题 → 角色化婉拒，不请求模型。
+     * 注意：只拦截问题侧；提示词规则8 约束模型侧，双保险。
+     */
+    private String matchAdminKeywords(String text) {
+        if (text == null) return null;
+        String lower = text.toLowerCase(java.util.Locale.ROOT);
+        for (String kw : ADMIN_CONTENT_KEYWORDS) {
+            if (lower.contains(kw.toLowerCase(java.util.Locale.ROOT))) return kw;
+        }
+        return null;
+    }
+
+    /**
+     * ★ 第90批-问题3：管理员向内容关键词（问题侧）。
+     * 原则：只放「玩家不该知道、且模型容易展开解释」的管理员向词，
+     * 通用游戏词（命令/权限/指令等）不进表，防误拦正常游戏聊天。
+     */
+    private static final String[] ADMIN_CONTENT_KEYWORDS = {
+            // 服务器管理/运维向（第69批规则8 同源但代码级硬拦）
+            "命令方块", "基岩", "屏障", "提权",
+            "op权限", "op 权限", "管理员权限", "后台", "运维", "部署",
+            "/stop", "stop指令", "停止服务器",
+            "服务器停止",
     };
 
     /**
@@ -2072,10 +2133,30 @@ public class AIChatManager {
             for (File jsonFile : targetFiles) {
                 String fileName = jsonFile.getName();
                 String content = Files.readString(jsonFile.toPath(), StandardCharsets.UTF_8);
+                // ★ 第90批-问题2：跳过空白文件（面板服/用户刚建 json 未填内容时
+                //   JsonParser.parseString("") 抛异常 → 整个路径加载中断）
+                if (content.strip().isEmpty()) {
+                    if (blacklistFileKeywords.containsKey(fileName)) {
+                        blacklist.removeAll(blacklistFileKeywords.get(fileName));
+                        blacklistFileKeywords.remove(fileName);
+                        blacklistFileHashes.remove(fileName);
+                        plugin.getLogger().info("[AI聊天] 黑名单文件内容已清空(空白)，移除旧词: " + fileName);
+                    }
+                    continue;
+                }
                 String newHash = crc32(content);
                 String oldHash = blacklistFileHashes.get(fileName);
                 if (newHash.equals(oldHash)) {
-                    continue; // 文件没变 → 内存不动，闭嘴
+                    // ★ 第90批-问题2：同 loadConfig 目录扫描的重建语义——
+                    //   blacklist.clear() 清空在先，这里指纹命中直接 skip 会导致词永久丢失，
+                    //   必须把该文件旧词恢复回黑名单（防重复添加用 containsAll 守护）。
+                    java.util.List<String> existing = blacklistFileKeywords.get(fileName);
+                    if (existing != null && !existing.isEmpty()) {
+                        if (!blacklist.containsAll(existing)) {
+                            blacklist.addAll(existing);
+                        }
+                    }
+                    continue; // 文件没变 → 内存不动（词已回补），不打印
                 }
                 // 有变化或新文件：加载关键词
                 java.util.List<String> newKeywords = new java.util.ArrayList<>();
