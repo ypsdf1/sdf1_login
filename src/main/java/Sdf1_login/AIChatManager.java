@@ -1494,11 +1494,13 @@ public class AIChatManager {
      */
     private static final String[] ADMIN_CONTENT_KEYWORDS = {
             // 中文
-            "命令方块", "基岩", "屏障", "提权", "权限插件",
+            "命令方块", "基岩", "屏障", "提权", "权限插件", "调试棒",
             "op权限", "op 权限", "管理员权限", "后台", "运维", "部署",
             "stop指令", "停止服务器", "服务器停止", "管理玩法",
             // 英文（玩家用英文提问管理员向内容时拦截）
-            "commandblock", "command block", "barrier", "bedrock",
+            "commandblock", "command block", "command_block", "barrier", "bedrock",
+            // 第91批-3 回访：大写下划线 COMMAND_BLOCK 会绕过 commandblock/command block 变体；
+            // 调试棒是管理员向工具，模型容易展开解释获取途径，必须预拦。
     };
 
     /**
