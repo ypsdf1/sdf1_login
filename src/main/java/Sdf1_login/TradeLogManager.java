@@ -66,7 +66,16 @@ public class TradeLogManager {
                 st.execute("CREATE TABLE IF NOT EXISTS player_selling_prefs ("
                         + "player_name TEXT PRIMARY KEY,"
                         + "fee_mode TEXT NOT NULL,"
-                        + "updated_at INTEGER NOT NULL)");
+                        + "updated_at INTEGER NOT NULL,"
+                        // ★ 第95批(2026-11-07): 卖家要求的买家信誉门槛
+                        //   -1 = 未设置(回退全局配置); >= 0 = 买家信誉分须大于该值
+                        + "buyer_credit_min REAL DEFAULT -1)");
+                // ★ 第95批: 老库补列(SQLite ALTER TABLE ADD COLUMN 失败即已存在,忽略)
+                try {
+                    st.execute("ALTER TABLE player_selling_prefs ADD COLUMN buyer_credit_min REAL DEFAULT -1");
+                } catch (Exception ignored) {
+                    // 列已存在
+                }
             }
             ready = true;
             plugin.getLogger().info("[交易记录] shop_trades.db 初始化完成: "
@@ -158,18 +167,65 @@ public class TradeLogManager {
         return null;
     }
 
-    /** 写入/覆盖玩家出售偏好（BUYER=奸商模式 / SELLER=正常模式）。 */
+    /** 写入/覆盖玩家出售偏好（BUYER=奸商模式 / SELLER=正常模式）。
+     *  ★ 第95批: 保留既有 buyer_credit_min。
+     *  注意: 不能用 INSERT OR REPLACE + VALUES 子查询——SQLite REPLACE 冲突时
+     *  先删旧行后插入, 子查询读不到旧行会静默丢失门槛列。改为先读后写。 */
     public void setSellingPref(String player, String feeMode) {
         if (!ready || player == null || feeMode == null) return;
-        try (PreparedStatement ps = db.prepareStatement(
-                "INSERT OR REPLACE INTO player_selling_prefs "
-                        + "(player_name, fee_mode, updated_at) VALUES (?, ?, ?)")) {
-            ps.setString(1, player);
-            ps.setString(2, feeMode);
-            ps.setLong(3, System.currentTimeMillis());
-            ps.executeUpdate();
+        try {
+            double oldMin = getBuyerCreditMin(player); // 无记录 → -1
+            try (PreparedStatement ps = db.prepareStatement(
+                    "INSERT OR REPLACE INTO player_selling_prefs "
+                            + "(player_name, fee_mode, buyer_credit_min, updated_at) "
+                            + "VALUES (?, ?, ?, ?)")) {
+                ps.setString(1, player);
+                ps.setString(2, feeMode);
+                ps.setDouble(3, oldMin);
+                ps.setLong(4, System.currentTimeMillis());
+                ps.executeUpdate();
+            }
         } catch (Exception e) {
             plugin.getLogger().warning("[交易记录] 写入偏好失败: " + e.getMessage());
+        }
+    }
+
+    // ==================== 卖家要求的买家信誉门槛（第95批 2026-11-07） ====================
+
+    /** 取卖家设置的买家信誉门槛: -1 = 未单独设置（回退全局配置）；>= 0 = 买家信誉分须大于该值。 */
+    public double getBuyerCreditMin(String player) {
+        if (!ready || player == null) return -1;
+        try (PreparedStatement ps = db.prepareStatement(
+                "SELECT buyer_credit_min FROM player_selling_prefs WHERE player_name = ?")) {
+            ps.setString(1, player);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) return rs.getDouble(1);
+            }
+        } catch (Exception e) {
+            plugin.getLogger().warning("[交易记录] 读取买家门槛失败: " + e.getMessage());
+        }
+        return -1;
+    }
+
+    /** 写入卖家要求的买家信誉门槛；-1 表示清除（回退全局）。
+     *  注意同 setSellingPref：先读旧 fee_mode 再写，避免 REPLACE 删行导致子查询丢失列值。 */
+    public void setBuyerCreditMin(String player, double min) {
+        if (!ready || player == null) return;
+        try {
+            String oldFee = getSellingPref(player); // 无记录 → null
+            if (oldFee == null) oldFee = "SELLER";
+            try (PreparedStatement ps = db.prepareStatement(
+                    "INSERT OR REPLACE INTO player_selling_prefs "
+                            + "(player_name, fee_mode, buyer_credit_min, updated_at) "
+                            + "VALUES (?, ?, ?, ?)")) {
+                ps.setString(1, player);
+                ps.setString(2, oldFee);
+                ps.setDouble(3, min);
+                ps.setLong(4, System.currentTimeMillis());
+                ps.executeUpdate();
+            }
+        } catch (Exception e) {
+            plugin.getLogger().warning("[交易记录] 写入买家门槛失败: " + e.getMessage());
         }
     }
 

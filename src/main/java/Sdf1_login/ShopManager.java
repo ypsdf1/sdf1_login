@@ -106,6 +106,9 @@ public class ShopManager implements Listener {
     private double shFeeRate = 0.05;
     // 手续费支付方：true=买方出（订单加费），false=卖方出（到手价已含税）
     private boolean shFeeByBuyer = true;
+    // ★ 第95批(2026-11-07): 全局买家信誉门槛默认值（来自「买家信誉门槛」配置项，
+    //   卖家可在发布界面循环切换自己的门槛覆盖它；卖家未设置时回退此值）
+    private double shBuyerCreditMin = 50;
     // ===== 二手管理员认定（shop/二手交易规则.md「谁是管理员」，2026-10-13 问题1）=====
     // tag（默认）= 只认全局tag管理标签；op = 只认 OP；player = 只认配置里指定的玩家名
     private String shAdminMode = "tag";
@@ -3585,6 +3588,7 @@ public class ShopManager implements Listener {
         plugin.getLogger().info("[二手商店] 配置: 上架上限=" + shMaxListings
                 + " 最低售价=" + shMinPrice + " 手续费=" + feeRateLabel()
                 + (shFeeByBuyer ? "（买方出）" : "（卖方出）")
+                + " 买家信誉门槛=" + (shBuyerCreditMin > 0 ? "＞" + fmtCredit(shBuyerCreditMin) : "不限")
                 + " | 管理员=" + shAdminModeLabel()
                 + " | 面板密码=" + (shAdminPassword.isEmpty() ? "未配置(回退全局管理密码)" : "已配置"));
     }
@@ -3641,6 +3645,9 @@ public class ShopManager implements Listener {
         if (shMinPrice < 0) shMinPrice = 0;
         if (shFeeRate < 0) shFeeRate = 0;
         if (shFeeRate > 10) shFeeRate = 10;
+        // 买家信誉门槛：0=不限，负值/超 1000 钳制
+        if (shBuyerCreditMin < 0) shBuyerCreditMin = 0;
+        if (shBuyerCreditMin > 1000) shBuyerCreditMin = 1000;
     }
 
     /**
@@ -3703,6 +3710,17 @@ public class ShopManager implements Listener {
                 shMinPrice = Integer.parseInt(val);
             } else if (key.contains("手续费支付方")) {
                 shFeeByBuyer = !val.contains("卖方");
+            } else if (key.contains("买家信誉门槛")) {
+                // ★ 第95批(2026-11-07): 买家购买二手商品所需信誉分下限
+                //   解析: 空/0/不限 → 0(不限); 纯数字取原值; 支持 >/≥ 前缀与 大于 空格写法
+                //   例: "50" / "＞50" / "大于 50" → 50; "不限" / "" / "0" → 0
+                Double r = parseBuyerCreditMin(val);
+                if (r == null) {
+                    plugin.getLogger().warning("[二手商店] 买家信誉门槛无法解析: "
+                            + val + "，保持原值 " + shBuyerCreditMin);
+                } else {
+                    shBuyerCreditMin = r;
+                }
             } else if (key.contains("手续费")) {
                 double r = parseFeeRate(val);
                 if (r < 0) {
@@ -3737,7 +3755,33 @@ public class ShopManager implements Listener {
         }
     }
 
-    /** 当前费率友好显示：0.05→"5%"，0.005→"5‰"，其它→原数字 */
+    /**
+     * ★ 第95批(2026-11-07): 买家信誉门槛解析。
+     *   ""/"0"/"不限"/"无"/"不限" → 0（不限）；
+     *   纯数字 → 原值；支持 "＞50"/"≥50"/">50"/"大于 50"/"大于50" 前缀写法。
+     *  解析失败返回 null（调用方保留原值并告警）。
+     */
+    private static Double parseBuyerCreditMin(String s) {
+        String t = s.trim();
+        if (t.isEmpty()) return 0.0;
+        String low = t.toLowerCase();
+        if (low.equals("不限") || low.equals("无") || low.equals("any") || low.equals("none")) return 0.0;
+        // 剥离常见前缀
+        if (t.startsWith("＞") || t.startsWith("≥") || t.startsWith("≥")) {
+            t = t.substring(1).trim();
+        } else if (t.startsWith(">") || t.startsWith("=")) {
+            t = t.substring(1).trim();
+        } else if (t.startsWith("大于")) {
+            t = t.substring(2).trim();
+        }
+        try {
+            double v = Double.parseDouble(t);
+            if (v <= 0) return 0.0;
+            return v;
+        } catch (Exception e) {
+            return null;
+        }
+    }
     public String feeRateLabel() {
         if (shFeeRate == 0) return "0";
         double pct = shFeeRate * 100;
@@ -3790,6 +3834,66 @@ public class ShopManager implements Listener {
     /** 偏好显示名：奸商模式 / 正常模式 */
     public static String feeModeLabel(String mode) {
         return FEE_MODE_BUYER.equals(mode) ? "奸商模式" : "正常模式";
+    }
+
+    // ===== 买家信誉门槛（第95批 2026-11-07） =====
+
+    /**
+     * 卖家实际要求的买家信誉门槛。
+     * 卖家在交易记录库有偏好（>=0）→ 用之；-1 → 回退全局配置 shBuyerCreditMin。
+     * 返回值语义 = 买家信誉分必须 <b>严格大于</b> 该值（默认 >50）。
+     */
+    public double shBuyerCreditMinFor(String seller) {
+        TradeLogManager tl = plugin.getTradeLog();
+        if (tl != null) {
+            double m = tl.getBuyerCreditMin(seller);
+            if (m >= 0) return m;
+        }
+        return shBuyerCreditMin;
+    }
+
+    /** 把门槛打回成整数/一位小数（50 → "50"，50.5 → "50.5"）。 */
+    private static String fmtCredit(double v) {
+        long lv = Math.round(v);
+        if (Math.abs(v - lv) < 0.05) return String.valueOf(lv);
+        return String.valueOf(v);
+    }
+
+    /**
+     * 发布 GUI 中点击循环切换买家信誉门槛（第95批）。
+     * 档位: 不限(-1 相当于 0 即全局配置?) → 见注释：
+     * 实际档位循环为: 未设置(-1,回退全局) → >50 → >60 → >80 → >100 → 未设置 …
+     * 这样每次点击都能明显改变含义，且 -1 始终表达「跟全局走」。
+     */
+    private static final double[] SH_BUYER_CREDIT_LADDER = {-1, 50, 60, 80, 100};
+
+    /** 档位序列的下一个值（从当前值循环）。
+     *  当前为「跟随全局」(-1) → 直接跳到第一个显式档 50；
+     *  显式档则按序循环 50→60→80→100→跟随全局(-1)。 */
+    private static double nextBuyerCreditLadder(double cur) {
+        if (cur < 0) return SH_BUYER_CREDIT_LADDER[1];
+        for (int i = 0; i < SH_BUYER_CREDIT_LADDER.length; i++) {
+            if (Math.abs(SH_BUYER_CREDIT_LADDER[i] - cur) < 1e-9) {
+                return SH_BUYER_CREDIT_LADDER[(i + 1) % SH_BUYER_CREDIT_LADDER.length];
+            }
+        }
+        // 当前值不在档位中（例如全局配置改成了 30）→ 跳到第一个显式档
+        return SH_BUYER_CREDIT_LADDER[1];
+    }
+
+    /** 档位显示名：-1 → "跟随全局(当前＞X)"，50 → "＞50" … */
+    private String shBuyerCreditLabel(double v) {
+        if (v < 0) return "跟随全局(＞" + fmtCredit(shBuyerCreditMin) + ")";
+        return v == 0 ? "不限" : "＞" + fmtCredit(v);
+    }
+
+    /** 发布 GUI 点击处理 → 门槛按钮（52 号槽）：切换并刷新 GUI。 */
+    private void toggleBuyerCreditMin(Player p) {
+        TradeLogManager tl = plugin.getTradeLog();
+        double next = nextBuyerCreditLadder(shBuyerCreditMinFor(p.getName()));
+        if (tl != null) tl.setBuyerCreditMin(p.getName(), next);
+        p.sendMessage("§a§l[二手商店] §f买家信誉门槛已切换为: §e" + shBuyerCreditLabel(next));
+        refreshPublishGui(p);
     }
 
     /** 按偏好计算一笔二手交易的手续费明细 */
@@ -4281,6 +4385,11 @@ public class ShopManager implements Listener {
                     } else if (plugin.getCreditManager().isShopHighRecommend(l.seller)) {
                         lore.add("§a§l✓ §a卖家信誉分极好，可以放心购买");
                     }
+                    // ★ 第95批: 该卖家要求的买家信誉门槛（>0 才展示）
+                    double shMin = shBuyerCreditMinFor(l.seller);
+                    if (shMin > 0) {
+                        lore.add("§7买家须知: §f信誉分需 ＞ §e" + fmtCredit(shMin));
+                    }
                 }
                 lore.add("§7上架时间: §f" + new SimpleDateFormat("MM-dd HH:mm")
                         .format(new Date(l.createdAt)));
@@ -4615,6 +4724,14 @@ public class ShopManager implements Listener {
                 "§7已发布的物品直接进入销售，不再退还",
                 "",
                 left <= 0 ? "§c已达上架上限，无法发布" : "§e点击开始"));
+        // ★ 第95批(2026-11-07): 买家信誉门槛开关（循环档位）
+        double cartMin = shBuyerCreditMinFor(p.getName());
+        g.setItem(46, mkItem(Material.IRON_SWORD, "§e§l买家信誉门槛: §f" + shBuyerCreditLabel(cartMin),
+                "§7购买你商品的玩家信誉分必须大于该值",
+                cartMin < 0 ? "§7当前跟随全局配置（＞" + fmtCredit(shBuyerCreditMin) + "）"
+                        : "§7当前你单独设置的门槛",
+                "",
+                "§e点击循环切换档次"));
         g.setItem(50, mkItem(
                 FEE_MODE_BUYER.equals(mode) ? Material.GOLD_NUGGET : Material.EMERALD,
                 "§e§l出售偏好: " + feeModeLabel(mode),
@@ -4691,6 +4808,11 @@ public class ShopManager implements Listener {
         if (raw == 53) {
             p.closeInventory();
             openSecondHandShop(p, 0);
+            return;
+        }
+        if (raw == 46) {
+            // ★ 第95批: 买家信誉门槛循环切换
+            toggleBuyerCreditMin(p);
             return;
         }
         if (raw == 50) {
@@ -5191,6 +5313,20 @@ public class ShopManager implements Listener {
         if (plugin.getBonds().isFrozen(l.seller)) {
             p.sendMessage("§c§l[二手商店] §f卖家债券账户被冻结，该商品暂不可购买");
             return;
+        }
+        // ★ 买家信誉门槛校验（第95批 2026-11-07）：
+        //   卖家可通过发布界面的「买家信誉门槛」按钮单独设置（库存偏好表），
+        //   未单独设置则跟随全局配置（shop/二手交易规则.md「买家信誉门槛」，默认 >50）。
+        //   买家信誉分必须 <b>严格大于</b> 门槛才可购买。
+        final double shCreditMin = shBuyerCreditMinFor(l.seller);
+        if (shCreditMin > 0 && plugin.getCreditManager() != null) {
+            double buyerScore = plugin.getCreditManager().getScore(p.getName());
+            if (buyerScore <= shCreditMin) {
+                p.sendMessage("§c§l[二手商店] §f卖家要求买家信誉分 ＞ §6"
+                        + fmtCredit(shCreditMin) + " §f(当前 §6"
+                        + fmtCredit(buyerScore) + "§7)，无权购买此商品");
+                return;
+            }
         }
         // ★ 结算前先对齐配置费率（2026-10-12 第六批）：
         //   原「购买触发」reload 在结算之后，本笔交易仍按旧费率扣款（用户实测 13:31 改 0.0038、13:33 仍按 2% 结算）

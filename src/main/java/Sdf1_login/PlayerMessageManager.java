@@ -47,16 +47,47 @@ public class PlayerMessageManager {
         if (!dataDir.exists()) {
             dataDir.mkdirs();
         }
+        boolean justExtracted = false;
         if (!msgFile.isFile()) {
             try (InputStream in = plugin.getResource("playermsg/msg.json")) {
                 if (in != null) {
                     Files.copy(in, msgFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    justExtracted = msgFile.isFile();
                 }
             } catch (Exception e) {
                 plugin.getLogger().warning("[消息记录] 提取配置文件失败: " + e.getMessage());
             }
         }
+        // ★ 备份现有记录（第95批 2026-11-07）：不回滚 .bak，改为时间戳快照。
+        // 首次启动刚提取的模板跳过，不产生无意义空备份。
+        if (!justExtracted) backupOnStartupIfNeeded();
         loadMessages();
+    }
+
+    /**
+     * ★ 第95批(2026-11-07) 重启备份。
+     * 若 msg.json 已存在且非空（模板初始状态忽略），按启动时刻复制为
+     * {@code msg.json.yyyyMMddHHmm}（分钟级时间戳），取代旧语义的 .bak。
+     * 备份在加载之前执行，loadMessages 仍读取主文件。
+     */
+    private void backupOnStartupIfNeeded() {
+        try {
+            if (!msgFile.isFile() || msgFile.length() <= 0L) return;
+            String ts = new SimpleDateFormat("yyyyMMddHHmm").format(new Date());
+            String base = "msg.json." + ts;
+            File bak = new File(dataDir, base);
+            // 同一分钟内多次重启：追加序号 (.1/.2/...)，避免覆盖已有备份
+            int seq = 1;
+            while (bak.exists()) {
+                bak = new File(dataDir, base + "." + seq);
+                seq++;
+            }
+            Files.copy(msgFile.toPath(), bak.toPath(), StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.COPY_ATTRIBUTES);
+            plugin.getLogger().info("[消息记录] 启动备份: msg.json → " + bak.getName());
+        } catch (Exception e) {
+            plugin.getLogger().warning("[消息记录] 启动备份失败: " + e.getMessage());
+        }
     }
 
     /** 从文件加载已有消息记录 */
@@ -117,7 +148,10 @@ public class PlayerMessageManager {
         return "[" + playerName + "]:" + message + "    [" + time + "]";
     }
 
-    /** 异步保存消息到文件（原子写：临时文件 + move） */
+    /** 异步保存消息到文件（原子写：临时文件 + move）
+     *  ★ 第95批(2026-11-07): 输出改用 pretty 模式——每条消息独占一行，
+     *    而非全部挤在一行紧凑 JSON；Gson 的 pretty 输出天然满足
+     *    {"消息记录":["消息1","消息2"]} → 逐行竖排。 */
     private void saveMessageAsync() {
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
             try {
@@ -132,9 +166,15 @@ public class PlayerMessageManager {
                 root.add("消息记录", msgArray);
                 root.addProperty("最后更新", System.currentTimeMillis());
 
+                String json = new GsonBuilder()
+                        .setPrettyPrinting()
+                        .disableHtmlEscaping()
+                        .create()
+                        .toJson(root);
+
                 File tempFile = new File(dataDir, "msg.json.tmp");
                 Files.writeString(tempFile.toPath(),
-                        new Gson().toJson(root),
+                        json,
                         StandardCharsets.UTF_8);
                 Files.move(tempFile.toPath(), msgFile.toPath(),
                         StandardCopyOption.REPLACE_EXISTING,
