@@ -42,8 +42,8 @@ build/
 # 开发辅助文件（本地保留，不推送到仓库）
 /代码关联关系.md
 txt/
-*.xlsx
-*.patch
+/*.xlsx
+/*.patch
 backup/
 新建*.txt
 群戏归类.txt
@@ -136,3 +136,21 @@ test.*
 !/src/main/resources/playermsg/**
 !/src/main/resources/物品堆叠修改/
 !/src/main/resources/物品堆叠修改/**
+# 解开已上线的功能和目录
+!/src/main/resources/shop/
+!/src/main/resources/shop/**
+!/src/main/resources/ban/
+!/src/main/resources/ban/**
+!/src/main/resources/json解码配置/
+!/src/main/resources/json解码配置/**
+!/src/main/resources/black/
+!/src/main/resources/black/**
+!/src/main/resources/chest/
+!/src/main/resources/chest/**
+!/src/main/resources/OP白名单/
+!/src/main/resources/OP白名单/**
+!/src/main/resources/公告/
+!/src/main/resources/公告/**
+!/src/main/resources/邀请好友赢债券/
+!/src/main/resources/邀请好友赢债券/**
+

@@ -6966,10 +6966,13 @@ public class Main extends JavaPlugin
                 if (!chatFilter.extractIpAddresses(text).isEmpty()) return;
                 if (!chatFilter.extractUrls(text).isEmpty()) return;
             }
-            // 触发口径（35批修订3）：在线玩家名内存关 —— 玩家名不是英文，不做翻译对象
+            // 触发口径（35批修订3/97批修复）：在线玩家名内存关 —— 玩家名不是英文，不做翻译对象
             // ① 整条消息就是玩家名（名字前后无任何上下文）→ 跳过机翻，不浪费 API；
-            // ② 名字夹在上下文里（如 "Notch hi there"）→ 把名字摘成 @@N@@ 占位符、
+            // ② 名字夹在上下文里（如 "Notch hi there"）→ 把名字摘成 @N@ 占位符、
             //    只翻剩余部分，译文回来后再把占位符换回原名 —— 玩家名永远原样展示。
+            //    ★ 97批修复：曾用 "@@N@@" 双圈占位，但有道API实测会把 "@@0@@" 整个丢弃
+            //    （"the player @@0@@ skin is a dog?" → "玩家的皮肤是一只狗？"，玩家名丢失），
+            //    改用 "@N@" 单圈后有道原样返回（"玩家@0@皮肤是一只狗？"）。还原正则兼容 @N@/@@N@@。
             // 名字按词边界匹配（前后不许紧贴字母/数字），防止玩家 "cat" 误伤 "category"。
             String toTranslate = text;
             final java.util.List<String> usedNames = new java.util.ArrayList<>();
@@ -6987,13 +6990,13 @@ public class Main extends JavaPlugin
                             java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
                     java.util.regex.Matcher m = namePat.matcher(stripped);
                     if (!m.find()) continue;
-                    String token = "@@" + usedNames.size() + "@@";
+                    String token = "@" + usedNames.size() + "@";
                     stripped = m.replaceAll(java.util.regex.Matcher.quoteReplacement(token));
                     usedNames.add(nm);
                 }
                 if (!usedNames.isEmpty()) {
                     // 去掉占位符后若已无上下文 → 整条就是玩家名 → 跳过机翻
-                    String bare = stripped.replaceAll("@@[0-9]+@@", "");
+                    String bare = stripped.replaceAll("@[0-9]+@", "");
                     if (bare.replaceAll("[^A-Za-z]", "").isEmpty()) return;
                     toTranslate = stripped;
                 }
@@ -7006,10 +7009,11 @@ public class Main extends JavaPlugin
                     () -> MaterialTranslator.translateChatText(toSend), chatTransPool)
                 .thenAccept(zh0 -> {
                     if (zh0 == null || zh0.isEmpty()) return;
-                    // 占位符换回玩家原名（容忍翻译API在占位符里插空格，如 "@@ 0 @@"）
+                    // 占位符换回玩家原名（容忍翻译API在占位符里插空格，如 "@ 1 @"）
+                    // 有道API返回原样 "@0@"；部分源可能再包一层 → 正则同时容忍 @N@ 与 @@N@@
                     String zh = zh0;
                     for (int i = 0; i < usedNames.size(); i++) {
-                        zh = zh.replaceAll("@@\\s*" + i + "\\s*@@",
+                        zh = zh.replaceAll("@@?\\s*" + i + "\\s*@@?",
                                 java.util.regex.Matcher.quoteReplacement(usedNames.get(i)));
                     }
                     final String translated = zh;
