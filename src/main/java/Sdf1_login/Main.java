@@ -207,6 +207,8 @@ public class Main extends JavaPlugin
     /** ★ 第30批：群控黑名单（软折磨） */
     public BlacklistManager blacklist;
     private TeleportManager teleportMgr;
+    /** ★ 第93批：地狱门传送接管（记录门A/门B，从记录门出境时取消原版128搜索、指定坐标交原版传送） */
+    private NetherPortalManager netherPortalMgr;
     private HomeManager homeMgr;
     private DeathReport deathReport;
     private QuickBack quickBack;
@@ -873,6 +875,10 @@ public class Main extends JavaPlugin
         getServer().getPluginManager().registerEvents(teleportMgr, this);
         teleportMgr.initDatabase();
         teleportMgr.startExpirationTimer(); // 启动请求过期定时器
+
+        // ★ 第93批：地狱门传送接管（监听 PortalEnter/Exit，双向记录门A/门B）
+        netherPortalMgr = new NetherPortalManager(this);
+        getServer().getPluginManager().registerEvents(netherPortalMgr, this);
 
         // 注册传送命令执行器和Tab补全
         getCommand("tpa").setExecutor(this);

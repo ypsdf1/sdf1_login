@@ -1,5 +1,13 @@
 [
     "command_block",
+    "command_minecart",
+    "structure_block",
+    "structureblock",
+    "bedrock",
     "barrier",
-    "debug_stick"
+    "debug_stick",
+    "debugger",
+    "commandblock",
+    "data_block",
+    "copy_block"
 ]

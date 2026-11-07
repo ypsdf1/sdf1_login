@@ -902,6 +902,29 @@ public class AIChatManager {
         // final 副本：lambda 需要 effectively final
         final String finalModelFull = modelFull;
 
+        // ★ 第93批-问题3：出网前第二道闸（三闸体系第2道）。
+        //   第1道=sendToModel 开头的黑名单/admin/话题域预拦；第2道=真的要把请求体
+        //   发出去之前再检查一遍——handleloadConfig 期间面板可能热更新黑名单/词表，
+        //   动态变更期间发送链路可能夹着旧名单，出网前再查一遍保证拦得住。
+        String preNetAdminHit = matchAdminKeywords(prompt);
+        if (preNetAdminHit != null) {
+            plugin.getLogger().info("[AI聊天] 出网前管理员词第二轮拦截[" + preNetAdminHit + "]: "
+                    + prompt.substring(0, Math.min(50, prompt.length())));
+            if (player != null) {
+                player.sendMessage("§d§l[AI] §f" + fallbackDodge());
+            }
+            return;
+        }
+        String preNetBlacklistHit = matchBlacklistKeyword(prompt);
+        if (preNetBlacklistHit != null) {
+            plugin.getLogger().info("[AI聊天] 出网前黑名单第二轮拦截[" + preNetBlacklistHit + "]: "
+                    + prompt.substring(0, Math.min(50, prompt.length())));
+            if (player != null) {
+                player.sendMessage("§c[AI聊天] §f我无法就此问题，展开讨论和回答");
+            }
+            return;
+        }
+
         // 异步发送请求
         CompletableFuture.supplyAsync(() -> {
             try {
@@ -1430,6 +1453,17 @@ public class AIChatManager {
             plugin.getLogger().warning("[AI聊天] 输出守卫：回复命中敏感话题[" + hit + "]，改发婉拒");
             return fallbackDodge();
         }
+
+        // ★ 第93批-问题4：管理员向内容输出侧检查（第3道闸）
+        //   玩家问「命令方块怎么获得」时提示词能婉拒，但输出侧仍需兜底：
+        //   若模型依然输出了管理员物品（命令方块/调试棒等）名字，改发角色化婉拒，
+        //   绝不让管理员内容到达玩家端。
+        String adminOutHit = matchAdminKeywords(r);
+        if (adminOutHit != null) {
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复命中管理员向关键词[" + adminOutHit + "]，拦截");
+            return fallbackDodge();
+        }
+
         return reply;
     }
 
@@ -1508,12 +1542,12 @@ public class AIChatManager {
      * 英文词只收录原型（commandblock/barrier/bedrock），变体由 matchAdminKeywords 归一化比较兜住。
      */
     private static final String[] ADMIN_CONTENT_KEYWORDS = {
-            // 中文
-            "命令方块", "基岩", "屏障", "提权", "权限插件", "调试棒",
+            // 中文：管理向的方块/物品/权限/运维词
+            "命令方块", "命令矿车", "结构方块", "基岩", "屏障", "提权", "权限插件", "调试棒",
             "op权限", "op 权限", "管理员权限", "后台", "运维", "部署",
             "stop指令", "停止服务器", "服务器停止", "管理玩法",
             // 英文（归一化后覆盖 command_block / command block / COMMAND_BLOCK / B_A_R_R_I_E_R 等变体）
-            "commandblock", "barrier", "bedrock",
+            "commandblock", "commandminecart", "structureblock", "barrier", "bedrock", "debugstick",
     };
 
     /**
@@ -2065,7 +2099,12 @@ public class AIChatManager {
         for (String kw : blacklist) {
             if (kw == null || kw.isEmpty()) continue;
             if (isAscii(kw)) {
-                if (lower.contains(kw.toLowerCase(java.util.Locale.ROOT))) return kw;
+                // ★ 第93批：ASCII 词归一化匹配（去空格/下划线/连字符/点号）——
+                //  覆盖 command_block / command block / COMMAND_BLOCK / B_A_R_R_I_E_R 等变体，
+                //  防止玩家用点号变体绕过英文词黑名单。
+                String normContent = lower.replaceAll("[\\s_\\-.]+", "");
+                String normKw = kw.toLowerCase(java.util.Locale.ROOT).replaceAll("[\\s_\\-.]+", "");
+                if (normContent.contains(normKw)) return kw;
             } else {
                 if (content.contains(kw)) return kw;
                 if (kw.length() >= 2 && content.contains(kw.substring(0, 2))) return kw;
