@@ -42,11 +42,8 @@ public class NetherPortalManager implements Listener {
 
     private final Main plugin;
 
-    /** 玩家 UUID → 该次下界往返记录。 */
+    /** 玩家 UUID → 该次下界往返记录（保留到下一轮出发时覆盖写）。 */
     private final Map<UUID, PortalRecord> records = new HashMap<>();
-
-    /** 上一次插件回程接管刚完成的玩家（1 tick 缓冲，落点触发的 portal 事件应被忽略）。 */
-    private final Map<UUID, Boolean> recentBack = new HashMap();
 
     public NetherPortalManager(Main plugin) {
         this.plugin = plugin;
@@ -75,10 +72,6 @@ public class NetherPortalManager implements Listener {
 
         // ===== ① 主世界 → 下界：记录门A，vanilla 正常完成 128 搜索穿越 =====
         if (fEnv == World.Environment.NORMAL && tEnv == World.Environment.NETHER) {
-            if (Boolean.TRUE.equals(recentBack.remove(pid))) {
-                plugin.getLogger().info("[地狱门接管] 玩家 " + p.getName() + " 传送后落点误触发，已打消");
-                return;
-            }
             PortalRecord rec = records.computeIfAbsent(pid, k -> new PortalRecord());
             rec.netherStamp = null; // 新一轮往返开始：清掉旧基准
             rec.mainStamp = p.getLocation().clone();
@@ -117,9 +110,11 @@ public class NetherPortalManager implements Listener {
                 plugin.getLogger().info("[地狱门接管] 主世界门A不可用且无法重建，交还原版逻辑");
                 return;
             }
+            // ★ 第94批-修复：接管后保留记录（不再 remove，不再 recentBack 标记）：
+            //   - vanilla 对 portal 传送自带冷却，1 tick 缓冲标记本就不需要；
+            //   - 玩家滞留下界很久后返程，下一轮出发仍会被分支①覆盖写 rec.netherStamp=null + rec.mainStamp，
+            //     天然开启新一轮往返，记录不会过期失效。
             e.setTo(stand); // 不 cancel：vanilla 用事件的 to 执行原版传送（同一个传送入口）
-            recentBack.put(pid, Boolean.TRUE);
-            records.remove(pid); // 本次往返完成，等下次出发时重置
             plugin.getLogger().info("[地狱门接管] 玩家 " + p.getName()
                     + " 从记录门B出境 → 接管：取消原版128搜索结果，指定主世界门A前站位交由原版传送: "
                     + stand.toVector());
@@ -131,7 +126,6 @@ public class NetherPortalManager implements Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerQuit(PlayerQuitEvent e) {
         records.remove(e.getPlayer().getUniqueId());
-        recentBack.remove(e.getPlayer().getUniqueId());
     }
 
     // ============ 工具 ============
@@ -177,7 +171,8 @@ public class NetherPortalManager implements Listener {
                 }
             }
         }
-        // 探测失败的兜底：base 原位置 + 1 格（避开门板平面），靠 recentBack 缓冲兜底
+        // 探测失败的兜底：base 原位置上方 1 格（避开门板平面）；
+        // 站门板外 1~2 格靠 vanilla portal 传送冷却防循环，无需 recentBack 标记（第94批已删）。
         return new Location(w, bx + 0.5D, by + 1.5D, bz + 0.5D);
     }
 
