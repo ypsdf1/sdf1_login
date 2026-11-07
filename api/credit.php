@@ -187,6 +187,49 @@ function creditNotifyJavaSync($db, $playerName) {
     }
 }
 
+/**
+ * ★ 第95批（2026-11-07）：真实积分基准计算（PHP 端调整基准错乱修复）
+ *
+ * 问题根因（用户实测）：
+ *   PHP 端 admin_adjust_score 直接以本地 users.credit_score 展示 old_score，
+ *   而 users.credit_score 是 Java 端 pushCreditToPhp 同步下来的镜像——
+ *   Java 只推 credit_score != 100 的玩家 → 玩家若从未同步过（或旧数据停留在默认 100），
+ *   PHP 镜像永远是 100 → 面板显示 100+amount，与 Java 真实分偏差。
+ *   例：玩家真实 99.7 分，PHP 显示 old=100、new=100.5（正确应 100.2）。
+ *
+ * 权威算法（与 Java CreditManager 完全一致）：
+ *   realScore = 100(DEFAULT_INIT_SCORE) + SUM(credit_records 中 status='approved'
+ *                AND 不重复记录 的 score_change)
+ *   去重规则同 Java cleanupDuplicateRecords：
+ *   按 (target_player, reporter_player, type, score_change, created_at, source) 分组，
+ *   保留最早一条（rowid 最小）参与求和。
+ *
+ * @param string $target 玩家名
+ * @return array ['display' => 展示分(钳制0~1000), 'real' => 真实分(可负/可超1000)]
+ */
+function creditRealScore($db, $target) {
+    $stmt = $db->prepare(
+        "SELECT COALESCE(SUM(scoreChange), 0) AS total FROM ("
+        . "SELECT MIN(rowid) AS keep_rowid, score_change AS scoreChange"
+        . " FROM credit_records"
+        . " WHERE target_player = ? AND status = 'approved'"
+        . " GROUP BY target_player, reporter_player, type, score_change, created_at, source"
+        . ")"
+    );
+    $stmt->bindValue(1, $target, SQLITE3_TEXT);
+    $res = $stmt->execute();
+    $real = 100.0;
+    if ($row = $res->fetchArray(SQLITE3_ASSOC)) {
+        $real = 100.0 + (float)$row['total'];
+    }
+    $display = $real;
+    if ($display < 0) $display = 0;
+    if ($display > 1000) $display = 1000;
+    return ['display' => $display, 'real' => $real];
+}
+
+/** 管理员:admin_adjust_score 计算新分基准（调用方负责钳制 [0,1000]） */
+
 switch ($action) {
     // ====== 用户端：上报好人好事 ======
     case 'submit_good':
@@ -221,11 +264,8 @@ switch ($action) {
     // ====== 用户端：查询自己的积分 ======
     case 'my_score':
         $player = creditRequirePlayer();
-        $stmt = $db->prepare("SELECT credit_score FROM users WHERE player_name = ?");
-        $stmt->bindValue(1, $player, SQLITE3_TEXT);
-        $res = $stmt->execute();
-        $score = 100;
-        if ($row = $res->fetchArray(SQLITE3_ASSOC)) $score = (float)$row['credit_score'];
+        // ★ 第95批：按真实积分展示（credit_records 聚合），非纯净镜像
+        $score = creditRealScore($db, $player)['display'];
         success(['player' => $player, 'credit_score' => $score]);
         break;
 
@@ -234,11 +274,8 @@ switch ($action) {
         $player = creditRequirePlayer();
         $target = getParam('target', '');
         if (!$target) error('缺少目标玩家名');
-        $stmt = $db->prepare("SELECT credit_score FROM users WHERE player_name = ?");
-        $stmt->bindValue(1, $target, SQLITE3_TEXT);
-        $res = $stmt->execute();
-        $score = 100;
-        if ($row = $res->fetchArray(SQLITE3_ASSOC)) $score = (float)$row['credit_score'];
+        // ★ 第95批：按真实积分展示（credit_records 聚合），非纯净镜像
+        $score = creditRealScore($db, $target)['display'];
         success(['player' => $target, 'credit_score' => $score]);
         break;
 
@@ -435,11 +472,8 @@ switch ($action) {
         creditRequireAdmin();
         $target = getParam('target', '');
         if (!$target) error('缺少玩家名');
-        $stmt = $db->prepare("SELECT credit_score FROM users WHERE player_name = ?");
-        $stmt->bindValue(1, $target, SQLITE3_TEXT);
-        $res = $stmt->execute();
-        $score = 100;
-        if ($row = $res->fetchArray(SQLITE3_ASSOC)) $score = (float)$row['credit_score'];
+        // ★ 第95批：按真实积分展示（credit_records 聚合），非纯净镜像
+        $score = creditRealScore($db, $target)['display'];
         success(['player' => $target, 'credit_score' => $score]);
         break;
 
@@ -455,12 +489,14 @@ switch ($action) {
         if (!$target) error('缺少玩家名');
         if ($amount == 0) error('积分变动值不能为0');
 
-        // 查当前积分（仅用于前端展示，不更新users表）
-        $stmt = $db->prepare("SELECT credit_score FROM users WHERE player_name = ?");
-        $stmt->bindValue(1, $target, SQLITE3_TEXT);
-        $res = $stmt->execute();
-        $oldScore = 100;
-        if ($row = $res->fetchArray(SQLITE3_ASSOC)) $oldScore = (float)$row['credit_score'];
+        // ★ 第95批修复（2026-11-07）：按真实积分计算基准
+        //   旧逻辑以本地 users.credit_score 镜像展示 old_score，该镜像是 Java 同步来的副本，
+        //   Java 只推 credit_score != 100 的玩家 → 镜像可能长期停在默认 100，
+        //   面板显示 100+amount 与 Java 真实分不符（如真实 99.7 的玩家 +0.5，应得 100.2，
+        //   却显示 100.5）。现按与 Java 权威算法一致的 creditRealScore 计算：
+        //   realScore = 100 + SUM(status='approved' 去重记录的 score_change)
+        $sc = creditRealScore($db, $target);
+        $oldScore = $sc['display'];
         $newScore = $oldScore + $amount;
         if ($newScore < 0) $newScore = 0;
         if ($newScore > 1000) $newScore = 1000;
