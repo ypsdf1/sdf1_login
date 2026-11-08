@@ -313,9 +313,11 @@ public class CreditManager {
 
     /** ★ 第58批-问题4：返回 double，支持小数积分 */
     public double getScore(String playerName) {
-        if (scoreCache.containsKey(playerName)) {
-            return scoreCache.get(playerName);
-        }
+        // ★ 第98批续修复：去掉永久缓存命中——pullCreditFromPhp 用裸 JDBC UPDATE users，
+        //   缓存不知道 DB 已变 → /credits 返回旧值 → "同步了个寂寞"。
+        //   users 表很小（几十人），每次查 DB 开销可忽略。
+        //   scoreCache 仍由 setScore/addScore 写入，仅供 checkRestrictions 等同 tick 高频调用去重，
+        //   但 getScore 不再命中缓存提前返回——每次查 DB 保证数据新鲜。
         double score = DEFAULT_INIT_SCORE;
         try {
             PreparedStatement ps = db.getConnection().prepareStatement(
