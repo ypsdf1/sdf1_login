@@ -208,13 +208,17 @@ function creditNotifyJavaSync($db, $playerName) {
  * @return array ['display' => 展示分(钳制0~1000), 'real' => 真实分(可负/可超1000)]
  */
 function creditRealScore($db, $target) {
+    // ★ 第97批（2026-11-08）：修 MySQL #1248/#1054
+    //   ① 派生表（FROM 子查询）必须有别名 → 补 `dedup`（MySQL 强制，SQLite 也接受）；
+    //   ② MIN(rowid) 是 SQLite 私有行号别名，MySQL 表里不存在该列（自增主键叫 id），
+    //      改成 MIN(id) 后 SQLite/MySQL 通用，语义不变（取组内最早一条参与求和）。
     $stmt = $db->prepare(
         "SELECT COALESCE(SUM(scoreChange), 0) AS total FROM ("
-        . "SELECT MIN(rowid) AS keep_rowid, score_change AS scoreChange"
+        . "SELECT MIN(id) AS keep_id, score_change AS scoreChange"
         . " FROM credit_records"
         . " WHERE target_player = ? AND status = 'approved'"
         . " GROUP BY target_player, reporter_player, type, score_change, created_at, source"
-        . ")"
+        . ") dedup"
     );
     $stmt->bindValue(1, $target, SQLITE3_TEXT);
     $res = $stmt->execute();
@@ -243,6 +247,12 @@ switch ($action) {
         $stmt->bindValue(3, $content, SQLITE3_TEXT);
         $stmt->bindValue(4, time(), SQLITE3_INTEGER);
         $stmt->execute();
+        // ★ 第96批（#399）：上报写入 credit_records 后写回 sync 队列，
+        //   Java 端 doActiveSyncBatch 检测到 credit_sync_ 标记即 pullCreditFromPhp
+        //   拉全量，游戏内审批面板才能实时看到新上报。防重复由 Java 端按键去重，
+        //   不靠取消写队列（取消写队列会让 Java 端永远拉不到）。
+        creditNotifyJavaSync($db, $target);
+        creditNotifyJavaSync($db, $player);
         success(['id' => $db->lastInsertRowID()], '好人好事上报成功，等待管理员审批');
         break;
 
@@ -258,6 +268,10 @@ switch ($action) {
         $stmt->bindValue(3, $content, SQLITE3_TEXT);
         $stmt->bindValue(4, time(), SQLITE3_INTEGER);
         $stmt->execute();
+        // ★ 第96批（#399）：同 submit_good，举报上报后写回 sync 队列，
+        //   保证 Java 端能及时拉取新举报记录
+        creditNotifyJavaSync($db, $target);
+        creditNotifyJavaSync($db, $player);
         success(['id' => $db->lastInsertRowID()], '举报已提交，等待管理员审批');
         break;
 
