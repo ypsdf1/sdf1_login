@@ -1920,7 +1920,7 @@ function initTables($db, $side = null) {
             'last_login_ip'        => "TEXT DEFAULT ''",
             'frozen'               => "INTEGER DEFAULT 0",
             'freeze_token'         => "TEXT DEFAULT ''",
-            'credit_score'         => "INTEGER DEFAULT 100",
+            'credit_score'         => "DOUBLE DEFAULT 100",   // ★ 第98批（#402）：原为 INTEGER —— MySQL 下整型列会把 Java 推送的小数积分（如 99.30）截断成 99，面板镜像与游戏内显示不符；MySQL DOUBLE / SQLite REAL 仿射均支持小数
         ];
         foreach ($addCols as $col => $type) {
             if (!in_array($col, $userCols)) {

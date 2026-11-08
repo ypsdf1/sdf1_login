@@ -88,6 +88,45 @@ function ensureCreditTables($db) {
         // ★ 第58批-问题4：REAL 支持小数积分
         $db->exec("ALTER TABLE users ADD COLUMN credit_score REAL DEFAULT 100");
     }
+    // ★ 第98批（2026-11-08，#402）：镜像列类型一次性修复
+    //   生产 MySQL 的 users.credit_score 是整型（initTables 历史 DDL 建表产物，
+    //   实测 caoyuanjava 为 bigint(20)）→ Java 推送的 99.30 被 MySQL 截断成 99，
+    //   面板镜像永远显示不出小数。这里直连 java 侧连接，列类型是整型则 MODIFY 成 DOUBLE。
+    //   每 worker 进程只查一次（static 守卫）；MySQL 重复 MODIFY 无害，SQLite 侧
+    //   REAL/DOUBLE 仿射本就存小数，MODIFY 语法不支持时静默跳过（不影响主流程）。
+    static $creditScoreTypeChecked = false;
+    if (!$creditScoreTypeChecked) {
+        $creditScoreTypeChecked = true;
+        try {
+            $javaDb = getDB('java');
+            $ci2 = $javaDb->query("PRAGMA table_info(users)");
+            $t = null;
+            while ($c = $ci2->fetchArray(SQLITE3_ASSOC)) {
+                if ($c['name'] === 'credit_score') $t = (string)$c['type'];
+            }
+            if ($t !== null && preg_match('/int/i', $t)) {
+                $javaDb->exec("ALTER TABLE users MODIFY COLUMN credit_score DOUBLE DEFAULT 100");
+                @error_log('[credit.php] users.credit_score 整型→DOUBLE 迁移执行（原类型 ' . $t . '）');
+            }
+        } catch (\Throwable $e) {
+            @error_log('[credit.php] credit_score 列类型迁移失败: ' . $e->getMessage());
+        }
+    }
+    // ★ 第98批（2026-11-08，#403）：credit_records 建表时没有任何索引，
+    //   my_records / approved_list / pending_list / sync_push 去重检查全是全表扫描。
+    //   补 3 个索引（MySQL 侧 IF NOT EXISTS 由 core.php 适配层摘除+吞 1061，
+    //   与全仓既有 27 处 CREATE INDEX 同款）；static 守卫让每 worker 只尝试一次。
+    static $creditIndexesChecked = false;
+    if (!$creditIndexesChecked) {
+        $creditIndexesChecked = true;
+        try {
+            $db->exec("CREATE INDEX IF NOT EXISTS idx_credit_records_target ON credit_records(target_player)");
+            $db->exec("CREATE INDEX IF NOT EXISTS idx_credit_records_reporter ON credit_records(reporter_player)");
+            $db->exec("CREATE INDEX IF NOT EXISTS idx_credit_records_created ON credit_records(created_at)");
+        } catch (\Throwable $e) {
+            @error_log('[credit.php] credit_records 建索引失败: ' . $e->getMessage());
+        }
+    }
     // ★ 第63批：6条内置规则，默认全部禁用
     $db->exec("INSERT OR IGNORE INTO credit_rules (rule_name, min_score, max_score, restriction_type, restriction_duration, enabled, description, limit_amount, multiplier) VALUES ('债券交易限额5000', 60, 0, 'bond_trade_limit', 0, 0, '低于60分时债券每小时交易限额5000元(买入/卖出全算)', 5000, 0)");
     $db->exec("INSERT OR IGNORE INTO credit_rules (rule_name, min_score, max_score, restriction_type, restriction_duration, enabled, description, limit_amount, multiplier) VALUES ('禁止群系传送', 20, 0, 'block_biome_tp', 0, 0, '低于20分时禁止使用群系传送', 0, 0)");
@@ -188,43 +227,32 @@ function creditNotifyJavaSync($db, $playerName) {
 }
 
 /**
- * ★ 第95批（2026-11-07）：真实积分基准计算（PHP 端调整基准错乱修复）
+ * ★ 第98批（2026-11-08，#401/#402）：积分基准 = java 侧 users.credit_score 镜像
  *
- * 问题根因（用户实测）：
- *   PHP 端 admin_adjust_score 直接以本地 users.credit_score 展示 old_score，
- *   而 users.credit_score 是 Java 端 pushCreditToPhp 同步下来的镜像——
- *   Java 只推 credit_score != 100 的玩家 → 玩家若从未同步过（或旧数据停留在默认 100），
- *   PHP 镜像永远是 100 → 面板显示 100+amount，与 Java 真实分偏差。
- *   例：玩家真实 99.7 分，PHP 显示 old=100、new=100.5（正确应 100.2）。
+ * 旧版按 web 侧 credit_records 去重 SUM 聚合（100 + SUM），实测两个致命问题：
+ *   ① 数据错：两侧 records 是增量同步（push LIMIT 200 / pull LIMIT 500），行集必然分叉；
+ *      且 web 副本里同一事件存在多份（game/php 双 source、秒/毫秒双时间戳单位），
+ *      按 6 列分组去重对「单位不同/来源不同」的重复行完全失效 → 重复计入
+ *      （youpaishidifu 实测：28 行 approved SUM=143 → 面板 100+143=243，游戏里真实 99.30）。
+ *   ② 慢：credit_records 无索引，GROUP BY 全表扫描。
  *
- * 权威算法（与 Java CreditManager 完全一致）：
- *   realScore = 100(DEFAULT_INIT_SCORE) + SUM(credit_records 中 status='approved'
- *                AND 不重复记录 的 score_change)
- *   去重规则同 Java cleanupDuplicateRecords：
- *   按 (target_player, reporter_player, type, score_change, created_at, source) 分组，
- *   保留最早一条（rowid 最小）参与求和。
+ * 权威口径：游戏内显示 = Java CreditManager.getScore() 直接读 users.credit_score 列
+ *   （本镜像由 Java 每次积分变动防抖推送 + 周期推送覆盖，秒级收敛），
+ *   面板直读该镜像 → 与游戏内显示恒一致；行缺失（新玩家尚未推送）回退默认 100。
  *
  * @param string $target 玩家名
- * @return array ['display' => 展示分(钳制0~1000), 'real' => 真实分(可负/可超1000)]
+ * @return array ['display' => 展示分(钳制0~1000), 'real' => 镜像真实分]
  */
 function creditRealScore($db, $target) {
-    // ★ 第97批（2026-11-08）：修 MySQL #1248/#1054
-    //   ① 派生表（FROM 子查询）必须有别名 → 补 `dedup`（MySQL 强制，SQLite 也接受）；
-    //   ② MIN(rowid) 是 SQLite 私有行号别名，MySQL 表里不存在该列（自增主键叫 id），
-    //      改成 MIN(id) 后 SQLite/MySQL 通用，语义不变（取组内最早一条参与求和）。
-    $stmt = $db->prepare(
-        "SELECT COALESCE(SUM(scoreChange), 0) AS total FROM ("
-        . "SELECT MIN(id) AS keep_id, score_change AS scoreChange"
-        . " FROM credit_records"
-        . " WHERE target_player = ? AND status = 'approved'"
-        . " GROUP BY target_player, reporter_player, type, score_change, created_at, source"
-        . ") dedup"
-    );
+    // 路由说明：$db 是 SdfDbRouter，users 属 Java 组 → 语句自动落到 java 侧库
+    $stmt = $db->prepare("SELECT credit_score FROM users WHERE player_name = ?");
     $stmt->bindValue(1, $target, SQLITE3_TEXT);
     $res = $stmt->execute();
     $real = 100.0;
     if ($row = $res->fetchArray(SQLITE3_ASSOC)) {
-        $real = 100.0 + (float)$row['total'];
+        if (isset($row['credit_score']) && is_numeric($row['credit_score'])) {
+            $real = (float)$row['credit_score'];
+        }
     }
     $display = $real;
     if ($display < 0) $display = 0;
