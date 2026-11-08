@@ -79,6 +79,8 @@ public class ShopManager implements Listener {
     // ===== 批量上架 GUI（2026-10-11 任务2）=====
     /** 批量上架 GUI 标题 */
     private static final String T_SH_PUBLISH = "§6§l二手上架";
+    /** 买家信誉门槛 9 格 GUI 标题（第96批：0-6 预设 / 7 放弃 / 8 自定义告示牌） */
+    private static final String T_SH_BUYER_CREDIT = "§6§l买家信誉门槛";
     // 批量定价队列：UUID → 尚未定价的物品（当前件同时暂存在 pendingPublishItem）
     private final Map<UUID, java.util.LinkedList<ItemStack>> publishQueue =
             new HashMap<>();
@@ -92,6 +94,13 @@ public class ShopManager implements Listener {
     // ★ 会话令牌（2026-10-11 第五批）：进入新会话/新步骤时 +1，
     //   旧的超时计时器触发时令牌不符即作废（防止级联误杀新会话）
     private final Map<UUID, Integer> publishSessionSeq = new HashMap<>();
+    // ===== 买家信誉门槛 9 格 GUI（第96批 2026-11-08）：
+    //   0-6 = 预设分值（来自二手交易规则.md「预设分值」json 块 / 「默认分值」表格行，
+    //   支持小数与负数），7 = 放弃改动（沿用全局默认或当前分值），8 = 自定义（告示牌侦听）
+    private final Set<UUID> buyerCreditSignListening = new HashSet<>();
+    // ≤0 拦截待确认：第一次输入的 ≤0 值 + 时间戳（30 秒内有效，超时/退出自动失效）
+    private final Map<UUID, Double> buyerCreditFirstInput = new HashMap<>();
+    private final Map<UUID, Long> buyerCreditFirstTime = new HashMap<>();
     // ===== 出售偏好（2026-10-11 任务4）：手续费承担模式 =====
     /** 奸商模式：手续费由买方出（买家支付 = 售价 + 手续费） */
     public static final String FEE_MODE_BUYER = "BUYER";
@@ -3896,6 +3905,290 @@ public class ShopManager implements Listener {
         refreshPublishGui(p);
     }
 
+    // ===== 买家信誉门槛 9 格 GUI（第96批 2026-11-08）=====
+    //   0-6 = 预设分值（二手交易规则.md「预设分值」json 块 /「默认分值」表格行，
+    //         支持小数与负数）；7 = 放弃改动（沿用全局默认或当前分值）；
+    //         8 = 自定义（告示牌侦听输入任意数值，含小数/负数）。
+    //   ≤0 的值插件做 1 次拦截：首次输入提示风险，需再次输入完全相同的值确认；
+    //   二次输入其它内容则为取消。
+
+    /** 预设分值兜底（md 未配置/解析失败时用，最多 7 个；0=不限） */
+    private static final double[] DEFAULT_BUYER_CREDIT_PRESETS = {0, 30, 50, 60, 80, 90, 100};
+
+    /**
+     * 读取预设分值列表（第96批）。<br>
+     * 优先解析 md「预设分值」json 块（字符串数组，自动跳过说明文字），
+     * 回退「默认分值」表格行（括号包裹、顿号/逗号分隔）；两者皆空用内置兜底。<br>
+     * 裁剪到最多 7 个（GUI 只有 0-6 共 7 格）。
+     */
+    private java.util.List<Double> readShBuyerCreditPresets() {
+        java.util.List<Double> out = new java.util.ArrayList<>();
+        File f = new File(plugin.getDataFolder(), "shop/二手交易规则.md");
+        if (f.exists()) {
+            // ① json 块「预设分值」
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(f), StandardCharsets.UTF_8))) {
+                StringBuilder block = null;
+                String line;
+                while ((line = br.readLine()) != null) {
+                    String t = line.trim();
+                    if (t.startsWith("```")) {
+                        if (block == null) { block = new StringBuilder(); continue; }
+                        try {
+                            JsonObject root = com.google.gson.JsonParser
+                                    .parseString(block.toString()).getAsJsonObject();
+                            JsonArray arr = root.getAsJsonArray("预设分值");
+                            if (arr != null) {
+                                for (int i = 0; i < arr.size(); i++) {
+                                    Double d = parseCreditNum(arr.get(i).getAsString());
+                                    if (d != null) out.add(d);
+                                }
+                            }
+                        } catch (Exception ignore) { /* 非目标 JSON，继续 */ }
+                        block = null;
+                        if (!out.isEmpty()) break;
+                    } else if (block != null) {
+                        block.append(line).append('\n');
+                    }
+                }
+            } catch (Exception e) {
+                plugin.getLogger().warning("[二手商店] 预设分值(json)读取失败: " + e.getMessage());
+                out.clear();
+            }
+            // ② 回退：表格「默认分值」行
+            if (out.isEmpty()) {
+                for (java.util.Map.Entry<String, String> e : readSecondHandCfgMap().entrySet()) {
+                    if (e.getKey().contains("默认分值")) {
+                        for (String tok : e.getValue().split("[、,，\\s（）()【】{}]+")) {
+                            Double d = parseCreditNum(tok);
+                            if (d != null) out.add(d);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            for (double d : DEFAULT_BUYER_CREDIT_PRESETS) out.add(d);
+        }
+        if (out.size() > 7) out = new java.util.ArrayList<>(out.subList(0, 7));
+        return out;
+    }
+
+    /** 把单个候选值解析为 double；非纯数字（说明文字等）返回 null。支持负数/小数。 */
+    private static Double parseCreditNum(String s) {
+        if (s == null) return null;
+        String t = s.trim();
+        if (t.isEmpty()) return null;
+        // 去掉常见前缀（＞/>/≥/= 与 大于），但保留负号
+        if (t.startsWith("＞") || t.startsWith("≥") || t.startsWith(">") || t.startsWith("=")) {
+            t = t.substring(1).trim();
+        } else if (t.startsWith("大于")) {
+            t = t.substring(2).trim();
+        }
+        if (t.isEmpty()) return null;
+        if (!t.matches("[+-]?\\d+(\\.\\d+)?")) return null;
+        try {
+            return Double.parseDouble(t);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 打开买家信誉门槛 9 格 GUI（从发布页 46 号槽进入）。 */
+    public void openBuyerCreditGUI(Player p) {
+        java.util.List<Double> presets = readShBuyerCreditPresets();
+        Inventory g = Bukkit.createInventory(null, 9, T_SH_BUYER_CREDIT);
+        double cur = shBuyerCreditMinFor(p.getName());
+        for (int i = 0; i < presets.size() && i < 7; i++) {
+            final double v = presets.get(i);
+            boolean isCur = Math.abs(cur - v) < 1e-9;
+            g.setItem(i, mkItem(
+                    isCur ? Material.EMERALD : (v <= 0 ? Material.BARRIER : Material.SUNFLOWER),
+                    (v <= 0 ? "§c§l" : "§a§l") + "预设: " + presetLabel(v),
+                    "§7买家信誉分必须 §f大于 §7该值才可购买",
+                    v <= 0 ? "§c该值 ≤0（几乎不限）" : "§7门槛: §e＞" + fmtCredit(v),
+                    "",
+                    isCur ? "§a✔ 你当前的门槛" : "§e点击选用"));
+        }
+        g.setItem(7, mkItem(Material.QUARTZ, "§e§l放弃改动",
+                "§7沿用全局默认或你当前的分值",
+                "§7当前: " + shBuyerCreditLabel(cur),
+                "",
+                "§e点击不修改"));
+        g.setItem(8, mkItem(Material.OAK_SIGN, "§d§l自定义分值",
+                "§7在聊天栏输入任意数值",
+                "§7支持 §f小数 §7与 §f负数",
+                "",
+                "§e点击后输入数值（告示牌同样有效）"));
+        p.openInventory(g);
+    }
+
+    /** 预设分值的人话标签：-1=跟随全局，0=不限，正数=＞N。 */
+    private static String presetLabel(double v) {
+        if (v < 0) return "跟随全局";
+        if (v == 0) return "不限";
+        return "＞" + fmtCredit(v);
+    }
+
+    /** 门槛 GUI 点击：0-6 选用预设 / 7 放弃 / 8 进入自定义输入。 */
+    private void handleBuyerCreditClick(Player p, int raw) {
+        java.util.List<Double> presets = readShBuyerCreditPresets();
+        if (raw >= 0 && raw < 7 && raw < presets.size()) {
+            applyBuyerCreditValue(p, presets.get(raw), "预设");
+        } else if (raw == 7) {
+            // 放弃改动：清除卖家单独设置 → 回退全局默认
+            plugin.getTradeLog().setBuyerCreditMin(p.getName(), -1);
+            p.sendMessage("§a§l[二手商店] §f已放弃改动，买家信誉门槛跟随全局默认"
+                    + "（＞" + fmtCredit(shBuyerCreditMin) + "）");
+            refreshBuyerCreditContext(p);
+        } else if (raw == 8) {
+            // 自定义：进入告示牌侦听 + 聊天输入（开新会话先清旧确认态）
+            UUID u8 = p.getUniqueId();
+            buyerCreditFirstInput.remove(u8);
+            buyerCreditFirstTime.remove(u8);
+            buyerCreditSignListening.add(u8);
+            p.closeInventory();
+            p.sendMessage("§d§l[二手商店] §f请在 §f聊天栏 §d输入自定义分值（支持小数与负数）");
+            p.sendMessage("§7也可以 §f修改任意告示牌 §d填入数值");
+            p.sendMessage("§c≤0 的值需二次确认；输入 §f取消 §c放弃");
+            scheduleBuyerCreditTimeout(p); // 30 秒未输入自动失效，防吞聊天
+        }
+    }
+
+    /**
+     * 统一应用一个门槛值。
+     * 正数：直接生效（若此前有 ≤0 待确认则视为改主意，取消旧的）。
+     * ≤0：插件做 1 次拦截——首次输入记录待确认并提示；30 秒内再输入完全相同的值即确认；
+     * 确认态下输入其它 ≤0 内容则为取消（不应用）。
+     * @return true=本次输入已达成结论（提交成功或取消）；false=仍在等待 ≤0 二次确认。
+     */
+    private boolean applyBuyerCreditValue(Player p, double v, String src) {
+        UUID uuid = p.getUniqueId();
+        long now = System.currentTimeMillis();
+        Double first = buyerCreditFirstInput.get(uuid);
+        Long firstTime = buyerCreditFirstTime.get(uuid);
+        boolean hasPending = first != null && firstTime != null
+                && (now - firstTime) < 30_000L;
+
+        if (v > 0) {
+            if (hasPending) {
+                buyerCreditFirstInput.remove(uuid);
+                buyerCreditFirstTime.remove(uuid);
+                p.sendMessage("§7[二手商店] 已取消 ≤0 确认，改用正数门槛");
+            }
+            commitBuyerCredit(p, v, src);
+            return true;
+        }
+
+        // v ≤ 0：一次拦截
+        if (hasPending && Math.abs(first - v) < 1e-9) {
+            // 第二次输入相同 ≤0 值 → 确认
+            buyerCreditFirstInput.remove(uuid);
+            buyerCreditFirstTime.remove(uuid);
+            commitBuyerCredit(p, v, src + "(二次确认)");
+            return true;
+        } else if (hasPending) {
+            // 确认态下输入了其它内容 → 取消
+            buyerCreditFirstInput.remove(uuid);
+            buyerCreditFirstTime.remove(uuid);
+            p.sendMessage("§7[二手商店] 输入内容与待确认值不同，已取消本次门槛设置");
+            return true;
+        } else {
+            // 首次输入 ≤0 → 拦截并等待二次确认
+            buyerCreditFirstInput.put(uuid, v);
+            buyerCreditFirstTime.put(uuid, now);
+            p.sendMessage("§c§l[二手商店] §e拦截: §f该门槛 ≤0（几乎不限购买）");
+            p.sendMessage("§c如需确认，请 §f30秒内再次输入完全相同的值 §c" + fmtCredit(v));
+            p.sendMessage("§7输入其它内容则为取消");
+            return false;
+        }
+    }
+
+    /** 真正写入卖家偏好并刷新上下文 GUI。 */
+    private void commitBuyerCredit(Player p, double v, String src) {
+        plugin.getTradeLog().setBuyerCreditMin(p.getName(), v);
+        p.sendMessage("§a§l[二手商店] §f买家信誉门槛已设为: §e" + presetLabel(v)
+                + (v <= 0 ? " §c(几乎不限购买)" : "") + " §7[" + src + "]");
+        refreshBuyerCreditContext(p);
+    }
+
+    /** 应用后刷新：若仍在门槛 GUI 重开它，否则刷新发布页。 */
+    private void refreshBuyerCreditContext(Player p) {
+        if (p.isOnline()
+                && T_SH_BUYER_CREDIT.equals(p.getOpenInventory().getTitle())) {
+            openBuyerCreditGUI(p);
+        } else if (p.isOnline()
+                && T_SH_PUBLISH.equals(p.getOpenInventory().getTitle())) {
+            refreshPublishGui(p);
+        }
+    }
+
+    /** 清理玩家门槛 GUI 残留状态（退出/超时时调用）。 */
+    private void resetBuyerCreditSession(UUID uuid) {
+        buyerCreditFirstInput.remove(uuid);
+        buyerCreditFirstTime.remove(uuid);
+        buyerCreditSignListening.remove(uuid);
+    }
+
+    /**
+     * 处理自定义分值输入（聊天栏 / 告示牌 通用入口）。<br>
+     * 「取消」/空/非数字 → 取消并回发布页；数字（含小数/负数）→ 走统一拦截逻辑。<br>
+     * ≤0 首次输入需保留监听态等待二次确认（返回 false 时不移除监听态）。
+     */
+    private void handleBuyerCreditCustomInput(Player p, String msg) {
+        UUID uuid = p.getUniqueId();
+        String t = msg.trim();
+        if (t.isEmpty() || t.equals("取消") || t.equalsIgnoreCase("cancel")) {
+            buyerCreditSignListening.remove(uuid);
+            buyerCreditFirstInput.remove(uuid);
+            buyerCreditFirstTime.remove(uuid);
+            p.sendMessage("§7[二手商店] 已取消自定义，买家信誉门槛未修改");
+            openSecondHandPublishOrBack(p);
+            return;
+        }
+        Double v = parseCreditNum(t);
+        if (v == null) {
+            // 非数字（等待态下也按取消处理）
+            buyerCreditSignListening.remove(uuid);
+            buyerCreditFirstInput.remove(uuid);
+            buyerCreditFirstTime.remove(uuid);
+            p.sendMessage("§7[二手商店] 未识别到有效数值，已取消自定义（支持小数与负数，如 45、-1.5）");
+            openSecondHandPublishOrBack(p);
+            return;
+        }
+        boolean done = applyBuyerCreditValue(p, v, "自定义");
+        if (done) {
+            buyerCreditSignListening.remove(uuid);
+        }
+        // done==false：≤0 首次拦截，保留监听态等玩家二次输入
+    }
+
+    /** 自定义输入结束后回到发布页（若发布页还开着则刷新，否则重开）。 */
+    private void openSecondHandPublishOrBack(Player p) {
+        if (!p.isOnline()) return;
+        if (T_SH_PUBLISH.equals(p.getOpenInventory().getTitle())) {
+            refreshPublishGui(p);
+        } else {
+            openPublishGui(p);
+        }
+    }
+
+    /** 自定义输入 30 秒超时：清监听态防吞聊天，回发布页。 */
+    private void scheduleBuyerCreditTimeout(Player p) {
+        final UUID uuid = p.getUniqueId();
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (!buyerCreditSignListening.remove(uuid)) return; // 已输入完成
+            buyerCreditFirstInput.remove(uuid);
+            buyerCreditFirstTime.remove(uuid);
+            Player pl = Bukkit.getPlayer(uuid);
+            if (pl != null && pl.isOnline()) {
+                pl.sendMessage("§7[二手商店] 自定义分值输入超时，已取消");
+                openSecondHandPublishOrBack(pl);
+            }
+        }, 600L);
+    }
+
     /** 按偏好计算一笔二手交易的手续费明细 */
     private int[] shFeeSplit(String seller, int price) {
         int fee = shFeeOf(price);
@@ -4811,8 +5104,8 @@ public class ShopManager implements Listener {
             return;
         }
         if (raw == 46) {
-            // ★ 第95批: 买家信誉门槛循环切换
-            toggleBuyerCreditMin(p);
+            // ★ 第96批: 买家信誉门槛 → 独立 9 格 GUI（7预设/放弃/自定义）
+            openBuyerCreditGUI(p);
             return;
         }
         if (raw == 50) {
@@ -4988,6 +5281,54 @@ public class ShopManager implements Listener {
         }
     }
 
+    // ===== 买家信誉门槛 9 格 GUI 事件 =====
+    @EventHandler
+    public void onBuyerCreditGuiClick(
+            org.bukkit.event.inventory.InventoryClickEvent e) {
+        if (!(e.getWhoClicked() instanceof Player)) return;
+        if (!T_SH_BUYER_CREDIT.equals(e.getView().getTitle())) return;
+        e.setCancelled(true); // 全部格子都是按钮，禁止拿取
+        handleBuyerCreditClick((Player) e.getWhoClicked(), e.getRawSlot());
+    }
+
+    @EventHandler
+    public void onBuyerCreditGuiDrag(
+            org.bukkit.event.inventory.InventoryDragEvent e) {
+        if (!(e.getWhoClicked() instanceof Player)) return;
+        if (!T_SH_BUYER_CREDIT.equals(e.getView().getTitle())) return;
+        e.setCancelled(true);
+    }
+
+    @EventHandler
+    public void onBuyerCreditGuiClose(
+            org.bukkit.event.inventory.InventoryCloseEvent e) {
+        if (!(e.getPlayer() instanceof Player)) return;
+        if (!T_SH_BUYER_CREDIT.equals(e.getView().getTitle())) return;
+        // 关 GUI 不清状态：自定义输入后还会继续（聊天/告示牌），
+        // 确认态/监听态由退出或输入完成时统一清理
+    }
+
+    /**
+     * 自定义分值的告示牌侦听（第96批）：监听中的玩家改任意告示牌 →
+     * 取四行拼接解析为分值，取消方块写入并走统一拦截逻辑。
+     */
+    @EventHandler
+    public void onBuyerCreditSignChange(
+            org.bukkit.event.block.SignChangeEvent e) {
+        Player p = e.getPlayer();
+        if (!buyerCreditSignListening.contains(p.getUniqueId())) return;
+        // 拼接四行（保留换行以便「取消」等词命中）
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 4; i++) {
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(e.getLine(i));
+        }
+        e.setCancelled(true); // 不让这块牌子真的被写入
+        final String txt = sb.toString();
+        Bukkit.getScheduler().runTask(plugin,
+                () -> handleBuyerCreditCustomInput(p, txt));
+    }
+
     // ===== 批量上架：玩家退出（2026-10-11 第五批：退还未定价物品防吞物+清状态） =====
     @EventHandler
     public void onPublishQuit(org.bukkit.event.player.PlayerQuitEvent e) {
@@ -5003,6 +5344,7 @@ public class ShopManager implements Listener {
         pendingPublishDesc.remove(uuid);
         editListingId.remove(uuid);
         shAdminAuthed.remove(uuid); // ★ 问题2：退出即失效，下次进面板重新验密码
+        resetBuyerCreditSession(uuid); // ★ 第96批：买家信誉门槛 GUI 残留态
         nextPublishSession(uuid); // 作废挂起的超时计时器
         if (back != null) returnItem(p, back);
         if (q != null) {
@@ -5078,6 +5420,15 @@ public class ShopManager implements Listener {
             plugin.getChatInput().reset(p); // 同步复位，防止 Main.onChat 重复消费
             Bukkit.getScheduler().runTask(plugin,
                     () -> handleShAdminAuth(p, uuid, authMsg));
+            return;
+        }
+        // ★ 第96批：买家信誉门槛自定义输入（聊天栏）。自定义态玩家不在
+        //   publishListening，须先于它判断；取消广播并切主线程走统一拦截逻辑。
+        if (buyerCreditSignListening.contains(uuid)) {
+            e.setCancelled(true);
+            final String bcMsg = e.getMessage();
+            Bukkit.getScheduler().runTask(plugin,
+                    () -> handleBuyerCreditCustomInput(p, bcMsg));
             return;
         }
         if (!publishListening.contains(uuid)) return;

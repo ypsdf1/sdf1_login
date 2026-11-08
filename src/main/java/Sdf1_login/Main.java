@@ -134,6 +134,8 @@ public class Main extends JavaPlugin
     private final ConcurrentHashMap<String, String[]> verifiedPremiumPlayers = new ConcurrentHashMap<>();
     // ★ 强制改密标记：同样按精确玩家名记录，避免跨大小写会话串扰
     private final Set<String> needsPasswordChange = new HashSet<>();
+    // ★ 密码泄露标记：密码曾在公屏泄露，强制改密（登录后冻结只允许 /pw，跳过旧密码验证）
+    private final Set<String> leakedPasswordUsers = new HashSet<>();
     // ★ 冻结态"请先登录"提示节流（玩家UUID -> 上次提示时间）
     private final ConcurrentHashMap<UUID, Long> lastFrozenHint = new ConcurrentHashMap<>();
     private final Map<UUID, Long> joinTime =
@@ -392,6 +394,10 @@ public class Main extends JavaPlugin
 
     public Set<String> getNeedsPasswordChange() {
         return needsPasswordChange;
+    }
+
+    public Set<String> getLeakedPasswordUsers() {
+        return leakedPasswordUsers;
     }
 
 
@@ -1393,6 +1399,59 @@ public class Main extends JavaPlugin
                 }
             }
         }.runTaskTimer(this, 200L, 200L);
+    }
+
+    /**
+     * ★ 安全侦听：检测消息是否包含玩家登录密码（明文泄露）。
+     * 提取所有长度 6-20 的连续字母数字子串（含大小写+数字），逐个算 hash 与库中比对。
+     * @return 匹配到的密码明文；未匹配返回 null
+     */
+    private String detectLeakedPassword(String name, String msg) {
+        if (msg == null || msg.length() < 6) return null;
+        // 快速排除：密码必须含大写+小写+数字，消息若缺任一类直接跳过
+        boolean hasUpper = false, hasLower = false, hasDigit = false;
+        for (int i = 0; i < msg.length(); i++) {
+            char c = msg.charAt(i);
+            if (c >= 'A' && c <= 'Z') hasUpper = true;
+            else if (c >= 'a' && c <= 'z') hasLower = true;
+            else if (c >= '0' && c <= '9') hasDigit = true;
+        }
+        if (!hasUpper || !hasLower || !hasDigit) return null;
+        String salt = (String) db.getField(name, "password_salt");
+        String storedHash = (String) db.getField(name, "password_hash");
+        if (salt == null || storedHash == null || storedHash.isEmpty()) return null;
+        String cleanStored = DatabaseManager.b64Clean(storedHash);
+        int n = msg.length();
+        for (int len = 6; len <= 20 && len <= n; len++) {
+            for (int i = 0; i + len <= n; i++) {
+                String cand = msg.substring(i, i + len);
+                if (!isPasswordLike(cand)) continue;
+                String h = DatabaseManager.b64Clean(
+                        PasswordUtils.hash(cand, salt));
+                if (h.equals(cleanStored)) return cand;
+            }
+        }
+        return null;
+    }
+
+    /** 候选密码特征：仅字母数字，且含大写+小写+数字 */
+    private boolean isPasswordLike(String s) {
+        boolean hasUpper = false, hasLower = false, hasDigit = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 'A' && c <= 'Z') hasUpper = true;
+            else if (c >= 'a' && c <= 'z') hasLower = true;
+            else if (c >= '0' && c <= '9') hasDigit = true;
+            else return false;
+        }
+        return hasUpper && hasLower && hasDigit;
+    }
+
+    /** ★ 密码泄露改密成功后的安全教育（仅本人可见） */
+    public void sendLeakEducation(Player p) {
+        p.sendMessage("§c§l⚠ 安全提醒：§e你的密码曾在公屏泄露，已被强制报废。");
+        p.sendMessage("§e请牢记：密码不要发给任何人，也不要在公屏输入。");
+        p.sendMessage("§e如遇账号异常，请联系管理员。");
     }
 
     private void startPasswordReminder() {
@@ -6466,6 +6525,22 @@ public class Main extends JavaPlugin
             }
         }
 
+        // ★ 安全防线：检测公屏泄露的登录密码并立即强制改密
+        if (db != null && msg.length() >= 6) {
+            String leaked = detectLeakedPassword(p.getName(), msg);
+            if (leaked != null) {
+                e.setCancelled(true);
+                Bukkit.broadcastMessage("§c§l[⚠安全警告]§e" + p.getName()
+                        + "§f的消息涉及其个人隐私，为保护安全，已屏蔽消息原文");
+                p.sendMessage("§c§l⚠ 安全警告：§e你刚才在公屏发送的消息包含了你的登录密码！");
+                p.sendMessage("§c该密码已被标记为泄露，将被强制报废。");
+                p.sendMessage("§e请立即使用 /sdf1_login pw <新密码> 修改密码（无需旧密码）。");
+                needsPasswordChange.add(p.getName());
+                leakedPasswordUsers.add(p.getName());
+                return;
+            }
+        }
+
         // ★ 标记玩家活跃（用于挂机检测）
         if (chatFilter != null) {
             chatFilter.markPlayerActive(p.getName());
@@ -10296,6 +10371,8 @@ public class Main extends JavaPlugin
             // ★ 第31批（#205）：/reload 此前漏了 loadSettings，
             //   插件设置.txt 改完 reload 不生效（启发式拦截/垃圾间隔没动静的根因）
             if (config != null) config.loadSettings();
+            // ★ 每次加载配置都做模板去重（清理错位/重复块，保留用户值）
+            if (config != null) config.syncAllResourceTemplates();
             // ★ 第42批：整份重载后把垃圾站启停应用到运行态
             if (garbage != null) garbage.applyEnabledState();
             if (areaProtection != null) areaProtection.reload();
@@ -10512,6 +10589,8 @@ public class Main extends JavaPlugin
             config.loadMessages();
             config.loadSmtp();
             config.loadSettings();
+            // ★ 每次加载配置都做模板去重（清理错位/重复块，保留用户值）
+            config.syncAllResourceTemplates();
             // ★ 第42批：整份重载后把垃圾站启停应用到运行态
             if (garbage != null) garbage.applyEnabledState();
             chatFilter.loadConfig();
@@ -10834,12 +10913,20 @@ public class Main extends JavaPlugin
                     p2.sendMessage(config.msg("password_format_error"));
                     return true;
                 }
+                // ★ 密码泄露强制改密：跳过旧密码验证（旧密码已泄露，不作验证依据）
+                boolean forceByLeak = leakedPasswordUsers.contains(
+                        p2.getName());
                 String salt = (String) db.getField(
                         p2.getName(), "password_salt");
-                String hash = PasswordUtils.hash(oldPwd, salt);
-                // ★ 同时校验真实密码 + 临时密码（临时密码不再受5分钟有效期限制）
-                String pwdResult = db.checkPasswordForChange(
-                        p2.getName(), hash);
+                String pwdResult;
+                if (forceByLeak) {
+                    pwdResult = "leak";
+                } else {
+                    String hash = PasswordUtils.hash(oldPwd, salt);
+                    // ★ 同时校验真实密码 + 临时密码（临时密码不再受5分钟有效期限制）
+                    pwdResult = db.checkPasswordForChange(
+                            p2.getName(), hash);
+                }
                 if (pwdResult == null) {
                     p2.sendMessage(config.msg("password_wrong"));
                     return true;
@@ -10864,9 +10951,13 @@ public class Main extends JavaPlugin
                 // ★ 无论用真实密码还是临时密码改密成功，都作废旧的临时密码
                 db.clearTempPassword(p2.getName());
                 needsPasswordChange.remove(p2.getName());
+                boolean wasLeak = leakedPasswordUsers.remove(p2.getName());
                 p2.sendMessage(config.msg("password_changed"));
                 // ★ 改密成功：actionbar 提示1分钟保存账号密码
                 showCredentialSaveReminder(p2, p2.getName(), newPwd);
+                if (wasLeak) {
+                    sendLeakEducation(p2);
+                }
                 if (isTemp) {
                     p2.sendMessage("§7(本次是用临时密码改的，临时密码已作废)");
                 }
@@ -10875,6 +10966,38 @@ public class Main extends JavaPlugin
             }
 
             if (args.length == 2) {
+                // ★ 密码泄露强制改密：直接设置新密码（无需旧密码）
+                if (leakedPasswordUsers.contains(p2.getName())) {
+                    String newPwd = args[1];
+                    if (!PasswordUtils.validate(newPwd)) {
+                        p2.sendMessage(config.msg("password_format_error"));
+                        return true;
+                    }
+                    String oldHash = (String) db.getField(
+                            p2.getName(), "password_hash");
+                    String oldSalt = (String) db.getField(
+                            p2.getName(), "password_salt");
+                    String newSalt = PasswordUtils.generateSalt();
+                    String newHash = PasswordUtils.hash(newPwd, newSalt);
+                    if (newHash.equals(oldHash)) {
+                        p2.sendMessage(config.msg("password_same"));
+                        return true;
+                    }
+                    recordPasswordChange(p2.getName(), oldHash, oldSalt);
+                    db.setField(p2.getName(), "password_hash", newHash);
+                    db.setField(p2.getName(), "password_salt", newSalt);
+                    final Main self = this;
+                    Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                        webManager.pushWebLoginCredentials();
+                    });
+                    db.clearTempPassword(p2.getName());
+                    needsPasswordChange.remove(p2.getName());
+                    leakedPasswordUsers.remove(p2.getName());
+                    p2.sendMessage(config.msg("password_changed"));
+                    showCredentialSaveReminder(p2, p2.getName(), newPwd);
+                    sendLeakEducation(p2);
+                    return true;
+                }
                 String oldPwd = args[1];
                 String salt = (String) db.getField(
                         p2.getName(), "password_salt");

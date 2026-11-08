@@ -87,6 +87,15 @@ public class ChatInputManager {
 
             case CHANGE_PWD_STEP1: {
                 String name = p.getName();
+                // ★ 密码泄露强制改密：跳过旧密码验证，直接进入新密码输入
+                if (mainPlugin.getLeakedPasswordUsers().contains(name)) {
+                    state.type =
+                            InputType.CHANGE_PWD_STEP2;
+                    state.ticketTitle = "leak";
+                    p.sendMessage(
+                            "§e检测到你的密码曾在公屏泄露，请直接输入新密码:");
+                    return;
+                }
                 String salt = (String) db.getField(
                         name, "password_salt");
                 String hash =
@@ -157,11 +166,17 @@ public class ChatInputManager {
                 mainPlugin
                         .getNeedsPasswordChange()
                         .remove(name);
+                boolean wasLeak = mainPlugin
+                        .getLeakedPasswordUsers()
+                        .remove(name);
                 p.sendMessage(config.msg(
                         "password_changed"));
                 // ★ 改密成功：actionbar 提示1分钟保存账号密码
                 mainPlugin.showCredentialSaveReminder(
                         p, name, msg);
+                if (wasLeak) {
+                    mainPlugin.sendLeakEducation(p);
+                }
                 if ("temp".equals(state.ticketTitle)) {
                     p.sendMessage("§7(本次是用临时密码改的，临时密码已作废)");
                 }

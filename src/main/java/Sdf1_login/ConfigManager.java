@@ -1816,8 +1816,18 @@ public class ConfigManager {
             if (k.startsWith("#")) continue; // 模板示例说明键，不算配置，不回插
             com.google.gson.JsonElement have = target.get(k);
             if (have == null || have.isJsonNull()) {
-                target.add(k, en.getValue().deepCopy());
-                added.add(path + k);
+                // ★ 修复：先在 target 子树里找同名键（用户可能把键放错了层级）。
+                //   找到则把「与模板值不同」的那次（用户真正改过的值）移到当前层级，
+                //   并清除其余错位副本 —— 避免补入模板副本造成重复块。
+                com.google.gson.JsonElement moved = findMisplacedAndMove(
+                        target, k, tpl, en.getValue(), added, path);
+                if (moved != null) {
+                    target.add(k, moved);
+                    added.add(path + k + "（从深层移正，保留用户值）");
+                } else {
+                    target.add(k, en.getValue().deepCopy());
+                    added.add(path + k);
+                }
                 changed = true;
             } else if (have.isJsonObject() && en.getValue().isJsonObject()) {
                 changed |= mergeJsonMissing(have.getAsJsonObject(),
@@ -1841,6 +1851,112 @@ public class ConfigManager {
             // 已存在的对象/数组/标量 → 不碰，用户值原样保留
         }
         return changed;
+    }
+
+    /**
+     * ★ 修复：target 中缺失键 key 时，在 target 子树（不含 target 自身）里找同名键。
+     * <p>历史事故：用户手动改 models.json 时把「配置部分.2」整块误嵌进「配置部分.1」内层，
+     * 而补全逻辑只看当前层级，发现 "2" 缺失就补一份模板副本 → 出现重复块（且原错位块仍在）。
+     * <p>本方法把错位块移回模板规定的层级（保留用户值），并清除多余副本。
+     * 选择哪一份：优先取「与模板差异最大」的那份（用户真正改过的值改得最多）。
+     * <p>保护：若模板在当前层级子树里该键出现多次（如通用键名「说明」多处合法存在），
+     * 无法判断哪份是错位 → 直接返回 null 走原补全逻辑，避免误伤正常结构。
+     *
+     * @return 选中的错位值（已从原位置移除）；子树里没有同名键则返回 null
+     */
+    private com.google.gson.JsonElement findMisplacedAndMove(
+            com.google.gson.JsonObject target, String key,
+            com.google.gson.JsonObject tpl, com.google.gson.JsonElement tplValue,
+            List<String> added, String path) {
+        if (countKeyInSubtree(tpl, key) > 1) return null;
+        List<com.google.gson.JsonObject> parents = new ArrayList<>();
+        List<com.google.gson.JsonElement> vals = new ArrayList<>();
+        List<String> paths = new ArrayList<>();
+        collectKeyOccurrences(target, key, parents, vals, paths, path);
+        if (vals.isEmpty()) return null;
+        // 优先选「与模板差异最大」的那份（用户真正改过的值改得最多）；
+        // 差异数相同则取最先找到的（更浅层）
+        int best = 0;
+        int bestScore = -1;
+        for (int i = 0; i < vals.size(); i++) {
+            int score = countDifferences(vals.get(i), tplValue);
+            if (score > bestScore) { bestScore = score; best = i; }
+        }
+        for (int i = 0; i < parents.size(); i++) {
+            parents.get(i).remove(key);
+            if (i != best) added.add(paths.get(i) + "（清除错位副本）");
+        }
+        return vals.get(best);
+    }
+
+    /**
+     * 统计两个 JSON 元素「不同的叶子值」数量（用于判断哪份错位副本是用户真正改过的）。
+     * 对象：合并键集合逐键递归；数组：逐个位置递归 + 长度差；标量：不等即 1。
+     */
+    private int countDifferences(com.google.gson.JsonElement a,
+            com.google.gson.JsonElement b) {
+        if (a == null && b == null) return 0;
+        if (a == null || b == null) return 1;
+        if (a.isJsonObject() && b.isJsonObject()) {
+            java.util.Set<String> keys = new java.util.HashSet<>();
+            for (String k : a.getAsJsonObject().keySet()) keys.add(k);
+            for (String k : b.getAsJsonObject().keySet()) keys.add(k);
+            int n = 0;
+            for (String k : keys) {
+                n += countDifferences(a.getAsJsonObject().get(k),
+                        b.getAsJsonObject().get(k));
+            }
+            return n;
+        }
+        if (a.isJsonArray() && b.isJsonArray()) {
+            int n = Math.abs(a.getAsJsonArray().size()
+                    - b.getAsJsonArray().size());
+            int m = Math.min(a.getAsJsonArray().size(),
+                    b.getAsJsonArray().size());
+            for (int i = 0; i < m; i++) {
+                n += countDifferences(a.getAsJsonArray().get(i),
+                        b.getAsJsonArray().get(i));
+            }
+            return n;
+        }
+        return a.equals(b) ? 0 : 1;
+    }
+
+    /**
+     * 统计模板对象子树里 key 的出现次数（含 obj 顶层）。
+     * 用于判断「该键在当前层级的模板子树里是否唯一」——唯一才允许搬移错位副本。
+     */
+    private int countKeyInSubtree(com.google.gson.JsonObject obj, String key) {
+        int n = 0;
+        for (Map.Entry<String, com.google.gson.JsonElement> en : obj.entrySet()) {
+            if (en.getKey().equals(key)) n++;
+            if (en.getValue() != null && en.getValue().isJsonObject()) {
+                n += countKeyInSubtree(en.getValue().getAsJsonObject(), key);
+            }
+        }
+        return n;
+    }
+
+    /**
+     * 递归收集 obj 的子树里所有名为 key 的键（不含 obj 自身）。
+     * 只深入对象值（数组/标量不可能是容器），记录父对象 / 值 / 路径，供移正与清重。
+     */
+    private void collectKeyOccurrences(com.google.gson.JsonObject obj, String key,
+            List<com.google.gson.JsonObject> parents,
+            List<com.google.gson.JsonElement> vals,
+            List<String> paths, String path) {
+        for (Map.Entry<String, com.google.gson.JsonElement> en : obj.entrySet()) {
+            com.google.gson.JsonElement v = en.getValue();
+            if (v == null || !v.isJsonObject()) continue;
+            com.google.gson.JsonElement got = v.getAsJsonObject().get(key);
+            String childPath = path + en.getKey() + ".";
+            if (got != null) {
+                parents.add(v.getAsJsonObject());
+                vals.add(got);
+                paths.add(childPath + key);
+            }
+            collectKeyOccurrences(v.getAsJsonObject(), key, parents, vals, paths, childPath);
+        }
     }
 
     /**
