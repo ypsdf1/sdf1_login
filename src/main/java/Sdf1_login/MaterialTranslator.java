@@ -2,6 +2,11 @@ package Sdf1_login;
 
 import org.bukkit.Bukkit;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -338,6 +343,91 @@ public class MaterialTranslator {
             return zh;
         }
         return null;
+    }
+
+    // ==================== 机翻屏蔽关键词（98批，mod 客户端/模组相关） ====================
+
+    /** 机翻屏蔽关键词（小写）。来源：插件数据目录 mod_keywords.txt，缺失时回退 jar 内置模板 */
+    private static final Set<String> MOD_KEYWORDS = new LinkedHashSet<>();
+
+    /** 编译好的匹配正则：仅要求关键词「前面不是字母数字」，兼容 fabric / fabricapi / neoforged / forgehax */
+    private static java.util.regex.Pattern modKeywordPattern = null;
+
+    /** 内置兜底词表（仅当数据目录与 jar 内置模板都读不到时使用） */
+    private static final List<String> DEFAULT_MOD_KEYWORDS = Arrays.asList(
+            "fabric", "neoforge", "newforge", "forge", "quilt", "liteloader", "rift",
+            "banner", "mohist", "arclight", "optifine", "sodium", "iris", "jei",
+            "tweakeroo", "badlion", "lunar", "novoline", "modpack", "modded", "mods");
+
+    /**
+     * 加载机翻屏蔽关键词（98批，用户口径「机翻屏蔽下常见的 mod 客户端，别浪费 api」）。
+     * 读取插件数据目录的 mod_keywords.txt（每行一个词，# 注释），文件缺失时回退 jar 内置模板，
+     * 两者都读不到才用内置兜底词表。加载后编译成单条正则，匹配开销极小。
+     */
+    public static void loadModKeywords(File dataFolder) {
+        Set<String> words = new LinkedHashSet<>();
+        File f = (dataFolder == null) ? null : new File(dataFolder, "mod_keywords.txt");
+        boolean loaded = false;
+        if (f != null && f.isFile()) {
+            try (BufferedReader r = new BufferedReader(
+                    new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    String t = line.trim();
+                    if (t.isEmpty() || t.startsWith("#")) continue;
+                    words.add(t.toLowerCase(Locale.ROOT));
+                }
+                loaded = true;
+            } catch (Exception e) {
+                Bukkit.getLogger().warning("[机翻屏蔽] 读取 mod_keywords.txt 失败，回退内置模板: " + e.getMessage());
+            }
+        }
+        if (!loaded) {
+            try (InputStream in = MaterialTranslator.class.getResourceAsStream("/mod_keywords.txt")) {
+                if (in != null) {
+                    BufferedReader r = new BufferedReader(
+                            new InputStreamReader(in, StandardCharsets.UTF_8));
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        String t = line.trim();
+                        if (t.isEmpty() || t.startsWith("#")) continue;
+                        words.add(t.toLowerCase(Locale.ROOT));
+                    }
+                    loaded = true;
+                }
+            } catch (Exception ignored) {
+                // 内置模板也读不到 → 走兜底词表
+            }
+        }
+        if (words.isEmpty()) {
+            words.addAll(DEFAULT_MOD_KEYWORDS);
+            Bukkit.getLogger().info("[机翻屏蔽] 词表为空，已启用内置兜底词表（" + words.size() + " 个）");
+        }
+        MOD_KEYWORDS.clear();
+        MOD_KEYWORDS.addAll(words);
+        // 编译正则：(?i) 大小写不敏感；(?<![a-z0-9]) 保证关键词前面不是字母数字 ——
+        // 因此 drift 不会被 rift 命中、forged 会被 forge 命中、fabricapi 会被 fabric 命中。
+        StringBuilder sb = new StringBuilder("(?i)(?<![a-z0-9])(");
+        boolean first = true;
+        for (String w : MOD_KEYWORDS) {
+            if (w == null || w.isEmpty()) continue;
+            if (!first) sb.append('|');
+            sb.append(java.util.regex.Pattern.quote(w));
+            first = false;
+        }
+        sb.append(')');
+        modKeywordPattern = first ? null : java.util.regex.Pattern.compile(sb.toString());
+        Bukkit.getLogger().info("[机翻屏蔽] 已加载 " + MOD_KEYWORDS.size() + " 个 mod 关键词");
+    }
+
+    /**
+     * 判断消息是否为 mod 客户端/模组相关（98批）。命中则不做机翻，直接原样展示。
+     */
+    public static boolean isModRelatedMessage(String text) {
+        if (text == null || text.isEmpty()) return false;
+        java.util.regex.Pattern p = modKeywordPattern;
+        if (p == null) return false;
+        return p.matcher(text).find();
     }
 
     /**

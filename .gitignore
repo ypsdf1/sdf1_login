@@ -153,4 +153,6 @@ test.*
 !/src/main/resources/公告/**
 !/src/main/resources/邀请好友赢债券/
 !/src/main/resources/邀请好友赢债券/**
+# 机翻屏蔽关键词表（98批，mod 客户端/模组相关，随 jar 发布）
+!/src/main/resources/mod_keywords.txt
 

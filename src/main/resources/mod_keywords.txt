@@ -1,0 +1,84 @@
+# 机翻屏蔽关键词（mod 客户端 / 模组相关，98批）
+# 作用：聊天消息里只要出现下列关键词（大小写不敏感），就跳过机翻、原样展示。
+#       这类词翻出来要么是「织物」这类无意义结果（fabric→织物），要么原文根本就是
+#       专有名词，翻纯属浪费 API 次数。
+# 匹配规则：以「非字母数字」分词后，只要词以关键词开头即算命中。
+#   例：fabric / fabricapi / neoforged / forgehax 都会被 fabric / neoforge / forge 命中；
+#       而 drift 不会被 rift 命中（rift 前面是字母 d）。
+# 维护：每行一个关键词；# 开头为注释；模板新增词会在插件启动/reload 时自动补入本文件
+#      （已有行、自加行一律不动）。词表文件缺失时自动释放默认词表。
+# ===== 模组加载器 =====
+fabric
+neoforge
+newforge
+forge
+quilt
+liteloader
+rift
+banner
+mohist
+arclight
+catserver
+sponge
+# ===== 服务端 / 中转端 =====
+bungee
+bungeecord
+waterfall
+velocity
+geyser
+floodgate
+viaversion
+# ===== 启动器 =====
+hmcl
+bakaxl
+multimc
+prismlauncher
+curseforge
+technic
+atlauncher
+tlauncher
+# ===== Mod 客户端 =====
+badlion
+lunar
+pvplab
+salwyrr
+labymod
+novoline
+hyperlethal
+riseware
+wurst
+forgehax
+astolfo
+kami
+zephyr
+neutron
+cheatbreaker
+horion
+# ===== 常见模组 =====
+optifine
+sodium
+iris
+lithium
+phosphor
+jei
+rei
+waila
+journeymap
+xaero
+voxelmap
+tweakeroo
+itemphysic
+betterfps
+foamfix
+performant
+entityculling
+cullleaves
+lambdynamiclights
+dynamiclights
+baritone
+# ===== 泛 mod 词汇 =====
+modpack
+modloader
+modloaders
+modded
+mods

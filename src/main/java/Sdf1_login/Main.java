@@ -536,6 +536,8 @@ public class Main extends JavaPlugin
         chatFilter = new ChatFilterManager(this);
         chatFilter.loadConfig();
         chatFilter.loadIllegalDomains(); // 加载非法域名后缀
+        // ★ 98批：加载机翻屏蔽关键词（mod 客户端/模组相关，命中不发机翻，省 API）
+        MaterialTranslator.loadModKeywords(getDataFolder());
         chatFilter.loadMutes(); // 启动加载持久化禁言（muted_until 字段）
         welcome = new WelcomeManager(this);
         twofa = new TwoFactorManager(this);
@@ -7008,6 +7010,8 @@ public class Main extends JavaPlugin
      * - ★ 35批修订2：触发口径收紧（防乱翻/防浪费 API）——
      *   ① 整条消息必须包含 ≥3 个英文字母（"a"→「一个」、「abc」→「美国广播公司」属乱翻，跳过）；
      *   ② 消息内含域名 / IPv4 / IPv6 地址的一律不发机翻（地址由过滤体系管辖，翻了无意义）。
+     * - ★ 98批：mod 客户端/模组关键词不发机翻（fabric→「织物」这类结果毫无意义，纯浪费 API）——
+     *   词表为插件数据目录 mod_keywords.txt（# 注释，每行一词，可自增删，reload 生效）。
      * - ★ 35批修订3：在线玩家名内存关 —— 整条消息就是玩家名（无上下文）→ 跳过；
      *   名字夹在上下文里 → 摘成占位符只翻剩余部分，译文回来换回原名，名字永不被翻译。
      * 异步：HTTP 翻译在线程池执行（每源3s超时，YOUDAO→JIANXIN→GOOGLE 降级），
@@ -7041,6 +7045,10 @@ public class Main extends JavaPlugin
                 if (!chatFilter.extractIpAddresses(text).isEmpty()) return;
                 if (!chatFilter.extractUrls(text).isEmpty()) return;
             }
+            // 触发口径（98批）：mod 客户端/模组关键词不发机翻 ——
+            // "fabric" 翻成「织物」、「neoforge」翻出来还是原文，这类词翻译纯属浪费 API 次数。
+            // 词表见插件数据目录 mod_keywords.txt（# 注释，每行一个词，可自增删）。
+            if (MaterialTranslator.isModRelatedMessage(text)) return;
             // 触发口径（35批修订3/97批修复）：在线玩家名内存关 —— 玩家名不是英文，不做翻译对象
             // ① 整条消息就是玩家名（名字前后无任何上下文）→ 跳过机翻，不浪费 API；
             // ② 名字夹在上下文里（如 "Notch hi there"）→ 把名字摘成 @N@ 占位符、
@@ -10373,6 +10381,8 @@ public class Main extends JavaPlugin
             if (config != null) config.loadSettings();
             // ★ 每次加载配置都做模板去重（清理错位/重复块，保留用户值）
             if (config != null) config.syncAllResourceTemplates();
+            // ★ 98批：重载后同步刷新机翻屏蔽关键词（mod_keywords.txt 改动即时生效）
+            MaterialTranslator.loadModKeywords(getDataFolder());
             // ★ 第42批：整份重载后把垃圾站启停应用到运行态
             if (garbage != null) garbage.applyEnabledState();
             if (areaProtection != null) areaProtection.reload();
