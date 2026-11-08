@@ -3849,14 +3849,18 @@ public class ShopManager implements Listener {
 
     /**
      * 卖家实际要求的买家信誉门槛。
-     * 卖家在交易记录库有偏好（>=0）→ 用之；-1 → 回退全局配置 shBuyerCreditMin。
+     * 库中语义：无记录或 -1 = 跟随全局配置 shBuyerCreditMin；0 = 不限制；
+     * 正数 = ＞N；其它负数（如 -5）= ＜b>生效</b>（信誉分 > -5，几乎人人可买）。
+     * ★ 矫正：负数不再被一律当成「跟随全局」回退到全局默认（如 50），
+     *   仅 -1 保留「跟随全局」语义，其它负数原样生效。
      * 返回值语义 = 买家信誉分必须 <b>严格大于</b> 该值（默认 >50）。
      */
     public double shBuyerCreditMinFor(String seller) {
         TradeLogManager tl = plugin.getTradeLog();
         if (tl != null) {
             double m = tl.getBuyerCreditMin(seller);
-            if (m >= 0) return m;
+            if (m == -1) return shBuyerCreditMin; // -1 = 跟随全局
+            return m;                              // 0=不限制；负数/正数原样生效
         }
         return shBuyerCreditMin;
     }
@@ -3890,10 +3894,11 @@ public class ShopManager implements Listener {
         return SH_BUYER_CREDIT_LADDER[1];
     }
 
-    /** 档位显示名：-1 → "跟随全局(当前＞X)"，50 → "＞50" … */
+    /** 档位显示名：-1 → "跟随全局(当前＞X)"，0 → "不限"，其它（含负数）→ "＞N"。 */
     private String shBuyerCreditLabel(double v) {
-        if (v < 0) return "跟随全局(＞" + fmtCredit(shBuyerCreditMin) + ")";
-        return v == 0 ? "不限" : "＞" + fmtCredit(v);
+        if (v == -1) return "跟随全局(＞" + fmtCredit(shBuyerCreditMin) + ")";
+        if (v == 0) return "不限";
+        return "＞" + fmtCredit(v);
     }
 
     /** 发布 GUI 点击处理 → 门槛按钮（52 号槽）：切换并刷新 GUI。 */
@@ -4000,14 +4005,33 @@ public class ShopManager implements Listener {
         java.util.List<Double> presets = readShBuyerCreditPresets();
         Inventory g = Bukkit.createInventory(null, 9, T_SH_BUYER_CREDIT);
         double cur = shBuyerCreditMinFor(p.getName());
+        // 库中原值（含 -1）用于「当前门槛」高亮，避免 -1 被规范化成全局值后比对失败
+        double raw = -1;
+        TradeLogManager tl = plugin.getTradeLog();
+        if (tl != null) raw = tl.getBuyerCreditMin(p.getName());
         for (int i = 0; i < presets.size() && i < 7; i++) {
             final double v = presets.get(i);
-            boolean isCur = Math.abs(cur - v) < 1e-9;
-            g.setItem(i, mkItem(
-                    isCur ? Material.EMERALD : (v <= 0 ? Material.BARRIER : Material.SUNFLOWER),
-                    (v <= 0 ? "§c§l" : "§a§l") + "预设: " + presetLabel(v),
+            boolean isCur = Math.abs(raw - v) < 1e-9;
+            Material mat;
+            String name;
+            String sub;
+            if (v == -1) {
+                mat = Material.SUNFLOWER;
+                name = "§e§l预设: 跟随全局";
+                sub = "§7跟随全局配置（＞" + fmtCredit(shBuyerCreditMin) + "）";
+            } else if (v == 0) {
+                mat = Material.BARRIER;
+                name = "§c§l预设: 不限制";
+                sub = "§a允许任何分值购买";
+            } else {
+                mat = Material.SUNFLOWER;
+                name = "§a§l预设: ＞" + fmtCredit(v);
+                sub = "§7门槛: §e＞" + fmtCredit(v);
+            }
+            if (isCur) mat = Material.EMERALD;
+            g.setItem(i, mkItem(mat, name,
                     "§7买家信誉分必须 §f大于 §7该值才可购买",
-                    v <= 0 ? "§c该值 ≤0（几乎不限）" : "§7门槛: §e＞" + fmtCredit(v),
+                    sub,
                     "",
                     isCur ? "§a✔ 你当前的门槛" : "§e点击选用"));
         }
@@ -4017,17 +4041,17 @@ public class ShopManager implements Listener {
                 "",
                 "§e点击不修改"));
         g.setItem(8, mkItem(Material.OAK_SIGN, "§d§l自定义分值",
-                "§7在聊天栏输入任意数值",
-                "§7支持 §f小数 §7与 §f负数",
+                "§7§l00 §f= 跟随全局 §7| §l0 §f= 不限制",
+                "§7负数/正数 = 自定义门槛",
                 "",
                 "§e点击后输入数值（告示牌同样有效）"));
         p.openInventory(g);
     }
 
-    /** 预设分值的人话标签：-1=跟随全局，0=不限，正数=＞N。 */
+    /** 预设分值的人话标签：-1=跟随全局，0=不限制，其它（含负数）=＞N。 */
     private static String presetLabel(double v) {
-        if (v < 0) return "跟随全局";
-        if (v == 0) return "不限";
+        if (v == -1) return "跟随全局";
+        if (v == 0) return "不限制";
         return "＞" + fmtCredit(v);
     }
 
@@ -4035,7 +4059,8 @@ public class ShopManager implements Listener {
     private void handleBuyerCreditClick(Player p, int raw) {
         java.util.List<Double> presets = readShBuyerCreditPresets();
         if (raw >= 0 && raw < 7 && raw < presets.size()) {
-            applyBuyerCreditValue(p, presets.get(raw), "预设");
+            // ★ GUI 点击已是明确操作，直接应用（≤0 不再走二次确认，仅自定义输入才确认）
+            commitBuyerCredit(p, presets.get(raw), "预设");
         } else if (raw == 7) {
             // 放弃改动：清除卖家单独设置 → 回退全局默认
             plugin.getTradeLog().setBuyerCreditMin(p.getName(), -1);
@@ -4049,7 +4074,8 @@ public class ShopManager implements Listener {
             buyerCreditFirstTime.remove(u8);
             buyerCreditSignListening.add(u8);
             p.closeInventory();
-            p.sendMessage("§d§l[二手商店] §f请在 §f聊天栏 §d输入自定义分值（支持小数与负数）");
+            p.sendMessage("§d§l[二手商店] §f请在 §f聊天栏 §d输入分值（支持小数与负数）");
+            p.sendMessage("§7§l00 §f= 跟随全局 §7| §l0 §f= 不限制 §7| §f负数/正数 = 自定义门槛");
             p.sendMessage("§7也可以 §f修改任意告示牌 §d填入数值");
             p.sendMessage("§c≤0 的值需二次确认；输入 §f取消 §c放弃");
             scheduleBuyerCreditTimeout(p); // 30 秒未输入自动失效，防吞聊天
@@ -4107,21 +4133,19 @@ public class ShopManager implements Listener {
 
     /** 真正写入卖家偏好并刷新上下文 GUI。 */
     private void commitBuyerCredit(Player p, double v, String src) {
+        // 语义：-1=跟随全局；0=不限制；正数=＞N；其它负数原样生效（如 -5 → 信誉分＞-5）
         plugin.getTradeLog().setBuyerCreditMin(p.getName(), v);
         p.sendMessage("§a§l[二手商店] §f买家信誉门槛已设为: §e" + presetLabel(v)
-                + (v <= 0 ? " §c(几乎不限购买)" : "") + " §7[" + src + "]");
+                + (v == 0 ? " §a(允许任何分值购买)" : "")
+                + (v < 0 && v != -1 ? " §7(负数门槛，几乎人人可买)" : "")
+                + " §7[" + src + "]");
         refreshBuyerCreditContext(p);
     }
 
-    /** 应用后刷新：若仍在门槛 GUI 重开它，否则刷新发布页。 */
+    /** 应用后刷新：返回上级菜单（发布页）。 */
     private void refreshBuyerCreditContext(Player p) {
-        if (p.isOnline()
-                && T_SH_BUYER_CREDIT.equals(p.getOpenInventory().getTitle())) {
-            openBuyerCreditGUI(p);
-        } else if (p.isOnline()
-                && T_SH_PUBLISH.equals(p.getOpenInventory().getTitle())) {
-            refreshPublishGui(p);
-        }
+        if (!p.isOnline()) return;
+        openSecondHandPublishOrBack(p);
     }
 
     /** 清理玩家门槛 GUI 残留状态（退出/超时时调用）。 */
@@ -4144,6 +4168,16 @@ public class ShopManager implements Listener {
             buyerCreditFirstInput.remove(uuid);
             buyerCreditFirstTime.remove(uuid);
             p.sendMessage("§7[二手商店] 已取消自定义，买家信誉门槛未修改");
+            openSecondHandPublishOrBack(p);
+            return;
+        }
+        // ★ 双 0 = 跟随全局（删除自定义，直接生效，不走二次确认）
+        if (t.equals("00")) {
+            buyerCreditSignListening.remove(uuid);
+            buyerCreditFirstInput.remove(uuid);
+            buyerCreditFirstTime.remove(uuid);
+            plugin.getTradeLog().setBuyerCreditMin(p.getName(), -1);
+            p.sendMessage("§a§l[二手商店] §f已跟随全局默认（＞" + fmtCredit(shBuyerCreditMin) + "）");
             openSecondHandPublishOrBack(p);
             return;
         }
