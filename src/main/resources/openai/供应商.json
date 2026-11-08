@@ -82,7 +82,8 @@
       "Coding-Plan": "https://api.scnet.cn/api/llm/v1",
       "Token-Plan": "https://api.scnet.cn/tokenplan/v1",
       "说明": "混合平台。国家算力底座托管的 MaaS 平台，主要聚合第三方开源模型（如DeepSeek、Kimi等），Key不互通"
-    }
+    },
+    "蚂蚁百灵": "https://api.ant-ling.com/v1/"
   },
   "非国产": {
     "OpenAI": "https://api.openai.com/v1",
