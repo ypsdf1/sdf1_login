@@ -13708,8 +13708,25 @@ public class AreaProtection implements Listener {
 
 
     // ===== 区域外火焰不能蔓延进区域 =====
+    // ★ 修复：只拦「火蔓延」，不再误杀自然生长。
+    //   历史bug：此处直接 e.setCancelled(true) 取消了整个 BlockSpreadEvent 家族——
+    //   草方块蔓延（Dirt→GrassBlock）也派发 BlockSpreadEvent（source=草方块）→
+    //   领地一旦开「禁用火蔓延」，草方块就被拦得不长了。用户明令：保护耕地≠取消生长，
+    //   只拦破坏交互。
+    //   火蔓延的精确特征：事件触发时 e.getBlock().getType() 还是旧类型（木板/空气），
+    //   只有 getNewState().getType() 才是变化后的 FIRE。所以用 getNewState() 判断，
+    //   避免用旧类型误放行所有火。其余蔓延（草蔓延新状态=GrassBlock）一律放行。
+    //   注：海带/作物生长走 BlockGrowEvent（父类，独立 HandlerList），本监听器根本不拦。
     @EventHandler
     public void onBlockSpread(BlockSpreadEvent e) {
+        // 只拦火蔓延（新状态变成火）；草蔓延 / 其它蔓延放行
+        Material newType;
+        try {
+            newType = e.getNewState().getType();
+        } catch (Exception ex) {
+            newType = e.getBlock().getType(); // 兜底：极端情况取旧类型
+        }
+        if (newType != Material.FIRE) return;
         Block block = e.getBlock();
         AreaConfig tgtArea = getArea(
                 block.getWorld().getName(),

@@ -4023,6 +4023,7 @@ public class Main extends JavaPlugin
                 String offhandName = offhand.getType().name();
                 boolean handIsHoe = handName.endsWith("_HOE");
                 boolean handIsAxe = handName.endsWith("_AXE");
+                boolean handIsShovel = handName.endsWith("_SHOVEL");
                 boolean offhandIsShield = offhand.getType() == Material.SHIELD;
 
                 if (offhandIsShield) {
@@ -4032,6 +4033,20 @@ public class Main extends JavaPlugin
                         if (bt == Material.GRASS_BLOCK || bt == Material.PODZOL) {
                             e.setCancelled(true);
                             clicked.setType(Material.FARMLAND);
+                            clicked.getWorld().playSound(clicked.getLocation(), Sound.BLOCK_GRASS_HIT, 1, 1);
+                            return;
+                        }
+                    }
+                    // 主手铲 + 副手盾 → 压地（草方块 → 土径）
+                    //   与原版一致：铲子右击草方块生成 DIRT_PATH（土径），
+                    //   这里补上持盾时主手铲交互被盾格挡吃掉的场景。
+                    //   注意：新版已无独立 GRASS_PATH 方块（仅 LEGACY_GRASS_PATH），
+                    //   原版草方块被铲子压成土径即 GRASS_BLOCK → DIRT_PATH。
+                    if (handIsShovel) {
+                        Material bt = clicked.getType();
+                        if (bt == Material.GRASS_BLOCK) {
+                            e.setCancelled(true);
+                            clicked.setType(Material.DIRT_PATH);
                             clicked.getWorld().playSound(clicked.getLocation(), Sound.BLOCK_GRASS_HIT, 1, 1);
                             return;
                         }
