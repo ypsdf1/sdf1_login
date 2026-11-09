@@ -4206,22 +4206,35 @@ public class Main extends JavaPlugin
 
         if (isLog) {
             // 树木：以被破坏方块为中心，垂直上下搜索整棵树干
-            // 树干天然上下连通，水平方向不需要辐射
+            // ★ 第99批续2：丛林原木大树树干是 4x4 截面，不能只搜中心单列——
+            //   每层搜 4x4 截面（中心±1），该层任一命中即算这层有树干，继续向上/下延伸；
+            //   该层 4x4 全空才停止（树冠/地面结束）。普通 1x1 树干也兼容（4x4 里只有中心命中）。
+            final int logHalf = 1; // 4x4 截面 = 中心±1
             for (int y = cy + 1; y <= 255; y++) {
-                org.bukkit.block.Block block = world.getBlockAt(cx, y, cz);
-                if (block.getType() == targetType && block.getType().isSolid()) {
-                    sameTypeBlocks.add(block);
-                } else {
-                    break;
+                boolean anyThisLayer = false;
+                for (int dx = -logHalf; dx <= logHalf; dx++) {
+                    for (int dz = -logHalf; dz <= logHalf; dz++) {
+                        org.bukkit.block.Block block = world.getBlockAt(cx + dx, y, cz + dz);
+                        if (block.getType() == targetType && block.getType().isSolid()) {
+                            sameTypeBlocks.add(block);
+                            anyThisLayer = true;
+                        }
+                    }
                 }
+                if (!anyThisLayer) break;
             }
             for (int y = cy - 1; y >= 0; y--) {
-                org.bukkit.block.Block block = world.getBlockAt(cx, y, cz);
-                if (block.getType() == targetType && block.getType().isSolid()) {
-                    sameTypeBlocks.add(block);
-                } else {
-                    break;
+                boolean anyThisLayer = false;
+                for (int dx = -logHalf; dx <= logHalf; dx++) {
+                    for (int dz = -logHalf; dz <= logHalf; dz++) {
+                        org.bukkit.block.Block block = world.getBlockAt(cx + dx, y, cz + dz);
+                        if (block.getType() == targetType && block.getType().isSolid()) {
+                            sameTypeBlocks.add(block);
+                            anyThisLayer = true;
+                        }
+                    }
                 }
+                if (!anyThisLayer) break;
             }
         } else {
             // 矿物：以被破坏方块为中心，3D 9×9×9 搜索
