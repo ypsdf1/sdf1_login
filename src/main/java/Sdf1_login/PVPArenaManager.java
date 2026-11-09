@@ -150,10 +150,10 @@ public class PVPArenaManager implements Listener {
 
     // ★ 抑制"按住右键连发"（2026-11-09 用户要求）：
     //   火球/搭桥蛋堆叠后长按右键，客户端每 4 tick 发一次使用包（itemUseCooldown 门控），
-    //   几秒内会把整组消耗干净。双重防线：
-    //   ① 客户端中断：发射后把整组物品删除，下一 tick 再还回来，
-    //      客户端收到"空"同步后会中断按住状态，重新渲染后玩家需重新点击；
-    //   ② 服务端兜底：两次发射必须 ≥ 2 秒，否则回滚（不发射、不消耗）。
+    //   几秒内会把整组消耗干净。客户端中断（删物品再还回）实测无效，改为服务端硬拦：
+    //   ① 每次右键无论发射成败都算 1 次发射，先占位再判冷却 —— 按住期间每次包
+    //      都刷新冷却，永不发射；松开后 ≥ 2 秒才能再发射；
+    //   ② 发射后删除整组、下一 tick 还回 N-1，仅作数量修正（等价消耗 1 个）。
     private static final long PROJECTILE_USE_COOLDOWN_MS = 2000L;
     private final Map<String, Long> lastFireballUseMs = new ConcurrentHashMap<>();
     private final Map<String, Long> lastBridgeEggUseMs = new ConcurrentHashMap<>();
@@ -1571,9 +1571,9 @@ public class PVPArenaManager implements Listener {
     /**
      * PVP火球 — 右键火焰弹发射SmallFireball，造成伤害。
      * ★ 抑制"按住右键连发"（2026-11-09 用户要求）：
-     *   ① 客户端中断：发射后把整组物品删除，下一 tick 再还回来，客户端收到"空"同步后
-     *      会中断按住状态，重新渲染成"全新物品"，玩家需重新点击；
-     *   ② 服务端兜底：两次发射必须 ≥ 2 秒，否则回滚（不发射、不消耗）。
+     *   ① 服务端硬拦：每次右键无论发射成败都算 1 次发射，先占位再判冷却，
+     *      按住期间每次包都刷新冷却，永不发射；松开后 ≥ 2 秒才能再发射；
+     *   ② 发射后删除整组、下一 tick 还回 N-1（等价消耗 1 个，客户端视觉反馈）。
      */
     @EventHandler
     public void onFireBallUse(PlayerInteractEvent event) {
@@ -1586,13 +1586,14 @@ public class PVPArenaManager implements Listener {
 
         event.setCancelled(true);
 
-        // ★ 服务端兜底：冷却内直接拦下（不发射、不消耗），避免堆叠后长按把整组耗尽
+        // ★ 服务端硬拦：每次右键无论发射成败都算 1 次发射，先占位再判冷却。
+        //   按住期间每次包都刷新冷却 → 永不发射；松开后 ≥ 2 秒才能再发射。
         long now = System.currentTimeMillis();
         Long last = lastFireballUseMs.get(player.getName());
+        lastFireballUseMs.put(player.getName(), now);
         if (last != null && now - last < PROJECTILE_USE_COOLDOWN_MS) {
             return;
         }
-        lastFireballUseMs.put(player.getName(), now);
 
         // 发射火焰弹（落点爆炸 + 点燃方块）— 发射逻辑保持原样
         Vector dir = player.getLocation().getDirection().normalize().multiply(2.0);
@@ -1620,8 +1621,9 @@ public class PVPArenaManager implements Listener {
 
     /**
      * PVP搭桥蛋 — 抑制"按住右键连发"（2026-11-09 用户要求）。
-     * ① 客户端中断：发射后下一 tick 删除整组、再下一 tick 还回来，打断客户端按住右键的连续使用；
-     * ② 服务端兜底：两次发射必须 ≥ 2 秒，否则回滚（不发射、不消耗）。
+     * ① 服务端硬拦：每次右键无论发射成败都算 1 次发射，先占位再判冷却，
+     *    按住期间每次包都刷新冷却，永不发射；松开后 ≥ 2 秒才能再发射；
+     * ② 发射后下一 tick 删除整组、再下一 tick 还回 N-1（等价消耗 1 个，客户端视觉反馈）。
      * 放行原版扔蛋（发射逻辑保持原样，原版消耗 1 个），onBridgeEggLaunch 负责放方块。
      */
     @EventHandler(priority = EventPriority.HIGH)
@@ -1636,14 +1638,15 @@ public class PVPArenaManager implements Listener {
         if (m == null || !m.hasDisplayName()) return;
         if (!BRIDGE_EGG_NAME.equals(m.getDisplayName())) return;
 
-        // ★ 服务端兜底：冷却内直接拦下（不发射、不消耗）
+        // ★ 服务端硬拦：每次右键无论发射成败都算 1 次发射，先占位再判冷却。
+        //   按住期间每次包都刷新冷却 → 永不发射；松开后 ≥ 2 秒才能再发射。
         long now = System.currentTimeMillis();
         Long last = lastBridgeEggUseMs.get(player.getName());
+        lastBridgeEggUseMs.put(player.getName(), now);
         if (last != null && now - last < PROJECTILE_USE_COOLDOWN_MS) {
             event.setCancelled(true);
             return;
         }
-        lastBridgeEggUseMs.put(player.getName(), now);
 
         // ★ 放行原版扔蛋（发射逻辑保持原样，原版会消耗 1 个）
         // ★ 发射后：下一 tick 删除整组，再下一 tick 还回来（强制打断客户端按住右键）
