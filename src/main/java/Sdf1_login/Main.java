@@ -4048,6 +4048,26 @@ public class Main extends JavaPlugin
                             e.setCancelled(true);
                             clicked.setType(Material.DIRT_PATH);
                             clicked.getWorld().playSound(clicked.getLocation(), Sound.BLOCK_GRASS_HIT, 1, 1);
+                            // ★ 第99批续：压地消耗铲子 1 点耐久（对齐原版铲子压地行为）。
+                            //   我们 setCancelled(true) 手动改方块，吞掉了原版交互 → 原版扣耐久不再触发，必须手动补。
+                            //   走 PlayerItemDamageEvent：让其它插件（耐久保护/豁免）照常介入。
+                            org.bukkit.event.player.PlayerItemDamageEvent die =
+                                    new org.bukkit.event.player.PlayerItemDamageEvent(p, hand, 1);
+                            getServer().getPluginManager().callEvent(die);
+                            if (!die.isCancelled() && die.getDamage() > 0) {
+                                int dmg = die.getDamage();
+                                if (hand.getItemMeta() instanceof org.bukkit.inventory.meta.Damageable dm) {
+                                    int max = hand.getType().getMaxDurability();
+                                    int newDamage = dm.getDamage() + dmg;
+                                    // 超过最大耐久 → 原版行为是工具损坏消失
+                                    if (max > 0 && newDamage > max) {
+                                        hand.setAmount(hand.getAmount() - 1);
+                                    } else {
+                                        dm.setDamage(newDamage);
+                                        hand.setItemMeta(dm);
+                                    }
+                                }
+                            }
                             return;
                         }
                     }
