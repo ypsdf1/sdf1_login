@@ -141,24 +141,20 @@
           "说明": "中国版和国际版互通key，但账号、token-plan不互通"
         },
         "opencode": {
-          "zen": "https://opencode.ai/zen/v1",
-          "go": "https://opencode.ai/zen/go/v1",
+          "go": "https://opencode.ai/inference/go/openai/v1",
           "说明": [
-            "严格意义上说，opencode其实和openrouter、硅基流动一样算中转站",
-            "但从实际角度来看，又不能直接通称为中转站。",
-            "对于开源模型(比如GLM、deepseek、mimo)他们会选择集群自部署，和nVidia、amd一样",
-            "对于闭源模型(比如gpt、Claude)他们会选择中转(只提供路由+计费)",
-            "所以他和讯飞maas一样，你订购的模型并不来自opencode自研",
-            "而很有可能来自opencode集群自部署或中转",
-            "但白嫖它(如通过9router反代cli)也算一个不错的选择",
-            "白嫖方法如下",
-            "第一步：装配npm环境",
-            "第二步：npm i -g 9router@latest",
-            "第三步：npm i -g opencode@latest",
-            "到这就结束，打开9rt面板，就能看到opencode zen的免费模型",
-            "但opencode zen近期调整了极其严格的滥用+额度缩水",
-            "你很有可能会遇到类似的错误：FreeTierError(403泛滥用)、FreeUsageLimitError(429额度用完了)",
-            "插件作者和社区做了实测，每天每个ip的额度约10万-180万左右"
+            "opencode已经放弃了售卖zen",
+            "现在官方主推opencode go订阅",
+            "每个月10$，折合人民币￥66.89元/月",
+            "后期opencode重新开放zen时，本插件会及时更新，重新加回zen",
+            "如果zen的断点还没下线，你可以通过自定义供应商接入继续使用",
+            "也可以通过9router反代使用",
+            "另外go订阅里不是全部模型都能在本插件使用",
+            "本插件仅兼容openai-chat/completions协议",
+            "但go订阅里，有`v1/responses`新版openai格式",
+            "也有Anthropic协议`v1/messages`",
+            "还有`/v1beta/models/xxx`的Google格式",
+            "因此如果你确实想用，你只能通过一些其他中转站(比如openrouter)或自己搭建openai通用chat/completions协议的网关进行中转"
           ]
         },
         "OpenRouter": "https://openrouter.ai/api/v1"
