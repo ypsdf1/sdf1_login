@@ -565,11 +565,13 @@ public class PVPArenaManager implements Listener {
 
     private void reapplyWorldRules(World w) {
         w.setPVP(true);
-        // ★ 和平模式（2026-11-09 用户纠正）：不是 MC 的 Difficulty.PEACEFUL！
-        //   原生和平会强制回血+不消耗饱食度，杀敌极困难。
-        //   插件语义 = 世界保持 NORMAL（难度随服务端），由下方定时任务
-        //   clearHostileMobsAroundPlayers 剔除玩家周边的敌对生物，达到和平效果。
-        w.setDifficulty(Difficulty.NORMAL);
+        // ★ 难度继承主世界（2026-11-10 用户要求）：PVP 世界难度跟随主世界，
+        //   不再硬编码 NORMAL。主世界若为 PEACEFUL 则落 NORMAL ——
+        //   原生和平会强制回血+不消耗饱食度，杀敌极困难；
+        //   "和平效果"由下方 startPeacefulMobCleanupTask 每 tick 剔除敌对生物实现。
+        World main = Bukkit.getWorlds().isEmpty() ? null : Bukkit.getWorlds().get(0);
+        Difficulty inherited = main != null ? main.getDifficulty() : Difficulty.NORMAL;
+        w.setDifficulty(inherited == Difficulty.PEACEFUL ? Difficulty.NORMAL : inherited);
         w.setGameRule(GameRules.ADVANCE_TIME, false);
         w.setGameRule(GameRules.ADVANCE_WEATHER, false);
         w.setTime(6000);
@@ -577,7 +579,7 @@ public class PVPArenaManager implements Listener {
         //   (vanilla 移除 spawn chunks 概念，调用为纯 no-op)，保留注释仅供追溯。
     }
 
-    // ★ 插件语义"和平模式"：PVP 世界保持 NORMAL 难度（原生和平会强制回血+不消耗饱食度，
+    // ★ 插件语义"和平模式"：PVP 世界难度继承主世界（原生和平会强制回血+不消耗饱食度，
     //   杀敌极困难），由本任务每 tick 实时剔除玩家周边 32 格内的敌对生物，达到和平效果。
     //   周期必须 1 tick：苦力怕引信 30 tick（1.5 秒），2 秒周期足够它引爆，残血玩家危险。
     //   日志静默：成功不吭声；只有抛异常才 severe 报哪里出了问题。
