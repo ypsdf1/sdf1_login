@@ -582,7 +582,17 @@ function shopBuyCart($token) {
             $detailData['color_name'] = $colorName;
             $detailData['color_fee'] = $colorFee;
         }
-        $stmt->bindValue(':detail', json_encode($detailData, JSON_UNESCAPED_UNICODE), SQLITE3_TEXT);
+        $detailJson = json_encode($detailData, JSON_UNESCAPED_UNICODE);
+        // ★ 第112批：detail 列已迁移为 TEXT（65535 字节上限）。这里加防御：
+        //   极端情况下（超多购物车项）JSON 超限会触发 #1406，此时精简 items 明细
+        //   （完整明细已由 recordCashierOrder 写入 orders.db，此处仅冗余记录）。
+        if (strlen($detailJson) > 60000) {
+            $detailData['items'] = array_slice($detailData['items'], 0, 20);
+            $detailData['items_truncated'] = true;
+            $detailJson = json_encode($detailData, JSON_UNESCAPED_UNICODE);
+            debugLog('[buy_cart] 明细 JSON 超长已截断', ['player' => $player, 'len' => strlen($detailJson)]);
+        }
+        $stmt->bindValue(':detail', $detailJson, SQLITE3_TEXT);
         $stmt->bindValue(':time', time(), SQLITE3_INTEGER);
         $stmt->execute();
 

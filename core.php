@@ -1879,17 +1879,39 @@ function initTables($db, $side = null) {
         )");
 
         // 交易流水表（Web端记录）
+        // ★ 第112批：reason/detail 不带 DEFAULT —— 老 MySQL（<8.0.13）下 `TEXT DEFAULT ''`
+        //   会被方言层退化成 VARCHAR(500)，长购物车明细 JSON 会报 #1406 Data too long。
+        //   （sync.php / pay.php / poller_online.php 等建表本来就没 DEFAULT，这里对齐）
         $db->exec("CREATE TABLE IF NOT EXISTS web_transactions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             player_name TEXT NOT NULL,
             type TEXT NOT NULL,
             amount INTEGER NOT NULL,
             operator TEXT DEFAULT '',
-            reason TEXT DEFAULT '',
-            detail TEXT DEFAULT '',
+            reason TEXT,
+            detail TEXT,
             status TEXT DEFAULT 'pending',
             created_at INTEGER DEFAULT 0
         )");
+
+        // ★ 第112批：存量表迁移 —— 老库里 reason/detail 已被退化成 VARCHAR(500)，
+        //   检测列类型，仍是 VARCHAR 则 MODIFY 回 TEXT（SQLite 下 type=TEXT 不触发；
+        //   MODIFY 子句由 sqlMySqlTranslateAlterTable 翻译）。一次性迁移，之后不再触发。
+        try {
+            $txCols = array();
+            $ci = $db->query("PRAGMA table_info(web_transactions)");
+            while ($c = $ci->fetchArray(SQLITE3_ASSOC)) {
+                $txCols[strtolower($c['name'])] = strtolower($c['type'] ?? '');
+            }
+            foreach (array('detail', 'reason') as $col) {
+                if (isset($txCols[$col]) && strpos($txCols[$col], 'varchar') !== false) {
+                    $db->exec("ALTER TABLE web_transactions MODIFY `$col` TEXT");
+                    debugLog("initTables: web_transactions.$col 已从 VARCHAR 迁移为 TEXT");
+                }
+            }
+        } catch (\Throwable $e) {
+            debugLog("initTables: web_transactions 列迁移失败: " . $e->getMessage());
+        }
 
         // 管理员登录会话
         $db->exec("CREATE TABLE IF NOT EXISTS admin_sessions (
