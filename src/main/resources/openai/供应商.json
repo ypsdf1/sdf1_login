@@ -132,42 +132,42 @@
         "Token-Plan": "https://api.scnet.cn/tokenplan/v1",
         "说明": "混合平台。国家算力底座托管的 MaaS 平台，主要聚合第三方开源模型（如DeepSeek、Kimi等），Key不互通"
       }
-    },
-    "非国产": {
-      "OpenAI": "https://api.openai.com/v1",
-      "Claude(Anthropic)": "https://api.anthropic.com/v1/",
-      "推特": "https://api.x.ai/v1",
-      "Gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
-      "agnes": {
-        "国际版": "https://apihub.agnes-ai.com/v1",
-        "中国版": "https://apihub.agnes-ai.cn/v1",
-        "说明": "中国版和国际版互通key，但账号、token-plan不互通"
-      },
-      "opencode": {
-        "go": "https://opencode.ai/inference/go/openai/v1",
-        "说明": [
-          "opencode已经放弃了售卖zen",
-          "现在官方主推opencode go订阅",
-          "每个月10$，折合人民币￥66.89元/月",
-          "后期opencode重新开放zen时，本插件会及时更新，重新加回zen",
-          "如果zen的断点还没下线，你可以通过自定义供应商接入继续使用",
-          "也可以通过9router反代使用",
-          "另外go订阅里不是全部模型都能在本插件使用",
-          "本插件仅兼容openai-chat/completions协议",
-          "但go订阅里，有`v1/responses`新版openai格式",
-          "也有Anthropic协议`v1/messages`",
-          "还有`/v1beta/models/xxx`的Google格式",
-          "因此如果你确实想用，你只能通过一些其他中转站(比如openrouter)或自己搭建openai通用chat/completions协议的网关进行中转"
-        ]
-      },
-      "OpenRouter": "https://openrouter.ai/api/v1"
-    },
-    "芯片厂商": {
-      "nvidia": "https://integrate.api.nvidia.com/v1",
-      "amd": "https://developer.amd.com.cn/radeon/api/v1"
-    },
-    "中国台湾": {
-      "BazaarLink": "https://api.bazaarlink.ai/v1"
     }
+  },
+  "非国产": {
+    "OpenAI": "https://api.openai.com/v1",
+    "Claude(Anthropic)": "https://api.anthropic.com/v1/",
+    "推特": "https://api.x.ai/v1",
+    "Gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "agnes": {
+      "国际版": "https://apihub.agnes-ai.com/v1",
+      "中国版": "https://apihub.agnes-ai.cn/v1",
+      "说明": "中国版和国际版互通key，但账号、token-plan不互通"
+    },
+    "opencode": {
+      "go": "https://opencode.ai/inference/go/openai/v1",
+      "说明": [
+        "opencode已经放弃了售卖zen",
+        "现在官方主推opencode go订阅",
+        "每个月10$，折合人民币￥66.89元/月",
+        "后期opencode重新开放zen时，本插件会及时更新，重新加回zen",
+        "如果zen的断点还没下线，你可以通过自定义供应商接入继续使用",
+        "也可以通过9router反代使用",
+        "另外go订阅里不是全部模型都能在本插件使用",
+        "本插件仅兼容openai-chat/completions协议",
+        "但go订阅里，有`v1/responses`新版openai格式",
+        "也有Anthropic协议`v1/messages`",
+        "还有`/v1beta/models/xxx`的Google格式",
+        "因此如果你确实想用，你只能通过一些其他中转站(比如openrouter)或自己搭建openai通用chat/completions协议的网关进行中转"
+      ]
+    },
+    "OpenRouter": "https://openrouter.ai/api/v1"
+  },
+  "芯片厂商": {
+    "nvidia": "https://integrate.api.nvidia.com/v1",
+    "amd": "https://developer.amd.com.cn/radeon/api/v1"
+  },
+  "中国台湾": {
+    "BazaarLink": "https://api.bazaarlink.ai/v1"
   }
 }
