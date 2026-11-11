@@ -9418,13 +9418,11 @@ public class Main extends JavaPlugin
             try {
                 // ★ 重要：handleCommand 返回的是是否成功处理，不是是否允许命令执行
                 // 返回 true = 已处理，返回 false = 未处理（不应该发生，因为上面已覆盖了所有 case）
-                // ★ 私人房间（pvp.md 第一关）：房主在私人竞技场用 /tpahere <user> 邀请时，
-                //   先取消该房间 5 分钟清场计时，再走原有传送请求流程（对方接受即加入）。
-                if (cmd.getName().equalsIgnoreCase("tpahere")
-                        && args.length >= 1
-                        && pvPArenaManager.onTpahereByPrivateOwner(
-                                (Player) sender, args[0])) {
-                    return true;
+                // ★ 第114批（2026-11-09 用户要求）：tpahere 一律走本插件原生 TeleportManager
+                //   流程（handleTPAH：冷却 + 请求登记 + 可点击接受/拒绝通知），PVP 不再另起一套。
+                //   仅保留一个副作用：若发起者是私人房房主，邀请发出即取消该房间 5 分钟清场计时。
+                if (cmd.getName().equalsIgnoreCase("tpahere") && args.length >= 1) {
+                    pvPArenaManager.cancelPrivateRoomCleanupOnInvite((Player) sender);
                 }
                 return teleportMgr.handleCommand((Player) sender, cmd.getName(), args);
             } catch (Exception e) {

@@ -141,12 +141,15 @@ public class PVPArenaManager implements Listener {
     private final Map<String, Integer> privateKills = new ConcurrentHashMap<>();
     private final Map<String, Integer> privateDeaths = new ConcurrentHashMap<>();
 
-    // ★ 第106批：击杀因果归因——记录每个玩家最近一次被其他玩家伤害的时间与伤害者，
-    //   用于"被打下悬崖摔死"等无直接击杀者的场景把人头算给最后出手者。
-    private final Map<String, Long> lastPvpDamageAt = new ConcurrentHashMap<>();
-    private final Map<String, String> lastPvpDamager = new ConcurrentHashMap<>();
-    /** 归因窗口：死者最近 N 毫秒内被某玩家伤害过，且无直接击杀者时，人头算该玩家 */
-    private static final long PVP_KILL_CREDIT_WINDOW_MS = 15 * 1000L;
+    // ★ 第114批（2026-11-09）：击杀归因改为【完全对齐原版死亡消息】。
+    //   原版规则（DamageSource#getLocalizedDeathMessage，26.2 字节码实证）：
+    //     · causingEntity 非空                     → 用 causingEntity（近战/箭/火球，射手即 causingEntity）
+    //     · causingEntity 空、directEntity 非空    → 用 directEntity
+    //     · 两者皆空（摔死/溺水/火烧/窒息等环境伤害）→ getKillCredit()，即 LivingEntity#getKiller()
+    //       （"最后出手者"，与原版死亡消息同源，无自造时间窗口）
+    //   旧实现（第106批自造的"15 秒内最后伤害者一律算人头"）已删除：它会在原版并不归因时
+    //   也记人头（A 打 B 一下、B 自己跑开摔死也算 A 的），与用户要求
+    //   "不要因为 A 打了 B，就判定 A 的人头" 相悖。
 
     // ★ 当前竞技场会话ID（持久化到DB；仅公共竞技场使用，私人房不创建会话）
     private int currentSessionId = -1;
@@ -1179,27 +1182,49 @@ public class PVPArenaManager implements Listener {
         Bukkit.getScheduler().runTask(plugin, this::checkWorldEmptyAndDelete);
     }
 
-    /** 空场判定实体（延后一 tick 执行）：仍有人 → 打印剩余名单并保留世界；真的没人 → 立即删除 */
+    /**
+     * 空场判定实体（延后一 tick 执行）：仍有人 → 打印剩余名单并保留世界；真的没人 → 立即删除。
+     * ★ 第114批（2026-11-09 用户要求）："任何方式离场都删，和公开房间对齐。
+     *   硬性条件只有一个：世界里没有 1 个玩家了就删。"
+     *   旧实现只查公共世界 {@code pvpWorldName}，私人房世界（pvp_private_*）永远删不掉；
+     *   现改为遍历所有 PVP 世界（公共 pvp_arena_* + 全部 pvp_private_*）逐个判定。
+     */
     private void checkWorldEmptyAndDelete() {
-        World w = Bukkit.getWorld(pvpWorldName);
-        if (w == null) return;
-        List<String> names = new ArrayList<>();
-        for (Player p : w.getPlayers()) names.add(p.getName());
-        // 仍有玩家滞留于 PVP 世界内 → 保留世界（多人保护，后续进入直接加入战斗）
-        if (!names.isEmpty()) {
-            plugin.getLogger().info("[PVP] PVP世界仍有玩家在场（" + String.join(", ", names)
-                    + "），保留世界（后续进入直接加入战斗）");
-            return;
+        for (World w : new ArrayList<>(Bukkit.getWorlds())) {
+            if (!isPVPWorld(w)) continue;
+            List<String> names = new ArrayList<>();
+            for (Player p : w.getPlayers()) names.add(p.getName());
+            // 仍有玩家滞留于该 PVP 世界内 → 保留世界（多人保护，后续进入直接加入战斗）
+            if (!names.isEmpty()) {
+                plugin.getLogger().info("[PVP] PVP世界 " + w.getName() + " 仍有玩家在场（"
+                        + String.join(", ", names) + "），保留世界（后续进入直接加入战斗）");
+                continue;
+            }
+            if (isPrivateRoomWorld(w.getName())) {
+                // 私人房空场 → 走统一解散口径（清登记 + 取消 5 分钟清场计时 + 删图）
+                String owner = privateRoomOwners.get(w.getName());
+                if (owner != null) {
+                    plugin.getLogger().info("[PVP] 私人房间 " + w.getName()
+                            + " 已无玩家，执行解散删图（房主: " + owner + "）");
+                    dissolvePrivateRoom(owner, null);
+                } else {
+                    plugin.getLogger().info("[PVP] 私人房间 " + w.getName()
+                            + " 已无玩家（登记缺失），直接删图");
+                    deletePVPWorld(w);
+                }
+                continue;
+            }
+            // ★ 公共世界已空但登记表还有人 → 说明是断线漏清理的"幽灵在场"，顺手清掉，
+            //   否则下次 /pvp join 会误判"已有其他玩家在场"而复用一个空局。
+            if (!inPVPArena.isEmpty()) {
+                plugin.getLogger().warning("[PVP] ⚠ 公共世界 " + w.getName()
+                        + " 已空但登记表仍有残留: " + inPVPArena + "，已清理幽灵登记");
+                inPVPArena.clear();
+            }
+            plugin.getLogger().info("[PVP] PVP世界 " + w.getName()
+                    + " 已无玩家，立即删除世界以释放资源（下次进入随机重生）");
+            deletePVPWorld(w);
         }
-        // ★ 世界已空但登记表还有人 → 说明是断线漏清理的"幽灵在场"，顺手清掉，
-        //   否则下次 /pvp join 会误判"已有其他玩家在场"而复用一个空局。
-        if (!inPVPArena.isEmpty()) {
-            plugin.getLogger().warning("[PVP] ⚠ 世界已空但登记表仍有残留: " + inPVPArena
-                    + "，已清理幽灵登记");
-            inPVPArena.clear();
-        }
-        plugin.getLogger().info("[PVP] PVP世界已无玩家，立即删除世界以释放资源（下次进入随机重生）");
-        deletePVPWorld(w);
     }
 
     /**
@@ -1693,9 +1718,7 @@ public class PVPArenaManager implements Listener {
         selArmorTier.remove(playerName);
         equipInteracted.remove(playerName);
         cancelKickTimeout(playerName);
-        // ★ 第106批：清理击杀归因留痕（防跨局误算 + 内存泄漏）
-        lastPvpDamageAt.remove(playerName);
-        lastPvpDamager.remove(playerName);
+        // ★ 第114批：原"击杀归因留痕"字段已删除，无需清理。
         cleanupPlayerStats(player);
 
         plugin.getLogger().info("[PVP] 玩家 " + playerName + " 离开PVP竞技场"
@@ -1926,19 +1949,8 @@ public class PVPArenaManager implements Listener {
             event.setCancelled(true);
         }
 
-        // ★ 第106批：击杀因果归因留痕——受害者在竞技场内被其他玩家（含箭等弹射物射手）
-        //   伤害时，记录"最后伤害者+时间"。用于无直接击杀者的死亡（如被打下悬崖摔死）
-        //   把人头算给最后出手者。仅双方都在竞技场登记时记录（防场外伤害串场）。
-        if (event instanceof org.bukkit.event.entity.EntityDamageByEntityEvent) {
-            org.bukkit.event.entity.EntityDamageByEntityEvent de =
-                    (org.bukkit.event.entity.EntityDamageByEntityEvent) event;
-            Player damager = resolveDamageActor(de.getDamager());
-            if (damager != null && !damager.getName().equals(name)
-                    && inPVPArena.contains(name) && inPVPArena.contains(damager.getName())) {
-                lastPvpDamageAt.put(name, System.currentTimeMillis());
-                lastPvpDamager.put(name, damager.getName());
-            }
-        }
+        // ★ 第114批：原"最后伤害者留痕"已删除——归因改为读取原版 kill credit（见 onPlayerDeath），
+        //   无需插件自造时间窗口。
     }
 
     /**
@@ -1948,8 +1960,17 @@ public class PVPArenaManager implements Listener {
     public void onPlayerDeath(PlayerDeathEvent event) {
         Player player = event.getEntity();
         if (!inPVPArena.contains(player.getName())) return;
-        // paper-api 1.21.4: getKiller() 已移除，改用 DamageSource.getCausingEntity()
+        // ★ 第114批：击杀归因【完全对齐原版死亡消息】（用户要求：只有原版因果关系触发才计分）。
+        //   原版 DamageSource#getLocalizedDeathMessage（26.2 字节码实证）三分支：
+        //     ① causingEntity 非空（近战/箭/火球，射手即 causingEntity）→ 用它
+        //     ② causingEntity 空、directEntity 非空 → 用 directEntity
+        //     ③ 两者皆空（摔死/溺水/火烧/窒息等纯环境伤害）→ getKillCredit()，
+        //       即 LivingEntity#getKiller()（"最后出手者"，与原版死亡消息同源）
         org.bukkit.entity.Entity killer = event.getDamageSource().getCausingEntity();
+        if (killer == null) {
+            org.bukkit.entity.Entity direct = event.getDamageSource().getDirectEntity();
+            killer = (direct != null) ? direct : player.getKiller();
+        }
         // ★ 死亡状态留痕（2026-09-28）：把双方"是不是观赛者"直接打进日志。
         //   下次再出现"观赛者被人击杀了"的反馈，日志一句话给出答案：
         //   受害者当时的模式 / 是否登记观赛身份 / 保护判定，不用再靠回忆对时间线。
@@ -1961,25 +1982,22 @@ public class PVPArenaManager implements Listener {
                 + (killerPlayer != null ? "，观赛保护=" + (isProtectedSpectator(killerPlayer)
                 ? "应拦截却出手⚠(严重异常)" : "不保护(正常可出手)") : ""));
         String vName = player.getName();
-        // ★ 第106批：击杀因果归因——优先直接击杀者（含箭等弹射物射手）；
-        //   无直接击杀者（摔死/溺水等）时，取最近 15 秒内最后对死者造成过伤害的
-        //   竞技场登记玩家，把人头算给他（如 B 把 A 打下悬崖，A 摔死算 B 的人头）。
+        // ★ 第114批：只有"原版会归因 + 归因者已登记在竞技场"的击杀才计人头。
+        //   旧的自造 15 秒窗口已删除——它在原版不归因时（A 打 B 一下、B 自己走开摔死）
+        //   也记人头，与用户要求相悖。
         String kName = null;
         Player creditedKiller = null;
-        if (killerPlayer != null && inPVPArena.contains(killerPlayer.getName())) {
+        if (killerPlayer != null && !killerPlayer.getName().equals(vName)
+                && inPVPArena.contains(killerPlayer.getName())) {
             kName = killerPlayer.getName();
             creditedKiller = killerPlayer;
+        }
+        if (kName == null) {
+            plugin.getLogger().info("[PVP] 死亡归因：受害者 " + vName
+                    + " 本次死亡【无原版因果归因】（纯环境伤害/归因者未登记在竞技场），不计人头");
         } else {
-            Long at = lastPvpDamageAt.get(vName);
-            String dmg = lastPvpDamager.get(vName);
-            if (at != null && dmg != null && !dmg.equals(vName)
-                    && System.currentTimeMillis() - at <= PVP_KILL_CREDIT_WINDOW_MS
-                    && inPVPArena.contains(dmg)) {
-                kName = dmg;
-                creditedKiller = Bukkit.getPlayer(dmg); // 归因者可能已离线
-                plugin.getLogger().info("[PVP] 因果归因: " + dmg + " 对 " + vName
-                        + " 的伤害（" + (System.currentTimeMillis() - at) + "ms 前）记为击杀");
-            }
+            plugin.getLogger().info("[PVP] 死亡归因：原版因果 → " + kName
+                    + " 记为 " + vName + " 的击杀");
         }
         if (kName != null) {
             // 总榜击杀数（第106批：公共/私人分流——私人房只记私人榜，不写公共DB会话）
@@ -2188,12 +2206,17 @@ public class PVPArenaManager implements Listener {
             equipInteracted.remove(player.getName());
             cancelKickTimeout(player.getName());
             player.sendMessage("§c§l你在PVP中阵亡，已自动退出");
+            // ★ 第114批："任何方式离场都删"——死亡复活也是离场方式之一，
+            //   无论 PlayerChangedWorldEvent 是否因跨世界复活触发，都主动复核一次空场删除。
+            scheduleWorldDeletionIfEmpty();
             return;
         }
 
         // 已确认装备：回收PVP装备并还原原背包
         forceLeaveArena(player, false);
         player.sendMessage("§c§l你在PVP中阵亡，已自动退出并还原背包");
+        // ★ 第114批：同上，死亡离场后主动复核空场删除（公共 + 私人房统一口径）
+        scheduleWorldDeletionIfEmpty();
     }
 
     // ===== 全服击杀播报（移植自 PVPManager） =====
@@ -4238,21 +4261,23 @@ public class PVPArenaManager implements Listener {
 
 
     /**
-     * 房主通过 /tpahere 邀请玩家进入私人房间（pvp.md 第一关）。
-     * tpahere 为现有传送系统命令：房主发起后，目标玩家点接受即传送到房内，
-     * 落地自动走标准进入流程（备份背包+选装备）；此处仅做"邀请即取消 5 分钟清场计时"。
+     * 房主通过 /tpahere 邀请玩家进入私人房间（pvp.md 第一关）——仅作副作用。
+     * ★ 第114批（2026-11-09 用户要求）：tpahere 统一走本插件原生 TeleportManager 流程
+     *   （{@code TeleportManager#handleTPAH}，含冷却/登记/可点击通知），PVP 不再另起一套、
+     *   也不再短路拦截。这里只保留一个副作用：房主发起邀请即取消该房间 5 分钟清场计时，
+     *   避免"邀请已发出、人还没进来，房间先被清场"。
      *
-     * @return true=已处理（房主有私人房间）；false=非房主，交还原有 tpahere 逻辑
+     * @return true=发起者确实是私人房房主（已取消清场计时）；false=非房主，无需处理
      */
-    public boolean onTpahereByPrivateOwner(Player owner, String targetName) {
+    public boolean cancelPrivateRoomCleanupOnInvite(Player owner) {
         String wName = privateRooms.get(owner.getName());
         if (wName == null) return false;
-        // 取消该房间 5 分钟清场计时（已有人受邀加入）
+        // 取消该房间 5 分钟清场计时（已发出邀请，等对方接受）
         BukkitTask task = privateRoomTasks.remove(wName);
         if (task != null && !task.isCancelled()) task.cancel();
         privateRoomCreatedAt.remove(wName);
-        owner.sendMessage("§6§l[PVP] 私人房间邀请已发出: " + targetName
-                + " §7（对方接受 /tpaccept 后即加入；5分钟清场计时已取消）");
+        plugin.getLogger().info("[PVP私人房间] 房主 " + owner.getName()
+                + " 发起 tpahere 邀请（房间 " + wName + "），已取消 5 分钟清场计时");
         return true;
     }
 }

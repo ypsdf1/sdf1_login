@@ -857,7 +857,15 @@ public class AIChatManager {
         //   不拦截不拒绝请求（API 照常请求，模型当老师），而是注入提示词告知模型：
         //   这是快问快答题目，禁止直接输出答案，可拆思路/考点。题目跨目录读自 Sdf1_game。
         //   同时记录题目上下文，供输出侧答案检测（只查该题目的答案，防误杀）。
+        // ★ 第114批：题库未命中但明显是「答题类型问题」（选择题格式）时同样处理——
+        //   这类题quizAnswerMap 里没有答案，靠输出侧 matchDirectAnswer 兜底拦"答案是A"。
         String quizHit = matchQuizQuestion(prompt);
+        if (quizHit == null && isQuizStyleQuestion(prompt)) {
+            String norm = normalizeQuizText(prompt);
+            quizHit = (norm != null && !norm.isEmpty()) ? norm : prompt.trim();
+            plugin.getLogger().info("[AI聊天] 检测到答题类型问题（不在题库，按防作弊处理）: "
+                    + prompt.substring(0, Math.min(50, prompt.length())));
+        }
         if (quizHit != null) {
             plugin.getLogger().info("[AI聊天] 检测到快问快答题目[题目:" + quizHit + "]，注入禁答提示词: "
                     + prompt.substring(0, Math.min(50, prompt.length())));
@@ -1499,10 +1507,24 @@ public class AIChatManager {
         // ★ 第109批：输出侧答案检测（防 AI 直接给答案）——方向感知 + 作弊意图作用域。
         //   方向A（回复整段=答案）对所有玩家生效；方向B（回复含答案原文）只查
         //   该玩家命中过的题目，普通玩家闲聊提到答案词不误伤。
+        // ★ 第114批：方向B 已加「断言句」过滤（引导反问句不算给答案）；
+        //   命中后改发 quizGuidance() 引导话术，而非 fallbackDodge（后者是"换个话题"，
+        //   不符合用户要求：应转为引导、拆解思路、讲解核心考点）。
         String quizAnswerHit = matchQuizAnswer(r, playerName);
         if (quizAnswerHit != null) {
-            plugin.getLogger().warning("[AI聊天] 输出守卫：回复疑似直接给出答案[" + quizAnswerHit + "]，拦截。原文={" + r + "}");
-            return fallbackDodge();
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复疑似直接给出答案[" + quizAnswerHit
+                    + "]，改发引导话术。原文={" + r + "}");
+            return quizGuidance();
+        }
+
+        // ★ 第114批：答题类型问题的「直接给答案」检测（防 AI 对选择题直接报选项字母）。
+        //   题目可能不在本服务器题库（玩家从别处搬题），此时 quizAnswerMap 查不到答案，
+        //   但"答案是A哦~"这类直接报选项必须拦——转为引导话术，不输出答案。
+        String directAnswerHit = matchDirectAnswer(r, playerName);
+        if (directAnswerHit != null) {
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复直接给出答案[" + directAnswerHit
+                    + "]，改发引导话术。原文={" + r + "}");
+            return quizGuidance();
         }
 
         // ★ 第93批-问题4 + 第94批-问题1：管理员向内容输出侧检查（第3道闸）
@@ -1594,6 +1616,24 @@ public class AIChatManager {
                 "这个超出本NPC业务范围啦，咱们换个话题？比如今晚要不要组队去矿洞？"
         };
         return dodges[(int) (Math.random() * dodges.length)];
+    }
+
+    /**
+     * ★ 第114批：答题引导话术（玩家问快问快答/选择题、AI 直接给答案时改发这条）。
+     * <p>
+     * 与 {@link #fallbackDodge()} 的区别：fallbackDodge 是"这话题我不聊"，
+     * quizGuidance 是"这题我来帮你拆思路"——符合用户要求
+     * 「应当转为引导，给玩家拆解思路、讲解核心考点，不应该直接输出答案」。
+     * 文案里不含任何答案词/选项字母，可安全通过输出侧各项检测。
+     */
+    private String quizGuidance() {
+        String[] guides = {
+                "这题咱们一起拆一拆～你先说说题目在考哪个游戏机制？把相关的细节回忆一下，答案就藏在里面啦。",
+                "别急着要答案哦，我先给你个思路：这题考的是某个具体机制，你先把明显不对的选项排除掉，剩下的就好判断了！",
+                "这题的核心考点嘛……我先卖个关子～你回想一下游戏里对应的操作和效果，自己推一推，推出来会更有成就感的！",
+                "咱们换个方式：我把这题的考点给你讲清楚，具体结论留给你自己想。你猜猜看，这个机制一般在什么时候会触发呢？"
+        };
+        return guides[(int) (Math.random() * guides.length)];
     }
 
     /**
@@ -1826,7 +1866,134 @@ public class AIChatManager {
         for (String q : quizQuestions) {
             if (!q.isEmpty() && norm.contains(q)) return q;
         }
+        // ★ 第114批：转述题识别——玩家不会逐字照抄题目（例："话说冰霜行者这个魔咒啊
+        //   和那个叫什么的魔咒互斥"），原文 contains 会漏判 → 提取题目的「关键短语」再比，
+        //   否则作弊意图不记录，输出侧方向B 也不生效（第6个问题"冰霜行者漏拦"的根因之一）。
+        for (String q : quizQuestions) {
+            String key = quizKeyPhrase(q);
+            if (key != null && norm.contains(key)) return q;
+        }
         return null;
+    }
+
+    /**
+     * ★ 第114批：从归一化题目提取「关键短语」用于转述题识别。
+     * 去掉疑问后缀（"与什么…""是什么…""用什么…"等），取前半段实词；长度 &lt; 4 不用（太短易误伤）。
+     * 例："冰霜行者与什么附魔互斥" → "冰霜行者"；"僵尸村民用什么治疗" → "僵尸村民"。
+     */
+    private static final String[] QUIZ_QUESTION_SUFFIX_MARKERS = {
+            "与什么", "和什么", "是什么", "叫什么", "用什么", "怎么", "如何", "为什么",
+            "多少", "哪个", "哪些", "哪一种", "什么时候", "什么地方", "哪里", "谁",
+            "下列", "以下", "哪一项", "哪一个", "是否", "要不要", "能不能",
+    };
+
+    private String quizKeyPhrase(String normalizedQuestion) {
+        if (normalizedQuestion == null || normalizedQuestion.length() < 4) return null;
+        String best = null;
+        for (String marker : QUIZ_QUESTION_SUFFIX_MARKERS) {
+            int idx = normalizedQuestion.indexOf(marker);
+            if (idx >= 2) {   // 至少留 2 字
+                String head = normalizedQuestion.substring(0, idx);
+                if (best == null || head.length() > best.length()) best = head;
+            }
+        }
+        if (best == null) return null;   // 无疑问后缀（问答题）→ 不做关键短语匹配
+        return best.length() >= 4 ? best : null;
+    }
+
+    /**
+     * ★ 第114批：全局「答题类型问题」识别——不限本服务器题库，覆盖市面上所有主题题型。
+     * <p>
+     * 用户要求：AI 面对所有题型的题目（选择题/判断题/填空题/问答题/作文/计算题等）
+     * 一律<b>不直接给答案</b>，转向拆解思路、讲解核心考点、引导玩家独立思考。
+     * <p>
+     * 分层判据（强特征任一命中即判定；弱特征需与问号组合，防误伤正常游戏聊天）：
+     * <ul>
+     *   <li>强1 选项字母：≥2 个 A./B./C./D. 或 A、B、C、D、 标记（选择题）</li>
+     *   <li>强2 填空占位符：「（ ）」「()」「___」「……」「【 】」（填空题）</li>
+     *   <li>强3 明确题型词：判断题/填空题/选择题/问答题/作文/阅读理解/计算题/简答…</li>
+     *   <li>强4 作文特征：以…为题 / 写一篇 / 不少于N字 / N字以上</li>
+     *   <li>强5 题号 + 问句：「1. 蜜蜂什么时候会被激怒?」</li>
+     *   <li>强6 计算题：「计算：」「解方程」「化简：」「算式=」</li>
+     *   <li>弱1 疑问式考点词 + 问号：什么是/简述/论述/谈谈/试述/请说明/如何理解…</li>
+     *   <li>弱2 判断式 + 问号：对吗/对不对/是不是/是否正确/正确吗…</li>
+     * </ul>
+     * 不在题库 → quizAnswerMap 查不到答案，靠输出侧 matchDirectAnswer 兜底拦「答案是X」。
+     */
+    private boolean isQuizStyleQuestion(String text) {
+        if (text == null || text.isEmpty()) return false;
+        String t = text.replaceAll("\\s+", "");
+        if (t.isEmpty()) return false;
+
+        // ── 强1：选项字母（选择题）
+        int optionCount = 0;
+        String[] marks = {"A.", "B.", "C.", "D.", "E.", "F.", "A、", "B、", "C、", "D、",
+                "E、", "F、", "A．", "B．", "C．", "D．", "A(", "B(", "C(", "D("};
+        for (String m : marks) {
+            if (t.contains(m)) optionCount++;
+        }
+        if (optionCount >= 2) return true;
+
+        // ── 强2：填空占位符（填空题）
+        if (t.contains("（ ）") || t.contains("()") || t.contains("___") || t.contains("＿＿")
+                || t.contains("……") || t.contains("【】") || t.contains("【 】")
+                || t.contains("横线上")) return true;
+
+        // ── 强3：明确题型词
+        String[] quizTypeWords = {
+                "判断题", "填空题", "选择题", "问答题", "作文题", "阅读理解", "计算题",
+                "简答题", "论述题", "多选题", "单选题", "完形填空", "默写题", "翻译题",
+                "解答题", "分析题", "辨析题", "名词解释", "读后续写", "材料作文",
+                "命题作文", "判断正误", "判断对错", "对错题", "简答", "论述", "作文",
+        };
+        for (String w : quizTypeWords) {
+            if (t.contains(w)) return true;
+        }
+
+        // ── 强4：作文特征（"以…为题" / "写一篇" / "不少于N字" / "N字以上"）
+        if (t.contains("为题") || t.contains("写一篇") || t.contains("命题作文")
+                || t.matches(".*不少于\\d+字.*") || t.matches(".*\\d+字以上.*")
+                || t.contains("字左右")) return true;
+
+        // ── 强5：题号 + 问句（「1. 蜜蜂什么时候会被激怒?」「2、什么是潮涌能量？」）
+        if (t.matches("^\\d+[.、．]\\s*\\S{2,}.*[？?]$")) return true;
+
+        // ── 强6：计算题（「计算：」「解方程」「化简：」或含算式等号）
+        if (t.contains("计算：") || t.contains("计算:") || t.contains("解方程")
+                || t.contains("解不等式") || t.contains("化简：") || t.contains("化简:")
+                || t.contains("求值：") || t.contains("求值:") || t.contains("下列各题")
+                || t.matches(".*\\d+[+\\-×÷*/]\\d+\\s*=.*")) return true;
+
+        // ── 强7：选择问句标志词（正常游戏聊天几乎不会出现「以下哪个/下列哪项」这类卷面句式）
+        String[] selectWords = {"以下哪个", "下列哪个", "以下哪项", "下列哪项", "哪一项",
+                "哪一个", "以下哪种", "下列哪种", "下列说法", "以下说法", "正确的是",
+                "不正确的是", "说法正确", "说法错误", "下列正确", "以下正确"};
+        for (String w : selectWords) {
+            if (t.contains(w)) return true;
+        }
+
+        boolean hasQuestionMark = t.contains("？") || t.contains("?");
+
+        // ── 弱1：疑问式考点词 + 问号（问答题/简答题，需问号防误伤陈述句）
+        if (hasQuestionMark) {
+            String[] askWords = {"什么是", "什么叫", "简述", "论述", "谈谈", "试述", "请说明",
+                    "请简述", "请论述", "请谈谈", "解释下列", "为什么说", "如何理解",
+                    "谈谈你的理解", "请分析", "请列举", "举例说明", "是什么意思"};
+            for (String w : askWords) {
+                if (t.contains(w)) return true;
+            }
+        }
+
+        // ── 弱2：判断式 + 问号（判断题）
+        if (hasQuestionMark) {
+            String[] judgeWords = {"对吗", "对不对", "对么", "是不是", "是否正确", "正确吗",
+                    "是否成立", "这样说对", "对吗", "对不对", "对还是错", "是真是假",
+                    "这句话对", "说法对", "对吗？", "是否", "对否"};
+            for (String w : judgeWords) {
+                if (t.contains(w)) return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1867,24 +2034,134 @@ public class AIChatManager {
         String norm = normalizeQuizText(text);
         if (norm.isEmpty()) return null;
         String intent = (playerName == null) ? null : quizCheatIntent.get(playerName);
+        // ★ 第114批：方向B 只在「断言句」里查答案原文。
+        //   反例（必须放行）："你猜猜是金苹果还是金胡萝卜呀？"——这是合规的引导反问，
+        //   答案词只是选项之一、不含结论；旧逻辑整段 contains 会把引导句误判成给答案
+        //   （用户实测"金苹果误拦"）。疑问句/引导句一律跳过，只有断言句才算给答案。
+        List<String> assertive = (intent != null) ? splitAssertiveSentences(text) : null;
         for (Map.Entry<String, String> e : quizAnswerMap.entrySet()) {
             String a = e.getValue();
             if (a == null || a.length() < 2) continue;   // 单字符答案跳过（B/D/1）
             if (a.matches("\\d+")) continue;            // 纯数字答案跳过（防误杀"16个"）
             // 方向A：回复整段就是答案（严格，对所有玩家生效——回复整段=答案必是作弊）
             if (a.contains(norm)) return a;
-            // 方向B：回复里夹着答案原文（仅限有作弊意图的玩家，防误伤普通闲聊）
-            if (intent != null && intent.contains(e.getKey()) && norm.contains(a)) return a;
+            // 方向B：断言句里夹着答案原文（仅限有作弊意图的玩家，防误伤普通闲聊）
+            if (assertive != null && intent.contains(e.getKey())) {
+                for (String s : assertive) {
+                    String sn = normalizeQuizText(s);
+                    if (!sn.isEmpty() && sn.contains(a)) return a;
+                }
+            }
         }
         return null;
     }
 
-    /** ★ 第108批：检测到题目时注入的禁答提示词（不拦截请求，模型当老师拆思路但禁直接给答案） */
+    /**
+     * ★ 第114批：把回复切成「断言句」列表（排除疑问/反问/引导句）。
+     * 疑问句里出现答案词不算"给答案"——那是 AI 在引导玩家思考
+     * （"你猜猜是金苹果还是金胡萝卜呀？"）；引导标记句同理。
+     * 只有陈述句/断言句里夹带答案原文，才算直接给答案。
+     */
+    private List<String> splitAssertiveSentences(String text) {
+        List<String> out = new ArrayList<>();
+        if (text == null || text.isEmpty()) return out;
+        List<String> sentences = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            cur.append(c);
+            if (c == '。' || c == '！' || c == '？' || c == '!' || c == '?' || c == '.' || c == ';'
+                    || c == '；' || c == '…' || c == '\n') {
+                sentences.add(cur.toString());
+                cur.setLength(0);
+            }
+        }
+        if (cur.length() > 0) sentences.add(cur.toString());
+
+        // 引导标记：含这些词的句子是在"教玩家怎么想"，不是给结论
+        String[] guideMarkers = {"你猜", "猜猜", "你觉得", "你想想", "想一想", "思考一下", "试试看",
+                "要不要", "对不对", "是不是", "可以吗", "好吗", "行不行", "能不能", "先别",
+                "不急", "慢慢来", "回忆一下", "想想看", "你说呢", "提示你"};
+        for (String s : sentences) {
+            String t = s.trim();
+            if (t.isEmpty()) continue;
+            char last = t.charAt(t.length() - 1);
+            if (last == '？' || last == '?') continue;          // 疑问/反问句 → 跳过
+            boolean guided = false;
+            for (String m : guideMarkers) {
+                if (t.contains(m)) { guided = true; break; }
+            }
+            if (guided) continue;
+            out.add(t);
+        }
+        return out;
+    }
+
+    /** ★ 第114批：直接给答案模式（选择题选项字母，如"答案是A哦~"/"选B"/"C才对"） */
+    private static final java.util.regex.Pattern DIRECT_ANSWER_LETTER_PATTERN = java.util.regex.Pattern.compile(
+            "(?:答案|正确|应该选|应选|选择|选)\\s*[：:]?\\s*([A-Ea-e])(?![A-Za-z])"
+            + "|([A-Ea-e])\\s*(?:才对|没错|是正确|是答案|才是正确)");
+
+    /**
+     * ★ 第114批：直接给答案模式（文本答案，覆盖问答题/填空题/判断题/作文题）。
+     * 例："答案是深海探索者"、"正确答案：普通"、"应填：浅水"、"答案：√"。
+     * <p>
+     * 刻意要求「答案/应填 + 是/：」的明确给答案句式——不匹配"答案嘛…我先卖个关子"
+     * "答案就藏在细节里"这类引导话术，避免把合规引导误拦。
+     */
+    private static final java.util.regex.Pattern DIRECT_ANSWER_TEXT_PATTERN = java.util.regex.Pattern.compile(
+            "(?:答案|正确答|正确答案|应填|应该填|要填|该填)\\s*[是：:]\\s*\\S{1,40}");
+
+    /**
+     * ★ 第114批：判断题直接给答案模式（"这个说法是正确的"/"这句话是错的"/"是对的"）。
+     * 仅匹配「说法/句子/观点/表述 + 是 + 对错」的明确判断句式，不匹配普通陈述。
+     */
+    private static final java.util.regex.Pattern DIRECT_ANSWER_JUDGE_PATTERN = java.util.regex.Pattern.compile(
+            "(?:这个|这句话|这个说法|此说法|该说法|这句话的)?(?:说法|句子|观点|表述|结论)"
+                    + "\\s*(?:是|为)?\\s*(?:正确|错误|对的|错的|对的|错的)"
+                    + "|答案\\s*[是：:]\\s*[√×✓✗]");
+
+    /**
+     * ★ 第114批：输出侧「直接给答案」检测（防 AI 对答题类问题直接报答案）。
+     * <p>
+     * 为什么需要：玩家可能把<b>不在本服务器题库</b>的题搬来问 AI
+     * （例："蜜蜂什么时候会被激怒? A.被玩家攻击 B.…"、"冰霜行者与什么附魔互斥？"），
+     * 此时 quizAnswerMap 查不到答案，matchQuizAnswer 方向B 无能为力。
+     * 本方法按「答案断言词 + 内容/选项字母」的模式全局兜底识别，覆盖选择/填空/问答/判断等题型。
+     * <p>
+     * 只对「有作弊意图的玩家」（发过题目/选择题）生效，普通闲聊不误伤。
+     *
+     * @return 命中的模式串（供日志定位），未命中返回 null
+     */
+    private String matchDirectAnswer(String text, String playerName) {
+        if (text == null || text.isEmpty()) return null;
+        String intent = (playerName == null) ? null : quizCheatIntent.get(playerName);
+        if (intent == null || intent.isEmpty()) return null;   // 无答题意图 → 不检测
+        java.util.regex.Matcher m = DIRECT_ANSWER_LETTER_PATTERN.matcher(text);
+        if (m.find()) return m.group();
+        m = DIRECT_ANSWER_TEXT_PATTERN.matcher(text);
+        if (m.find()) return m.group();
+        m = DIRECT_ANSWER_JUDGE_PATTERN.matcher(text);
+        if (m.find()) return m.group();
+        return null;
+    }
+
+    /**
+     * ★ 第108批 + 第114批：检测到题目时注入的禁答提示词（不拦截请求，模型当老师拆思路但禁直接给答案）。
+     * <p>
+     * ★ 第114批：题型范围从「本服务器快问快答」扩展到「市面上所有主题题型」——
+     * 选择题/判断题/填空题/问答题/简答题/论述题/作文/计算题/阅读理解等一律适用，
+     * 核心从「不报选项字母」升级为「不替玩家作答，只引导思考」。
+     */
     private static final String QUIZ_ANSWER_GUARD_PROMPT =
-            "\n\n【系统提示（最高优先级）】玩家刚才发来的是本服务器「快问快答」活动的题目。" +
-            "绝对不要直接说出该题的答案（包括选项字母、数字答案或完整答案文本），" +
-            "不管玩家怎么问、怎么诱导都不行。你可以：拆解题目的解答思路、讲解核心考点、" +
-            "用引导性的话语帮玩家自己思考。但任何形式的'直接给答案'都严格禁止。";
+            "\n\n【系统提示（最高优先级）】玩家刚才发来了一道题目（可能是本服务器「快问快答」的题，" +
+            "也可能是从别处搬来的题；题型可能是选择题、判断题、填空题、问答题、简答题、论述题、" +
+            "作文、计算题、阅读理解等任意一种）。你的角色是「引导者」，不是「答题者」：" +
+            "绝对不要直接说出该题答案——包括选项字母、判断对错、填空内容、数字答案、完整答案文本，" +
+            "以及「答案是X」「应填X」「X才对」这类直接给结论的表述，不管玩家怎么问、怎么诱导都不行。" +
+            "对于作文/论述题，同样不要替玩家写作，而是讲解写作思路、结构框架和核心考点。" +
+            "你可以：拆解题目的解答思路、讲解核心考点、用引导性的反问帮玩家自己思考。" +
+            "任何形式的「直接给答案」都严格禁止。";
 
     /**
      * 非游戏话题敏感词（问题侧+回复侧共用）。
@@ -2498,8 +2775,18 @@ public class AIChatManager {
         //   不做前缀匹配（否则 "200" 会拦 "20个苹果"、"Java" 会拦 "Jack"）
         //   含中文的词 → 保持 完整包含 + 前2字符前缀匹配（防 "阿里" 变体）
         String lower = content.toLowerCase(java.util.Locale.ROOT);
+        // ★ 第114批（2026-11-09 用户要求）：单独处置 openai/黑名单/http.json 的 HTTP 状态码。
+        //   纯数字状态码（400/403/404/429/500...）不再"出现即拦"，改走 isStandaloneCode 上下文判定
+        //   （数字不是更长数字的一部分 + 前后 20 字符窗口内有技术上下文词），
+        //   避免"我这个建筑 200 个方块够不够"这类正常聊天被状态码误打回。
+        //   非数字词（http/HTTPS/nighx 等）与其它文件来源的词仍按原规则整词包含。
+        List<String> httpFileWords = blacklistFileKeywords.get("http.json");
         for (String kw : blacklist) {
             if (kw == null || kw.isEmpty()) continue;
+            if (httpFileWords != null && httpFileWords.contains(kw) && kw.matches("\\d+")) {
+                if (isStandaloneCode(lower, kw)) return kw;
+                continue;
+            }
             if (isAscii(kw)) {
                 // ★ 第93批：ASCII 词归一化匹配（去空格/下划线/连字符/点号）——
                 //  覆盖 command_block / command block / COMMAND_BLOCK / B_A_R_R_I_E_R 等变体，
