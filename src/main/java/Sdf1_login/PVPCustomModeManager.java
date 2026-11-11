@@ -23,10 +23,11 @@ import java.util.Map;
  *   强制装备=是 / 道具开启=双杀给火焰弹,5杀换新装+新装备 / 破坏放置=允许 /
  *   盾牌=默认关 / 徒手=关 / 换装阈值=5
  *
- * 交互风格对齐项目 CLI 菜单（AreaCLIManager）：
- *   header 双线标题 + 选项行（当前值高亮 + [是]/[否] 可点击按钮，suggestCommand 直接点选）
- *   + 底部提示行（聊天框输入 或 点击按钮）；任意时刻输入 取消 退出；
- *   末项确认后自动进入竞技场。
+ * 交互风格完全对齐领地 CLI（AreaCLIManager.showConfigPage）：
+ *   - 每个配置项清清楚楚列成一行：名称 + 当前值 + [+1]/[-1] 可点击按钮，点击即切换（不拉起聊天栏）
+ *   - 所有选项最下面就俩按钮：恢复出厂 / 开始游戏
+ *   - 击杀换装项的 [+1]/[-1] 为数值 ±1
+ *   - 聊天框输入 值/数字 仍可精确调整（领地同款兜底）；输入 取消 随时退出
  */
 public class PVPCustomModeManager {
 
@@ -65,150 +66,160 @@ public class PVPCustomModeManager {
     }
 
     private final Map<String, CustomConfig> configs = new HashMap<>();
-    private final Map<String, Integer> steps = new HashMap<>();
 
     public PVPCustomModeManager(Main plugin) {
         this.plugin = plugin;
     }
 
-    /** 开启自定义配置流程：发标题 + 默认搭配 + 第1项 */
+    /** 开启自定义配置流程：发标题 + 默认搭配 + 全部选项 + 底部俩按钮 */
     public void openCustomMenu(Player p) {
         String name = p.getName();
         configs.put(name, new CustomConfig());
-        steps.put(name, 0);
+        renderMenu(p);
+    }
+
+    /** 渲染整个 CLI 菜单（领地 showConfigPage 风格：一页全列 + 底部俩按钮） */
+    private void renderMenu(Player p) {
+        String name = p.getName();
+        CustomConfig cfg = configs.get(name);
+        if (cfg == null) return;
+
         p.sendMessage(Component.text("\n§6§l═══════ PVP自定义模式 ═══════\n"));
         p.sendMessage(Component.text("§7默认搭配：强制装备=是 道具开启=双杀火焰弹+5杀换新装 "
                 + "破坏放置方块=允许 盾牌=默认关 徒手模式=关"));
-        p.sendMessage(Component.text("§7逐项点击按钮或在聊天框输入值；输入 §c取消 §7随时退出"));
-        askCurrent(p);
+
+        // 6 个配置项：每项一行，[+1]/[-1] 点击直接切换（不拉起聊天栏）
+        for (int i = 0; i < OPTION_NAMES.length; i++) {
+            renderOption(p, cfg, i);
+        }
+
+        p.sendMessage(Component.text("§7提示: 点击按钮直接切换；输入 §c取消 §7随时退出"));
+
+        // 所有选项最下面就俩按钮：恢复出厂 / 开始游戏
+        p.sendMessage(Component.empty()
+                .append(Component.text("§a[恢复出厂] ")
+                        .clickEvent(ClickEvent.runCommand("/pvp custom reset"))
+                        .hoverEvent(HoverEvent.showText(
+                                Component.text("§e点击恢复默认搭配"))))
+                .append(Component.text("§a[开始游戏] ")
+                        .clickEvent(ClickEvent.runCommand("/pvp custom start"))
+                        .hoverEvent(HoverEvent.showText(
+                                Component.text("§e点击按当前配置进入PVP竞技场")))));
+        p.sendMessage(Component.text("§7§l───────────────────────────────"));
     }
+
+    /** 单个配置项一行：名称 + 当前值 + [+1]/[-1] 可点击按钮 */
+    private void renderOption(Player p, CustomConfig cfg, int step) {
+        String cur = currentValue(cfg, step);
+        Component line = Component.empty()
+                .append(Component.text("§a" + OPTION_NAMES[step] + ": §f" + cur + " "));
+        if (step == 2) {
+            // 击杀换装：数值项，[+1]/[-1] 按钮建议输入 新值（点击即填入聊天框，回车生效）
+            line = line.append(Component.text("§a[+1] ")
+                    .clickEvent(ClickEvent.suggestCommand(
+                            String.valueOf(Math.min(64, cfg.killsToSwap + 1))))
+                    .hoverEvent(HoverEvent.showText(Component.text("§e点击+1")))
+                    .append(Component.text("§c[-1] "))
+                    .clickEvent(ClickEvent.suggestCommand(
+                            String.valueOf(Math.max(2, cfg.killsToSwap - 1))))
+                    .hoverEvent(HoverEvent.showText(Component.text("§e点击-1"))));
+        } else {
+            // 是/否项：按钮点击即执行 /pvp custom set <项> <值>，直接切换（不拉起聊天栏）
+            line = line.append(Component.text("§a[是] ")
+                    .clickEvent(ClickEvent.runCommand(
+                            "/pvp custom set " + OPTION_KEYS[step] + " 是"))
+                    .hoverEvent(HoverEvent.showText(Component.text("§e点击切换为「是」")))
+                    .append(Component.text("§c[否] "))
+                    .clickEvent(ClickEvent.runCommand(
+                            "/pvp custom set " + OPTION_KEYS[step] + " 否"))
+                    .hoverEvent(HoverEvent.showText(Component.text("§e点击切换为「否」"))));
+        }
+        p.sendMessage(line);
+    }
+
+    /** 配置项命令键（/pvp custom set <键> <值> 用） */
+    private static final String[] OPTION_KEYS = {
+            "force", "items", "kills", "build", "shield", "bare"
+    };
 
     /** 取消整个流程（不进入PVP） */
     public void cancel(Player p) {
         configs.remove(p.getName());
-        steps.remove(p.getName());
         p.sendMessage(Component.text("§c已取消自定义模式配置，未进入PVP"));
     }
 
-    /** 处理玩家的一次聊天输入；返回 true=已消费该消息（不再进其他流程） */
-    public boolean handleInput(Player p, String msg) {
-        String name = p.getName();
-        CustomConfig cfg = configs.get(name);
-        if (cfg == null) return false;
-
-        String m = msg.trim();
-        if (m.equalsIgnoreCase("取消")) {
-            cancel(p);
+    /**
+     * 设置单个配置项（点击 [是]/[否] 或 [+1]/[-1] 按钮触发）；渲染后返回菜单。
+     * @return true=已处理；false=项名/值非法
+     */
+    public boolean setOption(Player p, String key, String val) {
+        CustomConfig cfg = configs.get(p.getName());
+        if (cfg == null) {
+            p.sendMessage(Component.text("§c当前没有进行中的自定义配置（先 /pvp join custom）"));
             return true;
         }
-
-        int step = steps.getOrDefault(name, 0);
-        switch (step) {
-            case 0: // 强制装备
-                if (!applyBool(p, m)) return true;
-                cfg.forceEquip = lastBool;
-                break;
-            case 1: // 道具开启
-                if (!applyBool(p, m)) return true;
-                cfg.itemsOn = lastBool;
-                break;
-            case 2: // 击杀换装（数字）
+        int idx = keyIndex(key);
+        if (idx < 0) return false;
+        switch (idx) {
+            case 0: cfg.forceEquip = parseBool(val); break;
+            case 1: cfg.itemsOn = parseBool(val); break;
+            case 2:
                 int v;
                 try {
-                    v = Integer.parseInt(m);
+                    v = Integer.parseInt(val);
                 } catch (NumberFormatException e) {
-                    p.sendMessage(Component.text("§c请输入数字（2~64），或 取消 退出"));
+                    p.sendMessage(Component.text("§c击杀换装需为数字（2~64）"));
                     return true;
                 }
                 if (v < 2 || v > 64) {
-                    p.sendMessage(Component.text("§c击杀换装需在 2~64 之间，请重新输入"));
+                    p.sendMessage(Component.text("§c击杀换装需在 2~64 之间"));
                     return true;
                 }
                 cfg.killsToSwap = v;
                 break;
-            case 3: // 破坏放置方块
-                if (!applyBool(p, m)) return true;
-                cfg.blockBreakPlace = lastBool;
-                break;
-            case 4: // 盾牌开关
-                if (!applyBool(p, m)) return true;
-                cfg.shieldOn = lastBool;
-                break;
-            case 5: // 徒手模式
-                if (!applyBool(p, m)) return true;
-                cfg.bareHands = lastBool;
-                break;
-            default:
-                configs.remove(name);
-                steps.remove(name);
-                return false;
+            case 3: cfg.blockBreakPlace = parseBool(val); break;
+            case 4: cfg.shieldOn = parseBool(val); break;
+            case 5: cfg.bareHands = parseBool(val); break;
+            default: return false;
         }
-
-        // 进入下一项或收尾
-        int next = step + 1;
-        if (next >= OPTION_NAMES.length) {
-            configs.remove(name);
-            steps.remove(name);
-            p.sendMessage(Component.text("§a§l配置完成: " + cfg.describe()));
-            // 徒手模式与强制装备是一对，必须全开
-            if (cfg.bareHands && !cfg.forceEquip) {
-                p.sendMessage(Component.text("§c徒手模式开启时强制装备必须同时开启，已自动补开"));
-                cfg.forceEquip = true;
-            }
-            plugin.getPVPArenaManager().joinArena(p, cfg);
-            return true;
-        }
-        steps.put(name, next);
-        askCurrent(p);
+        renderMenu(p);
         return true;
     }
 
-    /** 解析 是/否 类输入；非法时提示并返回 false（保持当前步） */
-    private boolean lastBool;
-    private boolean applyBool(Player p, String m) {
-        String t = m.toLowerCase();
-        if (t.equals("是") || t.equals("y") || t.equals("yes")
-                || t.equals("开") || t.equals("on") || t.equals("1") || t.equals("true")) {
-            lastBool = true;
-            return true;
+    private int keyIndex(String key) {
+        for (int i = 0; i < OPTION_KEYS.length; i++) {
+            if (OPTION_KEYS[i].equalsIgnoreCase(key)) return i;
         }
-        if (t.equals("否") || t.equals("n") || t.equals("no")
-                || t.equals("关") || t.equals("off") || t.equals("0") || t.equals("false")) {
-            lastBool = false;
-            return true;
-        }
-        p.sendMessage(Component.text("§c请输入 是/否(y/n) 或 开/关(on/off)；输入 取消 退出"));
-        return false;
+        return -1;
     }
 
-    /** 输出当前项：标题行 + [是]/[否] 可点击按钮 + 底部提示分隔线 */
-    private void askCurrent(Player p) {
-        String name = p.getName();
-        int step = steps.getOrDefault(name, 0);
-        if (step < 0 || step >= OPTION_NAMES.length) return;
-        CustomConfig cfg = configs.get(name);
-        String cur = currentValue(cfg, step);
+    private boolean parseBool(String val) {
+        String t = val.toLowerCase();
+        return t.equals("是") || t.equals("y") || t.equals("yes")
+                || t.equals("开") || t.equals("on") || t.equals("1") || t.equals("true");
+    }
 
-        p.sendMessage(Component.text("§a" + OPTION_NAMES[step] + " §7当前: §f" + cur));
-        if (step == 2) {
-            // 击杀换装：数字项，点按钮直接建议输入当前值±
-            p.sendMessage(Component.empty()
-                    .append(Component.text("§a[§f-1§a] ").clickEvent(ClickEvent.suggestCommand(
-                            String.valueOf(Math.max(2, cfg.killsToSwap - 1))))
-                            .hoverEvent(HoverEvent.showText(Component.text("§e点击后输入新值"))))
-                    .append(Component.text("§a[§f+1§a] ").clickEvent(ClickEvent.suggestCommand(
-                            String.valueOf(Math.min(64, cfg.killsToSwap + 1))))
-                            .hoverEvent(HoverEvent.showText(Component.text("§e点击后输入新值"))))
-                    .append(Component.text("§7或在聊天框输入数字（2~64）")));
-        } else {
-            p.sendMessage(Component.empty()
-                    .append(Component.text("§a[§f是§a] ").clickEvent(ClickEvent.suggestCommand("是"))
-                            .hoverEvent(HoverEvent.showText(Component.text("§e点击选择「是」"))))
-                    .append(Component.text("§a[§f否§a] ").clickEvent(ClickEvent.suggestCommand("否"))
-                            .hoverEvent(HoverEvent.showText(Component.text("§e点击选择「否」"))))
-                    .append(Component.text("§7或输入 是/否(y/n)")));
+    /** 恢复出厂默认搭配 */
+    public void reset(Player p) {
+        configs.put(p.getName(), new CustomConfig());
+        p.sendMessage(Component.text("§a已恢复默认搭配"));
+        renderMenu(p);
+    }
+
+    /** 开始游戏：校验+收尾（徒手与强制装备必须全开）+ 进入竞技场 */
+    public void start(Player p) {
+        CustomConfig cfg = configs.remove(p.getName());
+        if (cfg == null) {
+            p.sendMessage(Component.text("§c当前没有进行中的自定义配置（先 /pvp join custom）"));
+            return;
         }
-        p.sendMessage(Component.text("§7§l───────────────────────────────"));
+        // 徒手模式与强制装备是一对，必须全开
+        if (cfg.bareHands && !cfg.forceEquip) {
+            p.sendMessage(Component.text("§c徒手模式开启时强制装备必须同时开启，已自动补开"));
+            cfg.forceEquip = true;
+        }
+        p.sendMessage(Component.text("§a§l配置完成: " + cfg.describe()));
+        plugin.getPVPArenaManager().joinArena(p, cfg);
     }
 
     private String currentValue(CustomConfig cfg, int step) {
@@ -237,6 +248,5 @@ public class PVPCustomModeManager {
     /** 清空某玩家流程（掉线/离场兜底） */
     public void drop(String playerName) {
         configs.remove(playerName);
-        steps.remove(playerName);
     }
 }

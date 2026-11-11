@@ -705,8 +705,9 @@ public class Main extends JavaPlugin
                 .runTaskTimer(this,
                         () -> pvpManager.tickRegions(),
                         20L, 20L);
-        setupPVPTab();
-        
+        // ★ 第104批：setupPVPTab() 已删除（单独注册的 setTabCompleter 优先级高于全局
+        //   onTabComplete，会把 /pvp 新板块补全全部覆盖）。/pvp 补全只维护全局 onTabComplete 一处。
+
         // 12.1 ===PVP竞技场（独立世界模式）===
         pvPArenaManager = new PVPArenaManager(this);
         getServer().getPluginManager()
@@ -1015,74 +1016,6 @@ public class Main extends JavaPlugin
         return configMgr;
     }
 
-
-    private void setupPVPTab() {
-        if (getCommand("pvp") != null) {
-            getCommand("pvp")
-                    .setTabCompleter(
-                            (sender, cmd,
-                             alias, args) -> {
-                                List<String> list =
-                                        new ArrayList<>();
-                                if (args.length == 1) {
-                                    String[] sub = {
-                                            "create", "stats",
-                                            "list", "delete",
-                                            "tool", "on", "off",
-                                            "tempban", "arena",
-                                            "join", "leave",
-                                            "exit", "test",
-                                            "equip", "adjust",
-                                            "see"};
-                                    for (String s : sub) {
-                                        if (s.startsWith(
-                                                args[0]
-                                                        .toLowerCase())) {
-                                            list.add(s);
-                                        }
-                                    }
-                                } else if (args.length == 2) {
-                                    String sub =
-                                            args[0].toLowerCase();
-                                    if (sub.equals("stats")) {
-                                        for (Player pp : Bukkit
-                                                .getOnlinePlayers()) {
-                                            if (pp.getName()
-                                                    .toLowerCase()
-                                                    .startsWith(args[1]
-                                                            .toLowerCase())) {
-                                                list.add(pp.getName());
-                                            }
-                                        }
-                                    } else if (sub.equals("delete")
-                                            || sub.equals("on")
-                                            || sub.equals("off")
-                                            || sub.equals("tempban")) {
-                                        for (String rn :
-                                                pvpManager
-                                                        .getRegionNames()) {
-                                            if (rn.toLowerCase()
-                                                    .startsWith(args[1]
-                                                            .toLowerCase())) {
-                                                list.add(rn);
-                                            }
-                                        }
-                                    } else if (sub.equals("join")
-                                            || sub.equals("arena")
-                                            || sub.equals("leave")
-                                            || sub.equals("exit")) {
-                                        // ★ /pvp join see、/pvp leave see —— 观赛模式
-                                        if ("see".startsWith(
-                                                args[1]
-                                                        .toLowerCase())) {
-                                            list.add("see");
-                                        }
-                                    }
-                                }
-                                return list;
-                            });
-        }
-    }
 
     @Override
     public void onDisable() {
@@ -9406,6 +9339,28 @@ public class Main extends JavaPlugin
                 return true;
             }
 
+            // ★ PVP自定义模式菜单按钮（领地 CLI 风格：[是]/[否]/[+1]/[-1] 点击切换，
+            //   底部 [恢复出厂] / [开始游戏]）：/pvp custom set <项> <值>|reset|start
+            if (args.length > 0 && args[0].equalsIgnoreCase("custom")) {
+                if (args.length >= 2 && args[1].equalsIgnoreCase("reset")) {
+                    customModeManager.reset(p);
+                    return true;
+                }
+                if (args.length >= 2 && args[1].equalsIgnoreCase("start")) {
+                    customModeManager.start(p);
+                    return true;
+                }
+                if (args.length >= 4 && args[1].equalsIgnoreCase("set")) {
+                    if (customModeManager.setOption(p, args[2], args[3])) {
+                        return true;
+                    }
+                    p.sendMessage("§c用法: /pvp custom set <force|items|kills|build|shield|bare> <是|否|数字>");
+                    return true;
+                }
+                p.sendMessage("§c用法: /pvp custom set <项> <值> | /pvp custom reset | /pvp custom start");
+                return true;
+            }
+
             // ★ PVP私人房间（pvp.md 第一关）：/pvp join private|pre|私密 → 独立地图+邀请制
             if (args.length > 0
                     && (args[0].equalsIgnoreCase("join")
@@ -11796,11 +11751,18 @@ public class Main extends JavaPlugin
             }
             return list;
         }
-        // ★ /pvp Tab补全（pvp.md 第一关，本次仅涉及 join 的 model 与 private 板块）：
-        //   第1层 join/arena + model 简写；第2层 = model（public/private/default/custom 及简写）
+        // ★ /pvp Tab补全（全局唯一处，setupPVPTab 已删，后续只更新这里）：
+        //   第1层 = 全部子命令（join/arena/j + custom/private 等新板块 + 旧 create/stats/... 保留）；
+        //   第2层按子命令分流：join/arena/j → 模式；custom → 菜单按钮命令；
+        //   stats → 在线玩家；delete/on/off/tempban → 区域名；leave/exit/test/equip/adjust → see。
         if (cmd.getName().equalsIgnoreCase("pvp")) {
             if (args.length == 1) {
-                return filterTab(Arrays.asList("join", "arena", "j"), args[0]);
+                return filterTab(Arrays.asList(
+                        "join", "arena", "j", "custom", "c",
+                        "create", "stats", "list", "delete",
+                        "tool", "on", "off", "tempban",
+                        "leave", "exit", "test", "equip",
+                        "adjust", "see"), args[0]);
             }
             String sub0 = args[0].toLowerCase();
             if (args.length == 2 && (sub0.equals("join") || sub0.equals("arena")
@@ -11808,6 +11770,53 @@ public class Main extends JavaPlugin
                 return filterTab(Arrays.asList(
                         "custom", "c", "default", "d", "private", "pre",
                         "public", "pub"), args[1]);
+            }
+            // /pvp custom <子命令>：菜单按钮命令的补全
+            if (sub0.equals("custom")) {
+                if (args.length == 2) {
+                    return filterTab(Arrays.asList("set", "reset", "start"), args[1]);
+                }
+                if (args.length == 3 && args[1].equalsIgnoreCase("set")) {
+                    return filterTab(Arrays.asList(
+                            "force", "items", "kills", "build", "shield", "bare"), args[2]);
+                }
+                if (args.length == 4 && args[1].equalsIgnoreCase("set")
+                        && !args[2].equalsIgnoreCase("kills")) {
+                    return filterTab(Arrays.asList("是", "否"), args[3]);
+                }
+                if (args.length == 4 && args[1].equalsIgnoreCase("set")
+                        && args[2].equalsIgnoreCase("kills")) {
+                    return filterTab(Arrays.asList("2", "3", "5", "10"), args[3]);
+                }
+            }
+            // /pvp stats <玩家名>
+            if (args.length == 2 && sub0.equals("stats")) {
+                List<String> online = new ArrayList<>();
+                for (Player pp : Bukkit.getOnlinePlayers()) {
+                    if (pp.getName().toLowerCase().startsWith(args[1].toLowerCase())) {
+                        online.add(pp.getName());
+                    }
+                }
+                return filterTab(online, args[1]);
+            }
+            // /pvp delete|on|off|tempban <区域名>
+            if (args.length == 2 && (sub0.equals("delete") || sub0.equals("on")
+                    || sub0.equals("off") || sub0.equals("tempban"))) {
+                List<String> regions = new ArrayList<>();
+                for (String rn : pvpManager.getRegionNames()) {
+                    if (rn.toLowerCase().startsWith(args[1].toLowerCase())) {
+                        regions.add(rn);
+                    }
+                }
+                return filterTab(regions, args[1]);
+            }
+            // /pvp leave|exit|test|equip|adjust see —— 观赛模式
+            if (args.length == 2 && (sub0.equals("leave") || sub0.equals("exit")
+                    || sub0.equals("test") || sub0.equals("equip") || sub0.equals("adjust"))) {
+                if ("see".startsWith(args[1].toLowerCase())) {
+                    list.add("see");
+                }
+                return list;
             }
             return list;
         }

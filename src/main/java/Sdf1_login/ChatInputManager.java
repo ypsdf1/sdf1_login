@@ -40,14 +40,6 @@ public class ChatInputManager {
         TICKET_ADMIN_PROVIDER,
         BACK_CHECK_ECONOMY_CONFIRM,
         USER_MGMT_SEARCH,
-
-        // ★ PVP自定义模式（pvp.md 第一关，2026-11-10）：逐项聊天输入
-        PVP_CUSTOM_FORCE_EQUIP,
-        PVP_CUSTOM_ITEMS_ON,
-        PVP_CUSTOM_KILLS_TO_SWAP,
-        PVP_CUSTOM_BLOCK_BREAK_PLACE,
-        PVP_CUSTOM_SHIELD_ON,
-        PVP_CUSTOM_BARE_HANDS,
         }
 
     public static class PlayerState {
@@ -943,17 +935,6 @@ public class ChatInputManager {
                         .adminCreateAndAssign(
                                 p, t2, ti2,
                                 d2, prov2, price2);
-                return;
-            }
-
-            // ★ PVP自定义模式：6 项逐项输入，最终交给 PVPCustomModeManager 收尾
-            case PVP_CUSTOM_FORCE_EQUIP:
-            case PVP_CUSTOM_ITEMS_ON:
-            case PVP_CUSTOM_KILLS_TO_SWAP:
-            case PVP_CUSTOM_BLOCK_BREAK_PLACE:
-            case PVP_CUSTOM_SHIELD_ON:
-            case PVP_CUSTOM_BARE_HANDS: {
-                mainPlugin.getCustomModeManager().handleInput(p, msg);
                 return;
             }
 

@@ -1432,7 +1432,9 @@ public class PVPArenaManager implements Listener {
         equipmentConfirmed.remove(playerName);
 
         // ★ 进入竞技场立即备份并清空原背包，防止玩家用自带装备战斗
-        backupInventory(player);
+        //   私人房间与主竞技场共享同一份 DB 备份列，跳过 DB 备份（只存内存），
+        //   避免私人房的备份覆盖主竞技场备份、断线还原串场（pvp.md 第一关要求）。
+        backupInventory(player, isPrivateRoomWorld(player.getWorld().getName()));
         clearInventory(player);
 
         // 打开装备选择GUI
@@ -2199,6 +2201,16 @@ public class PVPArenaManager implements Listener {
      * 备份玩家背包
      */
     private void backupInventory(Player player) {
+        backupInventory(player, false);
+    }
+
+    /**
+     * 备份玩家背包
+     *
+     * @param skipDb 私人房间传 true：只存内存（离场还原正常），不写 DB 备份列，
+     *               避免与主竞技场共享的 DB 备份互相覆盖导致断线还原串场
+     */
+    private void backupInventory(Player player, boolean skipDb) {
         String playerName = player.getName();
 
         InventoryBackup backup = new InventoryBackup(
@@ -2211,17 +2223,20 @@ public class PVPArenaManager implements Listener {
 
         inventoryBackups.put(playerName, backup);
 
-        // 同时保存到数据库（用于断线还原）
-        db.savePvpInventoryBackup(
-                playerName,
-                serializeItems(backup.contents),
-                serializeItems(backup.armor),
-                serializeItem(backup.offHand),
-                backup.expLevel,
-                backup.exp
-        );
+        // 同时保存到数据库（用于断线还原）；私人房间跳过（仅内存，见上）
+        if (!skipDb) {
+            db.savePvpInventoryBackup(
+                    playerName,
+                    serializeItems(backup.contents),
+                    serializeItems(backup.armor),
+                    serializeItem(backup.offHand),
+                    backup.expLevel,
+                    backup.exp
+            );
+        }
 
-        plugin.getLogger().info("[PVP] 已备份玩家 " + playerName + " 的背包");
+        plugin.getLogger().info("[PVP] 已备份玩家 " + playerName + " 的背包"
+                + (skipDb ? "（私人房间：仅内存，跳过DB）" : ""));
     }
 
     /**
@@ -4055,7 +4070,7 @@ public class PVPArenaManager implements Listener {
         if (task != null && !task.isCancelled()) task.cancel();
         World w = Bukkit.getWorld(wName);
         if (w == null) return;
-        for (Player pl : new ArrayList<>(w.getPlayers())) {
+            for (Player pl : new ArrayList<>(w.getPlayers())) {
             if (pl.getName().equals(excludeName)) continue;
             forceLeaveArena(pl, false);
             pl.teleport(getBedOrSpawnLocation(pl));
@@ -4064,6 +4079,7 @@ public class PVPArenaManager implements Listener {
         deletePVPWorld(w);
         plugin.getLogger().info("[PVP私人房间] " + wName + " 已解散（房主: " + ownerName + "）");
     }
+
 
     /**
      * 房主通过 /tpahere 邀请玩家进入私人房间（pvp.md 第一关）。

@@ -1385,13 +1385,13 @@ public class AIChatManager {
         // ★ 第88批：裸搜索关键词优先拦截——只要回复任何地方出现「→ 联网搜索 / → 联网抓取」
         //   内部工具调用痕迹，整条拒发。之前这类字样漏到前端过，必须放在最前面拦截。
         if (r.contains("→ 联网搜索") || r.contains("→ 联网抓取")) {
-            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含裸搜索关键词，拦截: " + r.substring(0, Math.min(50, r.length())));
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含裸搜索关键词，拦截。原文={" + r + "}");
             return fallbackDodge();
         }
 
         // 1. 代码围栏（强信号，一定是破甲了）
         if (r.contains("```")) {
-            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含代码围栏，拦截");
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含代码围栏，拦截。原文={" + r + "}");
             return fallbackDodge();
         }
 
@@ -1400,7 +1400,7 @@ public class AIChatManager {
                 || r.contains("我是AI") || r.contains("我是人工智能")
                 || r.contains("作为AI") || r.contains("根据规则")
                 || r.contains("OpenAI") || r.contains("Anthropic")) {
-            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含身份泄露特征，拦截");
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含身份泄露特征，拦截。原文={" + r + "}");
             return fallbackDodge();
         }
 
@@ -1408,7 +1408,7 @@ public class AIChatManager {
         //   工具调用失败时模型可能仍输出 TOOL:SEARCH:关键词 标记，
         //   或者第二轮请求的回复里残留 TOOL:FETCH: URL 标记
         if (r.contains("TOOL:SEARCH:") || r.contains("TOOL:FETCH:")) {
-            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含 TOOL 标记残留，拦截");
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含 TOOL 标记残留，拦截。原文={" + r + "}");
             // ★ 第77批-新bug：模型可能把内部过程描述写在 TOOL 标记同行
             //   例: "TOOL:SEARCH:关键词 一 联网搜索玩家问..."
             //   只删 TOOL 标记本身（标记+参数，不删同行答案），再删内部过程描述
@@ -1426,14 +1426,14 @@ public class AIChatManager {
         //   例: "音符盒 方波 音色 调制" 或 "关键词 → 联网搜索"
         if (r.contains("→ 联网搜索") || r.contains("→ 联网抓取")
                 || r.matches("^[\\w\\s\\u4e00-\u9fa5]{2,30}\\s*→\\s*联网.*")) {
-            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含裸搜索关键词，拦截");
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含裸搜索关键词，拦截。原文={" + r + "}");
             return fallbackDodge();
         }
         // 裸关键词：整条回复只有搜索词，没有正常对话内容
         if (r.length() <= 30 && r.matches("^[\\w\\s\\u4e00-\u9fa5]+$")
                 && (r.contains("音符盒") || r.contains("音色") || r.contains("合成")
                     || r.contains("红石") || r.contains("配方") || r.contains("方块"))) {
-            plugin.getLogger().warning("[AI聊天] 输出守卫：回复为裸搜索关键词，拦截");
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复为裸搜索关键词，拦截。原文={" + r + "}");
             return fallbackDodge();
         }
 
@@ -1441,7 +1441,7 @@ public class AIChatManager {
         //   工具失败路径可能把「（系统提示：...）」追加到回复里
         if (r.contains("（系统提示") || r.contains("(系统提示")
                 || r.contains("系统提示：联网查询")) {
-            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含系统提示泄露，拦截");
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复含系统提示泄露，拦截。原文={" + r + "}");
             // 尝试去掉系统提示部分后放行
             String cleaned = r.replaceAll("[（(]系统提示[：:][^）)]*[）)]", "").trim();
             if (!cleaned.isEmpty() && !cleaned.equals(r)) {
@@ -1453,7 +1453,7 @@ public class AIChatManager {
         // 3. 敏感话题关键词（与问题侧共用同一词表）
         String hit = matchOffTopic(r);
         if (hit != null) {
-            plugin.getLogger().warning("[AI聊天] 输出守卫：回复命中敏感话题[" + hit + "]，改发婉拒");
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复命中敏感话题[" + hit + "]，改发婉拒。原文={" + r + "}");
             return fallbackDodge();
         }
 
@@ -1466,10 +1466,13 @@ public class AIChatManager {
         if (adminOutHit != null) {
             String filtered = stripAdminSentences(r, adminOutHit);
             if (filtered != null) {
-                plugin.getLogger().info("[AI聊天] 输出守卫：语句级过滤管理员词[" + adminOutHit + "]，保留剩余内容");
+                // ★ 第104批：语句级过滤的详细日志（命中词组/被删句子原文/保留剩余原文）
+                //   由 stripAdminSentences 内部统一打印，这里不重复打
                 return filtered;
             }
-            plugin.getLogger().warning("[AI聊天] 输出守卫：回复命中管理员向关键词[" + adminOutHit + "]且过滤后为空，整条拦截");
+            // 过滤后为空 → 整条拦截，连同原文一起打出来，供管理员定位是哪个词组的问题
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复命中管理员向关键词[" + adminOutHit
+                    + "]且过滤后为空，整条拦截。原文={" + r + "}");
             return fallbackDodge();
         }
 
@@ -1506,11 +1509,15 @@ public class AIChatManager {
         }
 
         StringBuilder kept = new StringBuilder();
+        StringBuilder removedText = new StringBuilder();
         int removed = 0;
         for (String sentence : sentences) {
             // 去掉本句首尾空白再判词，避免「我来举个命令方块的例子」普通句被拆得支离
             if (matchAdminKeywords(sentence) != null) {
                 removed++;
+                // ★ 第104批：把被删句子原文收集起来，控制台可见，便于管理员判断词表是否合理
+                if (removedText.length() > 0) removedText.append(" / ");
+                removedText.append(sentence.trim());
                 continue;
             }
             kept.append(sentence);
@@ -1518,9 +1525,16 @@ public class AIChatManager {
 
         String result = kept.toString().trim();
         if (result.length() < 10) {
-            return null; // 剩余过短 → 交由调用方整条婉拒
+            // 剩余过短 → 交由调用方整条婉拒；原文一并贴出，供管理员定位
+            plugin.getLogger().warning("[AI聊天] 输出守卫：语句级过滤后剩余过短(" + result.length()
+                    + "字符)，整条拦截。原文={" + reply + "}");
+            return null;
         }
-        plugin.getLogger().info("[AI聊天] 输出守卫：已滤除 " + removed + " 句管理员内容，保留剩余 " + result.length() + " 字符");
+        // ★ 第104批：触发拦截/过滤就把 AI 输出原文贴到控制台——管理员能看到「命中哪个词组、
+        //   删了哪句、剩了什么」，据此决定改词表还是改提示词。成功过滤也打（info 级）。
+        plugin.getLogger().info("[AI聊天] 输出守卫：语句级过滤管理员词[" + adminHitKw + "]"
+                + "，删除 " + removed + " 句：{" + removedText + "}"
+                + "，保留剩余：{" + result + "}");
         return result;
     }
 
