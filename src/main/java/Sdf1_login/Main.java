@@ -9418,16 +9418,6 @@ public class Main extends JavaPlugin
                 return true;
             }
 
-            // ★ 私人房间邀请（pvp.md 第一关）：/tphere <user> 仅房主有效
-            if (cmd != null && cmd.getName() != null
-                    && cmd.getName().equalsIgnoreCase("tphere")) {
-                if (args.length < 1) {
-                    p.sendMessage("§c用法: /tphere <玩家名>（邀请进入你的私人PVP房间）");
-                    return true;
-                }
-                return pvPArenaManager.handleTphereCommand(p, args[0]);
-            }
-
             // PVP竞技场命令（由pvpManager统一处理）
             if (args.length > 0 && args[0].equalsIgnoreCase("arena")) {
                 return pvpManager.onCommand(p, args);
@@ -9468,6 +9458,14 @@ public class Main extends JavaPlugin
             try {
                 // ★ 重要：handleCommand 返回的是是否成功处理，不是是否允许命令执行
                 // 返回 true = 已处理，返回 false = 未处理（不应该发生，因为上面已覆盖了所有 case）
+                // ★ 私人房间（pvp.md 第一关）：房主在私人竞技场用 /tpahere <user> 邀请时，
+                //   先取消该房间 5 分钟清场计时，再走原有传送请求流程（对方接受即加入）。
+                if (cmd.getName().equalsIgnoreCase("tpahere")
+                        && args.length >= 1
+                        && pvPArenaManager.onTpahereByPrivateOwner(
+                                (Player) sender, args[0])) {
+                    return true;
+                }
                 return teleportMgr.handleCommand((Player) sender, cmd.getName(), args);
             } catch (Exception e) {
                 sender.sendMessage("§c执行出错: " + e.getMessage());
@@ -11797,6 +11795,27 @@ public class Main extends JavaPlugin
                 return filterTab(Arrays.asList("user", "ip"), args[0]);
             }
             return list;
+        }
+        // ★ /pvp Tab补全（pvp.md 第一关，本次仅涉及 join 的 model 与 private 板块）：
+        //   第1层 join/arena + model 简写；第2层 = model（public/private/default/custom 及简写）
+        if (cmd.getName().equalsIgnoreCase("pvp")) {
+            if (args.length == 1) {
+                return filterTab(Arrays.asList("join", "arena", "j"), args[0]);
+            }
+            String sub0 = args[0].toLowerCase();
+            if (args.length == 2 && (sub0.equals("join") || sub0.equals("arena")
+                    || sub0.equals("j"))) {
+                return filterTab(Arrays.asList(
+                        "custom", "c", "default", "d", "private", "pre",
+                        "public", "pub"), args[1]);
+            }
+            return list;
+        }
+        // ★ /tpahere Tab补全：第2层 = 在线玩家名（私人房间房主邀请用）
+        if (cmd.getName().equalsIgnoreCase("tpahere") && args.length == 1) {
+            List<String> online = new ArrayList<>();
+            for (Player pl : Bukkit.getOnlinePlayers()) online.add(pl.getName());
+            return filterTab(online, args[0]);
         }
         if (cmd.getName().equalsIgnoreCase(
                 "sdf1_login")

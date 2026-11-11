@@ -1556,6 +1556,15 @@ public class PVPArenaManager implements Listener {
 
         if (!inPVPArena.contains(playerName)) return;
 
+        // ★ 私人房间（pvp.md 第一关）：私人竞技场也算竞技场，受 /pvp leave 管辖。
+        //   若离开者是房主 → 解散整个私人房间（清客+删图）。
+        if (isPrivateRoomWorld(player.getWorld().getName())) {
+            String owner = privateRoomOwners.get(player.getWorld().getName());
+            if (owner != null) {
+                dissolvePrivateRoom(owner, playerName);
+            }
+        }
+
         // 回收PVP装备
         if (!isDisconnect && player.isOnline()) {
             回收PVPEquipment(player);
@@ -4000,22 +4009,13 @@ public class PVPArenaManager implements Listener {
                 if (w2 == null) return; // 已删
                 if (w2.getPlayers().size() <= 1) {
                     plugin.getLogger().info("[PVP私人房间] " + fName + " 创建超5分钟无其他玩家加入，执行清客+删图");
-                    for (Player pl : new ArrayList<>(w2.getPlayers())) {
-                        // 房主遣返回自己的出生点（床/主世界出生点）
-                        forceLeaveArena(pl, false);
-                        pl.teleport(getBedOrSpawnLocation(pl));
-                        pl.sendMessage("§c§l[PVP] 私人房间超时（5分钟无其他玩家加入），已清客");
-                    }
-                    deletePVPWorld(w2);
-                    privateRooms.remove(name);
-                    privateRoomOwners.remove(fName);
-                    privateRoomCreatedAt.remove(fName);
+                    dissolvePrivateRoom(name, null);
                 }
             }, PRIVATE_ROOM_TIMEOUT_MS / 50L);
             privateRoomTasks.put(fName, t);
             finalizeJoin(fOwner, w);
             fOwner.sendMessage("§6§l[PVP] 私人房间已创建: " + fName
-                    + " §7（用 /tphere <玩家名> 邀请加入；5分钟无人加入将自动清客删图）");
+                    + " §7（用 /tpahere <玩家名> 邀请加入；5分钟无人加入将自动清客删图）");
         });
     }
 
@@ -4040,46 +4040,47 @@ public class PVPArenaManager implements Listener {
     }
 
     /**
-     * 房主邀请玩家进入私人房间（/tphere <user>，仅私人房间房主有效）
+     * 解散私人房间：清客（全员遣返出生点）+ 取消计时 + 卸载删图 + 清登记。
+     * 被邀请者接受 /tpahere 后落地即自动走标准进入流程（见 onPlayerChangedWorld）。
+     *
+     * @param ownerName 房主名
+     * @param excludeName 不强制遣返的玩家（通常为触发解散的房主本人，其离场由 forceLeaveArena 主流程处理）；传 null 表示全员遣返
      */
-    public boolean handleTphereCommand(Player owner, String targetName) {
-        String wName = privateRooms.get(owner.getName());
-        if (wName == null) {
-            owner.sendMessage("§c你没有私人房间（先执行 /pvp join private）");
-            return true;
-        }
-        Player target = Bukkit.getPlayerExact(targetName);
-        if (target == null || !target.isOnline()) {
-            owner.sendMessage("§c玩家 " + targetName + " 不在线");
-            return true;
-        }
-        if (target.getName().equals(owner.getName())) {
-            owner.sendMessage("§c不能邀请自己");
-            return true;
-        }
+    private void dissolvePrivateRoom(String ownerName, String excludeName) {
+        String wName = privateRooms.remove(ownerName);
+        if (wName == null) return;
+        privateRoomOwners.remove(wName);
+        privateRoomCreatedAt.remove(wName);
+        BukkitTask task = privateRoomTasks.remove(wName);
+        if (task != null && !task.isCancelled()) task.cancel();
         World w = Bukkit.getWorld(wName);
-        if (w == null) {
-            owner.sendMessage("§c私人房间世界不存在（可能已超时清理）");
-            return true;
+        if (w == null) return;
+        for (Player pl : new ArrayList<>(w.getPlayers())) {
+            if (pl.getName().equals(excludeName)) continue;
+            forceLeaveArena(pl, false);
+            pl.teleport(getBedOrSpawnLocation(pl));
+            pl.sendMessage("§c§l[PVP] 私人房间已解散，你已被遣返回出生点");
         }
-        // 取消该房间 5 分钟清场计时（已有人加入）
+        deletePVPWorld(w);
+        plugin.getLogger().info("[PVP私人房间] " + wName + " 已解散（房主: " + ownerName + "）");
+    }
+
+    /**
+     * 房主通过 /tpahere 邀请玩家进入私人房间（pvp.md 第一关）。
+     * tpahere 为现有传送系统命令：房主发起后，目标玩家点接受即传送到房内，
+     * 落地自动走标准进入流程（备份背包+选装备）；此处仅做"邀请即取消 5 分钟清场计时"。
+     *
+     * @return true=已处理（房主有私人房间）；false=非房主，交还原有 tpahere 逻辑
+     */
+    public boolean onTpahereByPrivateOwner(Player owner, String targetName) {
+        String wName = privateRooms.get(owner.getName());
+        if (wName == null) return false;
+        // 取消该房间 5 分钟清场计时（已有人受邀加入）
         BukkitTask task = privateRoomTasks.remove(wName);
         if (task != null && !task.isCancelled()) task.cancel();
         privateRoomCreatedAt.remove(wName);
-        // 目标若在公共竞技场，先强制离场
-        if (inPVPArena.contains(target.getName())) {
-            forceLeaveArena(target, false);
-        }
-        target.teleport(w.getSpawnLocation());
-        owner.sendMessage("§a§l[PVP] 已邀请 " + targetName + " 进入私人房间");
-        target.sendMessage("§a§l[PVP] 你已被邀请进入 " + owner.getName() + " 的私人房间");
-        // 目标落地后走标准进入流程（备份背包+选装备）
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            if (target.isOnline()
-                    && target.getWorld().getName().equals(wName)) {
-                onPlayerEnterPVPWorld(target);
-            }
-        }, 5L);
+        owner.sendMessage("§6§l[PVP] 私人房间邀请已发出: " + targetName
+                + " §7（对方接受 /tpaccept 后即加入；5分钟清场计时已取消）");
         return true;
     }
 }
