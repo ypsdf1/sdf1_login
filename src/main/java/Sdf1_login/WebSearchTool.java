@@ -17,13 +17,16 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 联网搜索工具（第74批，2026-11-03）。
+ * 联网搜索工具（第74批，2026-11-03；第109批重构兜底链路）。
  * <p>
  * 提供两种搜索后端：
  * <ul>
  *   <li><b>DeepSeek Search API</b>（优先）：POST https://api.deepseek.com/v1/tools/search
  *       与聊天 API 共用 Bearer key，返回结构化 JSON（title/url/snippet/summary/content）。</li>
- *   <li><b>DuckDuckGo HTML</b>（兜底）：无需 API key，解析 HTML 搜索结果页。</li>
+ *   <li><b>公开搜索 HTML 兜底</b>（第109批起多后端轮询）：DeepSeek 失败/无 key 时，
+ *       依次尝试 好搜(so.com) → Bing(cn.bing.com) → 搜狗(sogou.com)，
+ *       首个解析出结果的后端即返回。不再单点依赖 DuckDuckGo（实测多数环境超时/不可达）。
+ *       百度实测反爬（200 但 0 结果）、minecraft.wiki API 403，均不纳入。</li>
  * </ul>
  * 同时提供 DeepSeek Fetch API（POST /v1/tools/fetch）抓取单页 URL 返回 Markdown。
  * <p>
@@ -39,12 +42,15 @@ public class WebSearchTool {
     private static final String DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search";
     private static final String DEEPSEEK_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch";
 
+    // ★ 第109批：公开搜索兜底后端（按实测质量排序：好搜摘要最全 → Bing → 搜狗）
+    private static final String[] FALLBACK_BACKENDS = {"so", "bing", "sogou"};
+
     /**
      * 联网搜索，返回摘要结果文本。
-     * 优先用 DeepSeek Search API（如果有 key），否则回退到 DuckDuckGo HTML。
+     * 优先用 DeepSeek Search API（如果有 key），失败时按序轮询公开搜索后端。
      *
      * @param query      搜索关键词
-     * @param apiKey     DeepSeek API key（可为 null/空，则回退 DDG）
+     * @param apiKey     DeepSeek API key（可为 null/空，则直接走公开搜索兜底）
      * @return 搜索结果摘要文本；全部失败返回 null
      */
     public static String search(String query, String apiKey) {
@@ -56,9 +62,27 @@ public class WebSearchTool {
             if (dsResult != null) return dsResult;
         }
 
-        // 兜底：DuckDuckGo HTML
-        return duckDuckGoSearch(query);
+        // 兜底：公开搜索后端轮询（首个有结果即返回）
+        for (String backend : FALLBACK_BACKENDS) {
+            String result = publicSearch(backend, query);
+            if (result != null) return result;
+        }
+        System.out.println("[WebSearchTool] 搜索无结果: DeepSeek 与全部公开后端("
+                + String.join("/", FALLBACK_BACKENDS) + ") 均失败, query=" + query);
+        return null;
     }
+
+    /** 公开搜索后端路由 */
+    private static String publicSearch(String backend, String query) {
+        switch (backend) {
+            case "so": return soSearch(query);
+            case "bing": return bingSearch(query);
+            case "sogou": return sogouSearch(query);
+            default: return null;
+        }
+    }
+
+    // ==================== DeepSeek Search API ====================
 
     /**
      * 使用 DeepSeek Search API 搜索。
@@ -88,7 +112,10 @@ public class WebSearchTool {
             if (code != 200) {
                 // 读取错误体用于诊断
                 String err = readErrorBody(conn);
-                return null; // 回退到 DDG
+                // ★ 第109批：DeepSeek 失败诊断（此前静默回退，key 无效/403 全黑盒）
+                System.out.println("[WebSearchTool] DeepSeek Search HTTP " + code
+                        + " errBody=" + (err == null ? "" : err.substring(0, Math.min(200, err.length()))));
+                return null; // 回退到公开搜索
             }
 
             BufferedReader reader = new BufferedReader(
@@ -105,7 +132,11 @@ public class WebSearchTool {
             if (!json.has("results")) return null;
 
             JsonArray results = json.getAsJsonArray("results");
-            if (results.size() == 0) return null;
+            if (results.size() == 0) {
+                // ★ 第109批：DeepSeek 200 但 0 结果（查询无命中，与失败区分）
+                System.out.println("[WebSearchTool] DeepSeek Search 200 但 results 为空, query=" + query);
+                return null;
+            }
 
             StringBuilder sb = new StringBuilder();
             sb.append("搜索结果（共").append(results.size()).append("条）：\n");
@@ -124,9 +155,13 @@ public class WebSearchTool {
             }
             return sb.toString();
         } catch (Exception e) {
+            // ★ 第109批：DeepSeek 异常诊断
+            System.out.println("[WebSearchTool] DeepSeek Search 异常: " + e.getClass().getSimpleName() + ": " + e.getMessage());
             return null;
         }
     }
+
+    // ==================== DeepSeek Fetch API ====================
 
     /**
      * 使用 DeepSeek Fetch API 抓取单个 URL，返回 Markdown 内容。
@@ -153,7 +188,12 @@ public class WebSearchTool {
             w.close();
 
             int code = conn.getResponseCode();
-            if (code != 200) return null;
+            if (code != 200) {
+                String err = readErrorBody(conn);
+                System.out.println("[WebSearchTool] DeepSeek Fetch HTTP " + code
+                        + " errBody=" + (err == null ? "" : err.substring(0, Math.min(200, err.length()))));
+                return null;
+            }
 
             BufferedReader reader = new BufferedReader(
                     new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
@@ -171,72 +211,171 @@ public class WebSearchTool {
             if (content.isEmpty()) return null;
             return title.isEmpty() ? content : title + "\n\n" + content;
         } catch (Exception e) {
+            System.out.println("[WebSearchTool] DeepSeek Fetch 异常: " + e.getClass().getSimpleName() + ": " + e.getMessage());
             return null;
         }
     }
 
-    /** DuckDuckGo HTML 搜索兜底 */
-    private static String duckDuckGoSearch(String query) {
+    // ==================== 公开搜索后端（第109批） ====================
+
+    /**
+     * 好搜(so.com) 搜索。实测摘要最全（含百科/金字塔等级等正文片段），质量最高，排第一。
+     * 页面结构：<h3 class="res-title"><a href="...">标题</a></h3> + <p class="res-desc">摘要</p>
+     */
+    private static String soSearch(String query) {
         try {
-            String encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.name());
-            String url = "https://html.duckduckgo.com/html/?q=" + encoded;
+            String url = "https://www.so.com/s?q=" + URLEncoder.encode(query, StandardCharsets.UTF_8.name());
+            String html = httpGet(url);
+            if (html == null) return null;
 
-            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setRequestMethod("GET");
-            conn.setRequestProperty("User-Agent", USER_AGENT);
-            conn.setRequestProperty("Accept", "text/html");
-            conn.setConnectTimeout(TIMEOUT_MS);
-            conn.setReadTimeout(TIMEOUT_MS);
-
-            int code = conn.getResponseCode();
-            if (code != 200) return null;
-
-            BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
-            StringBuilder html = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                html.append(line).append("\n");
+            // 标题+链接
+            Pattern tp = Pattern.compile(
+                    "<h3[^>]*class=\"[^\"]*res-title[^\"]*\"[^>]*>\\s*<a[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>",
+                    Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+            Matcher tm = tp.matcher(html);
+            List<String> titles = new ArrayList<>();
+            List<String> urls = new ArrayList<>();
+            while (tm.find() && titles.size() < MAX_RESULTS) {
+                String t = stripTags(tm.group(2));
+                if (!t.isEmpty()) {
+                    titles.add(t);
+                    urls.add(tm.group(1));
+                }
             }
-            reader.close();
-            conn.disconnect();
+            // 摘要（res-desc，与标题按序对应；数量可能略少，缺失留空）
+            Pattern sp = Pattern.compile(
+                    "<p[^>]*class=\"[^\"]*res-desc[^\"]*\"[^>]*>(.*?)</p>",
+                    Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+            Matcher sm = sp.matcher(html);
+            List<String> snippets = new ArrayList<>();
+            while (sm.find() && snippets.size() < MAX_RESULTS) {
+                snippets.add(stripTags(sm.group(1)));
+            }
 
-            return parseDdgResults(html.toString());
+            return buildResult("好搜", titles, snippets, urls);
         } catch (Exception e) {
+            System.out.println("[WebSearchTool] 好搜异常: " + e.getClass().getSimpleName() + ": " + e.getMessage());
             return null;
         }
     }
 
-    /** 解析 DuckDuckGo HTML 搜索结果页 */
-    private static String parseDdgResults(String html) {
-        List<String> titles = new ArrayList<>();
-        List<String> snippets = new ArrayList<>();
+    /**
+     * Bing(cn.bing.com) 搜索。标题稳定，摘要常缺（无 <p> 时留空）。
+     * 页面结构：<li class="b_algo"><h2><a href="...">标题</a></h2>...<p>摘要</p>
+     */
+    private static String bingSearch(String query) {
+        try {
+            String url = "https://cn.bing.com/search?q=" + URLEncoder.encode(query, StandardCharsets.UTF_8.name());
+            String html = httpGet(url);
+            if (html == null) return null;
 
-        Pattern titlePattern = Pattern.compile(
-                "<a[^>]*class=\"result__a\"[^>]*>(.*?)</a>", Pattern.DOTALL);
-        Pattern snippetPattern = Pattern.compile(
-                "<a[^>]*class=\"result__snippet\"[^>]*>(.*?)</a>", Pattern.DOTALL);
+            Pattern tp = Pattern.compile(
+                    "<li class=\"b_algo\".*?<h2><a[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>",
+                    Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+            Matcher tm = tp.matcher(html);
+            List<String> titles = new ArrayList<>();
+            List<String> urls = new ArrayList<>();
+            List<String> snippets = new ArrayList<>();
+            while (tm.find() && titles.size() < MAX_RESULTS) {
+                String t = stripTags(tm.group(2));
+                if (!t.isEmpty()) {
+                    titles.add(t);
+                    urls.add(tm.group(1));
+                    // 摘要：该 li 内首个 <p>（可能没有）
+                    int liEnd = html.indexOf("</li>", tm.end());
+                    String li = liEnd > 0 ? html.substring(tm.start(), liEnd) : "";
+                    Matcher sm = Pattern.compile("<p[^>]*>(.*?)</p>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL).matcher(li);
+                    snippets.add(sm.find() ? stripTags(sm.group(1)) : "");
+                }
+            }
 
-        Matcher tm = titlePattern.matcher(html);
-        Matcher sm = snippetPattern.matcher(html);
-
-        while (tm.find() && titles.size() < MAX_RESULTS) {
-            titles.add(stripTags(tm.group(1)));
+            return buildResult("Bing", titles, snippets, urls);
+        } catch (Exception e) {
+            System.out.println("[WebSearchTool] Bing异常: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+            return null;
         }
-        while (sm.find() && snippets.size() < MAX_RESULTS) {
-            snippets.add(stripTags(sm.group(1)));
+    }
+
+    /**
+     * 搜狗(sogou.com) 搜索。仅标题稳定（摘要结构多变），作为最后兜底。
+     * 页面结构：<h3><a href="...">标题</a></h3>
+     */
+    private static String sogouSearch(String query) {
+        try {
+            String url = "https://www.sogou.com/web?query=" + URLEncoder.encode(query, StandardCharsets.UTF_8.name());
+            String html = httpGet(url);
+            if (html == null) return null;
+
+            Pattern tp = Pattern.compile(
+                    "<h3[^>]*>\\s*<a[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>",
+                    Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+            Matcher tm = tp.matcher(html);
+            List<String> titles = new ArrayList<>();
+            List<String> urls = new ArrayList<>();
+            List<String> snippets = new ArrayList<>();
+            while (tm.find() && titles.size() < MAX_RESULTS) {
+                String t = stripTags(tm.group(2));
+                if (!t.isEmpty()) {
+                    titles.add(t);
+                    urls.add(tm.group(1));
+                    snippets.add("");
+                }
+            }
+
+            return buildResult("搜狗", titles, snippets, urls);
+        } catch (Exception e) {
+            System.out.println("[WebSearchTool] 搜狗异常: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+            return null;
         }
+    }
 
-        int n = Math.min(titles.size(), snippets.size());
-        if (n == 0) return null;
-
+    /** 统一拼装结果文本；无结果返回 null */
+    private static String buildResult(String backend, List<String> titles, List<String> snippets, List<String> urls) {
+        if (titles.isEmpty()) {
+            System.out.println("[WebSearchTool] " + backend + " 解析 0 条结果");
+            return null;
+        }
         StringBuilder sb = new StringBuilder();
-        sb.append("搜索结果（共").append(n).append("条）：\n");
-        for (int i = 0; i < n; i++) {
+        sb.append("搜索结果（共").append(titles.size()).append("条，来源:").append(backend).append("）：\n");
+        for (int i = 0; i < titles.size(); i++) {
             sb.append(i + 1).append(". ").append(titles.get(i)).append("\n");
-            sb.append("   ").append(snippets.get(i)).append("\n");
+            if (i < snippets.size() && !snippets.get(i).isEmpty()) {
+                sb.append("   摘要: ").append(snippets.get(i)).append("\n");
+            }
+            if (i < urls.size() && !urls.get(i).isEmpty()) {
+                sb.append("   链接: ").append(urls.get(i)).append("\n");
+            }
         }
         return sb.toString();
+    }
+
+    /** GET 请求拉整页；非 200 或异常返回 null（调用方决定下一个后端） */
+    private static String httpGet(String urlStr) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setRequestMethod("GET");
+        conn.setRequestProperty("User-Agent", USER_AGENT);
+        conn.setRequestProperty("Accept", "text/html");
+        conn.setConnectTimeout(TIMEOUT_MS);
+        conn.setReadTimeout(TIMEOUT_MS);
+
+        int code = conn.getResponseCode();
+        if (code != 200) {
+            String err = readErrorBody(conn);
+            System.out.println("[WebSearchTool] HTTP " + code + " url=" + urlStr
+                    + " errBody=" + (err == null ? "" : err.substring(0, Math.min(200, err.length()))));
+            return null;
+        }
+
+        BufferedReader reader = new BufferedReader(
+                new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+        StringBuilder html = new StringBuilder();
+        String line;
+        while ((line = reader.readLine()) != null) {
+            html.append(line).append("\n");
+        }
+        reader.close();
+        conn.disconnect();
+        return html.toString();
     }
 
     /** 读取 HTTP 错误响应体（用于诊断） */

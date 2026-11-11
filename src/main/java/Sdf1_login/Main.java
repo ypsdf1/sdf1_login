@@ -421,6 +421,11 @@ public class Main extends JavaPlugin
             }
         }
 
+        // ★ 第109批：清理该玩家的快问快答作弊意图记录（防内存随在线玩家数增长）
+        if (aiChatManager != null) {
+            aiChatManager.clearQuizCheatIntent(e.getPlayer().getName());
+        }
+
         // ★ 第58批-问题4：玩家下线时触发一次在线玩家同步
         //   Bukkit.getOnlinePlayers() 已不含下线玩家 → 对账检出差异 → 推送更新名单
         //   → PHP 端移除下线玩家。定时心跳保持不动。

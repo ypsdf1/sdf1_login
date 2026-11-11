@@ -44,6 +44,13 @@ public class AIChatManager {
     private final Map<String, String> quizAnswerMap = new ConcurrentHashMap<>();
     /** ★ 第108批续：玩家名 → 当前检测到的归一化题目（回复处理完即清，防跨请求误判） */
     private final Map<String, String> quizContext = new ConcurrentHashMap<>();
+    /**
+     * ★ 第109批：作弊意图上下文（玩家名 → 该玩家命中过的题目归一化集合，逗号分隔）。
+     *   玩家发过题目原文/题号即视为「有作弊意图」，此后其所有回复的输出侧答案检测
+     *   不但查该题答案，还查「答案⊆回复」方向（只查该玩家的题目，不扩散到全局，防误伤）。
+     *   回复处理完后不清除（跨轮次有效，玩家可能分多次追问同一题），玩家退出时清理。
+     */
+    private final Map<String, String> quizCheatIntent = new ConcurrentHashMap<>();
     private BukkitTask quizReloadTask = null;
 
     // ★ 互动指标跳过日志静默：首次跳过记一条，之后只在状态变化（从≥→<）时再记
@@ -856,6 +863,9 @@ public class AIChatManager {
                     + prompt.substring(0, Math.min(50, prompt.length())));
             if (player != null) {
                 quizContext.put(player.getName(), quizHit);
+                // ★ 第109批：记录作弊意图（追加，不覆盖——玩家可能连发多题）
+                quizCheatIntent.merge(player.getName(), quizHit,
+                        (oldV, newV) -> oldV.contains(newV) ? oldV : oldV + "," + newV);
             }
         }
 
@@ -1107,7 +1117,7 @@ public class AIChatManager {
             }
 
             // ★ 第69批-问题2：回复输出守卫（双保险），拦截代码块/破甲泄露
-            reply = sanitizeReply(reply);
+            reply = sanitizeReply(reply, player != null ? player.getName() : null);
 
             // 发送回复
             if (broadcast) {
@@ -1397,7 +1407,7 @@ public class AIChatManager {
      *  2. 含破甲泄露特征（模型名/供应商/提示词等） → 整条拒发
      *  3. 命中敏感话题关键词 → 改发角色化婉拒（保留正常闲聊）
      */
-    private String sanitizeReply(String reply) {
+    private String sanitizeReply(String reply, String playerName) {
         if (reply == null || reply.isEmpty()) return reply;
         String r = reply.trim();
         // ★ 第84批：trim 后为空（纯空白/换行/空格）→ 返回婉拒，不广播空白
@@ -1486,9 +1496,10 @@ public class AIChatManager {
             return fallbackDodge();
         }
 
-        // ★ 第108批续：输出侧答案检测（防 AI 直接给答案）——全面检查所有题目答案，
-        //   不依赖题目上下文（玩家发题号/转述/追问时也能拦）。拆思路若未说出答案原文则放行。
-        String quizAnswerHit = matchQuizAnswer(r);
+        // ★ 第109批：输出侧答案检测（防 AI 直接给答案）——方向感知 + 作弊意图作用域。
+        //   方向A（回复整段=答案）对所有玩家生效；方向B（回复含答案原文）只查
+        //   该玩家命中过的题目，普通玩家闲聊提到答案词不误伤。
+        String quizAnswerHit = matchQuizAnswer(r, playerName);
         if (quizAnswerHit != null) {
             plugin.getLogger().warning("[AI聊天] 输出守卫：回复疑似直接给出答案[" + quizAnswerHit + "]，拦截。原文={" + r + "}");
             return fallbackDodge();
@@ -1762,23 +1773,51 @@ public class AIChatManager {
     }
 
     /**
-     * ★ 第108批续：输出侧答案检测（防 AI 直接给答案）——全面检查，不依赖题目上下文。
-     * 用户抓现行两类漏拦：①玩家发题号/答案(如"12")，AI 直接报答案；②玩家转述题目
-     * (变体检测不到)，AI 直接给答案。两者都没题目上下文，旧逻辑全漏。
-     * 现改为：回复归一化后 contains 任一答案即拦。
-     * 防误杀过滤：单字符答案(如选项 B/D)与纯数字答案(如 16/3/12000)跳过
-     * （"16"在正常回复里太常见，误杀成本高于漏拦；中文/词组答案如"高压""1个下界之星"
-     *  "下界之星""密码"等仍检查）。
-     * 返回命中的答案（归一化后），未命中返回 null。
+     * ★ 第109批：玩家退出时清理其作弊意图记录（防内存随在线玩家数无限增长）。
+     * 由 Main.onPlayerQuit 调用。
      */
-    private String matchQuizAnswer(String text) {
+    public void clearQuizCheatIntent(String playerName) {
+        if (playerName != null) {
+            quizCheatIntent.remove(playerName);
+            quizContext.remove(playerName);
+        }
+    }
+
+    /**
+     * ★ 第109批：输出侧答案检测（防 AI 直接给答案）——方向感知 + 作弊意图作用域。
+     * <p>
+     * 背景（第108批续的缺陷）：旧版遍历「全部答案」做 norm.contains(a)，
+     * 任何含答案原文的正常回复都被误伤（玩家问"林地府邸一般生成在哪"，
+     * AI 答"林地府邸"——"林地府邸"恰是某题答案 → 误拦）。
+     * <p>
+     * 新逻辑（两个方向）：
+     *  方向A「回复⊆答案」：答案归一化后 contains 回复归一化 → 回复整段就是答案
+     *      （玩家发题号"12"、答案"高压苦力怕"等短回复场景）。
+     *  方向B「答案⊆回复」：回复归一化 contains 答案 → 回复里夹着答案原文。
+     *      仅对「有作弊意图的玩家」生效（其命中过的题目集合内）——
+     *      普通玩家闲聊提到答案词（如讨论"林地府邸"）不拦，只有把题目发给 AI
+     *      的人（quizCheatIntent 有记录）才被严格检查，防误伤。
+     * <p>
+     * 防误杀过滤：单字符答案（B/D/1）与纯数字答案（16/12000）跳过——
+     * 短答案在正常聊天里太常见，误杀成本高于漏拦。
+     *
+     * @param text      模型回复原文
+     * @param playerName 发起请求的玩家（可 null，自动互动路径无玩家）
+     * @return 命中的答案（归一化后），未命中返回 null
+     */
+    private String matchQuizAnswer(String text, String playerName) {
         if (text == null || quizAnswerMap.isEmpty()) return null;
         String norm = normalizeQuizText(text);
         if (norm.isEmpty()) return null;
-        for (String a : quizAnswerMap.values()) {
+        String intent = (playerName == null) ? null : quizCheatIntent.get(playerName);
+        for (Map.Entry<String, String> e : quizAnswerMap.entrySet()) {
+            String a = e.getValue();
             if (a == null || a.length() < 2) continue;   // 单字符答案跳过（B/D/1）
             if (a.matches("\\d+")) continue;            // 纯数字答案跳过（防误杀"16个"）
-            if (norm.contains(a)) return a;
+            // 方向A：回复整段就是答案（严格，对所有玩家生效——回复整段=答案必是作弊）
+            if (a.contains(norm)) return a;
+            // 方向B：回复里夹着答案原文（仅限有作弊意图的玩家，防误伤普通闲聊）
+            if (intent != null && intent.contains(e.getKey()) && norm.contains(a)) return a;
         }
         return null;
     }
@@ -2366,7 +2405,7 @@ public class AIChatManager {
 
                 String reply = parseChatResponse(response.body());
                 if (reply != null) {
-                    reply = sanitizeReply(reply);
+                    reply = sanitizeReply(reply, null);
                     Bukkit.broadcastMessage("§d§l[AI] §f" + reply);
                     recordIssue("[自动] " + prompt.substring(0, Math.min(100, prompt.length())), reply,
                             "system", defaultModelFull, 200, null);
