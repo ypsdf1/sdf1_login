@@ -1633,10 +1633,16 @@ public class PVPArenaManager implements Listener {
         String from = event.getFrom().getName();
         String to = player.getWorld().getName();
 
-        if (to.equals(pvpWorldName) && !from.equals(pvpWorldName)) {
+        // ★ 第105批：进入/离开判断改用 isPVPWorld 统一口径（pvp_arena* / pvp_test / pvp_private_*）。
+        //   旧逻辑硬编码 equals(pvpWorldName)，私人房世界 pvp_private_<房主名> 进出完全不触发：
+        //   进 → 不清背包不选装备不加 inPVPArena（房主看到"你不在PVP竞技场中"）；
+        //   离 → 不解散不删图（私人房变主世界）。现私人房与公共竞技场同口径。
+        boolean toIsPVP = isPVPWorld(player.getWorld());
+        boolean fromIsPVP = isPVPWorld(Bukkit.getWorld(from));
+        if (toIsPVP && !fromIsPVP) {
             // 进入PVP世界 → 打开装备选择GUI（此时玩家仍持有原背包）
             onPlayerEnterPVPWorld(player);
-        } else if (from.equals(pvpWorldName) && !to.equals(pvpWorldName)) {
+        } else if (fromIsPVP && !toIsPVP) {
             // 离开PVP世界 → 回收装备并还原背包
             onPlayerExitPVPWorld(player);
             // ★ 玩家已实际离开 PVP 世界，检查世界是否空了 → 空了立即删除（"没人了就删除"）
@@ -2013,8 +2019,9 @@ public class PVPArenaManager implements Listener {
         if (!inPVPArena.contains(player.getName())) return;
 
         // ★ 优先床/重生点，兜底主世界出生点
+        //   ★ 第105批：床世界判断改用 isPVPWorld 统一口径（私人房 pvp_private_* 同享"床在PVP世界则回床"语义）
         Location bed = player.getRespawnLocation();
-        if (bed != null && !bed.getWorld().getName().equals(pvpWorldName)) {
+        if (bed != null && !isPVPWorld(bed.getWorld())) {
             event.setRespawnLocation(bed);
         } else {
             event.setRespawnLocation(Bukkit.getWorlds().get(0).getSpawnLocation());
@@ -2117,8 +2124,8 @@ public class PVPArenaManager implements Listener {
                     player.sendMessage("§a§l[PVP观赛] §f已退出观赛（裁判身份已注销）");
                 }
 
-                // 若仍在竞技场世界，送回主世界
-                if (player.getWorld().getName().equals(pvpWorldName)) {
+                // 若仍在竞技场世界，送回主世界（第105批：isPVPWorld 统一口径，含私人房）
+                if (isPVPWorld(player.getWorld())) {
                     player.teleport(getBedOrSpawnLocation(player));
                     cleanupPlayerStats(player);
                     inPVPArena.remove(player.getName());
@@ -2128,8 +2135,8 @@ public class PVPArenaManager implements Listener {
             return;
         }
 
-        // 防止玩家登录时就在PVP世界（异常情况兜底）
-        if (player.getWorld().getName().equals(pvpWorldName)) {
+        // 防止玩家登录时就在PVP世界（异常情况兜底；第105批：isPVPWorld 统一口径，含私人房）
+        if (isPVPWorld(player.getWorld())) {
             plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
                 if (!player.isOnline()) return;
                 player.teleport(getBedOrSpawnLocation(player));
@@ -2154,8 +2161,9 @@ public class PVPArenaManager implements Listener {
     public void onPlayerQuit(PlayerQuitEvent event) {
         Player player = event.getPlayer();
         // ★ 先记录"退出时人在哪/在不在登记表"：forceLeaveArena 之后登记会被清掉，事后就判断不出来了
+        //   ★ 第105批：改用 isPVPWorld 统一口径，私人房断线同样走"人在竞技场世界"分支
         boolean quitInArenaWorld = player.getWorld() != null
-                && player.getWorld().getName().equals(pvpWorldName);
+                && isPVPWorld(player.getWorld());
         boolean inArenaRegistry = inPVPArena.contains(player.getName());
         if (inArenaRegistry) {
             // 断线前最后备份一次当前状态
@@ -3289,11 +3297,13 @@ public class PVPArenaManager implements Listener {
 
         // ★ 装备 GUI 由 PlayerChangedWorldEvent 在玩家【抵达 pvp_arena 世界后】打开，
         //   避免传送完成前于主世界打开 GUI 被跨世界事件强制关闭而误遣返。
-        //   兜底：若玩家本就已在 pvp_arena 世界内（如重连边界场景，不触发跨世界事件），延迟任务在其所在世界内打开。
+        //   兜底：若玩家本就已在 PVP 世界内（如重连边界场景，不触发跨世界事件），延迟任务在其所在世界内打开。
+        //   ★ 第105批：改用 isPVPWorld 统一口径，私人房 pvp_private_* 同样兜底（旧逻辑硬编码
+        //     pvpWorldName 导致私人房房主传送后永远打不开选装 GUI、不清背包）。
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             if (!inPVPArena.contains(player.getName())
                     && player.isOnline()
-                    && player.getWorld().getName().equals(pvpWorldName)) {
+                    && isPVPWorld(player.getWorld())) {
                 onPlayerEnterPVPWorld(player);
             }
         }, 5L);

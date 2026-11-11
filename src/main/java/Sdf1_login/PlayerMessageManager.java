@@ -58,10 +58,30 @@ public class PlayerMessageManager {
                 plugin.getLogger().warning("[消息记录] 提取配置文件失败: " + e.getMessage());
             }
         }
-        // ★ 备份现有记录（第95批 2026-11-07）：不回滚 .bak，改为时间戳快照。
-        // 首次启动刚提取的模板跳过，不产生无意义空备份。
-        if (!justExtracted) backupOnStartupIfNeeded();
+        // ★ 第105批(2026-11-11)：备份前必须判定"现有文件是不是模板"。
+        //   旧逻辑只靠 justExtracted 判断，但文件已存在且内容就是模板（从未写过消息）
+        //   时 justExtracted=false，把模板当"现有记录"备份 → 所有轮转备份全变成 198B 模板文件。
+        //   现在统一用 isTemplateContent() 判定：模板内容一律跳过备份。
+        if (!justExtracted && !isTemplateContent()) backupOnStartupIfNeeded();
         loadMessages();
+    }
+
+    /**
+     * ★ 第105批：判定 msg.json 当前内容是否为 jar 内置模板（未写入过任何玩家消息）。
+     * 模板特征：无"消息记录"数组，或数组为空。真实记录文件至少含 1 条玩家发言。
+     */
+    private boolean isTemplateContent() {
+        try {
+            if (!msgFile.isFile() || msgFile.length() <= 0L) return true;
+            String content = Files.readString(msgFile.toPath(), StandardCharsets.UTF_8);
+            JsonObject obj = new Gson().fromJson(content, JsonObject.class);
+            if (obj == null) return true;
+            JsonArray msgArray = obj.getAsJsonArray("消息记录");
+            return msgArray == null || msgArray.size() == 0;
+        } catch (Exception e) {
+            // 读不出来（损坏/非JSON）按模板处理，避免把坏文件当记录备份
+            return true;
+        }
     }
 
     /**
