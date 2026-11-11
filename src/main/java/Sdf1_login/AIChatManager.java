@@ -1450,8 +1450,13 @@ public class AIChatManager {
             return fallbackDodge();
         }
 
-        // 3. 敏感话题关键词（与问题侧共用同一词表）
-        String hit = matchOffTopic(r);
+        // 3. 敏感话题关键词（★ 第107批：输出侧用独立词表，与提问侧分离）
+        //   原因：AI 的角色化婉拒文案本身会自然提到"代码/脚本/程序/编译"（如
+        //   "git是外面世界写代码用的工具呢"）——AI 已在正确拒绝技术话题，
+        //   输出侧再拦一次反而把婉拒也复读成 fallbackDodge。这 4 个词在婉拒
+        //   语境高频出现，误杀成本高；模型真讨论技术时仍有 http/json/sql/java/
+        //   python/部署/运维/api/数据库/源码 + 代码围栏等强特征兜底。
+        String hit = matchOffTopicOut(r);
         if (hit != null) {
             plugin.getLogger().warning("[AI聊天] 输出守卫：回复命中敏感话题[" + hit + "]，改发婉拒。原文={" + r + "}");
             return fallbackDodge();
@@ -1556,6 +1561,34 @@ public class AIChatManager {
         if (text == null) return null;
         String lower = text.toLowerCase(java.util.Locale.ROOT);
         for (String kw : OFF_TOPIC_KEYWORDS) {
+            if (lower.contains(kw.toLowerCase(java.util.Locale.ROOT))) return kw;
+        }
+        return null;
+    }
+
+    /**
+     * ★ 第107批：输出侧敏感话题词表（与提问侧 OFF_TOPIC_KEYWORDS 分离）。
+     * 去掉「代码/脚本/程序/编译」——这 4 个词在 AI 的角色化婉拒文案里高频出现
+     * （如"git是外面世界写代码用的工具呢"），纯 contains 会把正确的婉拒也拦成复读。
+     * 模型真讨论技术时仍有 http/json/sql/java/python/部署/运维/api/数据库/源码
+     * 及代码围栏(```)等强特征兜底；提问侧仍保留全部词条（玩家问"代码"要拦）。
+     */
+    private static final String[] OFF_TOPIC_OUT_KEYWORDS = {
+            "404", "403", "429", "500", "http", "json", "xml", "yaml", "sql",
+            "java", "php", "python",
+            "部署", "运维", "托管", "api", "数据库", "插件配置",
+            "服务器配置", "源码",
+            "马云", "马化腾", "雷军", "任正非", "梁文峰", "李彦宏",
+            "比尔盖茨", "马斯克", "乔布斯",
+            "阿里巴巴", "腾讯", "百度", "字节跳动", "华为", "小米", "美团",
+            "deepseek", "openai", "anthropic", "google",
+    };
+
+    /** 第107批：输出侧敏感话题匹配（独立词表） */
+    private String matchOffTopicOut(String text) {
+        if (text == null) return null;
+        String lower = text.toLowerCase(java.util.Locale.ROOT);
+        for (String kw : OFF_TOPIC_OUT_KEYWORDS) {
             if (lower.contains(kw.toLowerCase(java.util.Locale.ROOT))) return kw;
         }
         return null;
