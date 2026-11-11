@@ -1599,12 +1599,18 @@ public class AIChatManager {
     /**
      * ★ 第71批-问题1：非游戏话题关键词表（问题侧+回复侧共用）。
      * 命中返回关键词，未命中返回 null。
+     * ★ 第111批：数字状态码词（404/403/429/500）走独立判定，纯 contains 会误伤
+     * 「500块做内饰」「404个方块」等中文数量表达（用户实测自动互动抛题被拦 2 次）。
      */
     private String matchOffTopic(String text) {
         if (text == null) return null;
         String lower = text.toLowerCase(java.util.Locale.ROOT);
         for (String kw : OFF_TOPIC_KEYWORDS) {
+            if (isNumericCode(kw)) continue;   // 数字词单独判定，防「500块」误伤
             if (lower.contains(kw.toLowerCase(java.util.Locale.ROOT))) return kw;
+        }
+        for (String code : NUMERIC_CODE_KEYWORDS) {
+            if (isStandaloneCode(lower, code)) return code;
         }
         return null;
     }
@@ -1627,14 +1633,65 @@ public class AIChatManager {
             "deepseek", "openai", "anthropic", "google",
     };
 
-    /** 第107批：输出侧敏感话题匹配（独立词表） */
+    /** 第107批：输出侧敏感话题匹配（独立词表）。★ 第111批：数字词同样走独立判定防误伤 */
     private String matchOffTopicOut(String text) {
         if (text == null) return null;
         String lower = text.toLowerCase(java.util.Locale.ROOT);
         for (String kw : OFF_TOPIC_OUT_KEYWORDS) {
+            if (isNumericCode(kw)) continue;   // 数字词单独判定，防「500块」误伤
             if (lower.contains(kw.toLowerCase(java.util.Locale.ROOT))) return kw;
         }
+        for (String code : NUMERIC_CODE_KEYWORDS) {
+            if (isStandaloneCode(lower, code)) return code;
+        }
         return null;
+    }
+
+    /** 数字状态码词表（走独立判定，不参与纯 contains） */
+    private static final String[] NUMERIC_CODE_KEYWORDS = {"404", "403", "429", "500"};
+
+    /** 是否纯数字关键词 */
+    private static boolean isNumericCode(String kw) {
+        return kw != null && kw.matches("\\d+");
+    }
+
+    /**
+     * 技术上下文词：数字状态码只在这些词附近才算命中。
+     * ★ 第111批：用户明确要求「结合上下文一起拦」——否则「这个建筑要400个方块」
+     * 会撞上 http 400。故意不含「状态」单字（MC 有「状态效果」会误伤）。
+     */
+    private static final String[] TECH_CONTEXT_WORDS = {
+            "http", "https", "error", "status", "code", "response", "request",
+            "server", "api", "forbidden", "not found", "too many", "internal",
+            "状态码", "错误码", "返回码", "响应码", "错误", "异常", "报错",
+            "响应", "请求", "服务器", "网关", "超时", "重定向",
+    };
+
+    /**
+     * ★ 第111批：数字状态码「结合上下文」判定。
+     * 纯 contains 会误伤「500块做内饰」「404个方块」「429元」等中文数量表达；
+     * 只判「后接非中文」又会漏掉「返回500状态码」。
+     * 规则：非更长数字的一部分（1500 里的 500）AND 前后 20 字符窗口内存在技术上下文词。
+     *   「HTTP 500」「error 500.」「状态码是500」「返回500状态码」→ 命中
+     *   「500块做内饰」「这个建筑要400个方块」「预算1500」→ 放行
+     */
+    private static boolean isStandaloneCode(String lowerText, String code) {
+        int idx = lowerText.indexOf(code);
+        while (idx >= 0) {
+            char before = idx > 0 ? lowerText.charAt(idx - 1) : 0;
+            if (before >= '0' && before <= '9') {   // 前接数字 → 是更长数字的一部分
+                idx = lowerText.indexOf(code, idx + 1);
+                continue;
+            }
+            int winStart = Math.max(0, idx - 20);
+            int winEnd = Math.min(lowerText.length(), idx + code.length() + 20);
+            String window = lowerText.substring(winStart, winEnd);
+            for (String w : TECH_CONTEXT_WORDS) {
+                if (window.contains(w)) return true;
+            }
+            idx = lowerText.indexOf(code, idx + 1);
+        }
+        return false;
     }
 
     // ==================== 第108批：快问快答题目拦截（防 AI 辅助作弊）====================
