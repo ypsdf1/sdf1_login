@@ -1598,9 +1598,15 @@ public class AIChatManager {
                 String normKw = kw.toLowerCase(java.util.Locale.ROOT).replaceAll("[\\s_\\-.]+", "");
                 if (normContent.contains(normKw)) return kw;
             } else {
-                // 中文词：保持完整包含 + 前2字符前缀匹配（防变体）
+                // 中文词：完整包含 + 归一化包含（去空格/下划线/连字符/点号后再比，防"命令 方块"变体）
+                // ★ 第107批：删掉旧的「前2字符前缀匹配」——该规则把"服务器停止"的前2字
+                //   "服务器"当匹配键，导致任何含"服务器/命令/权限/管理/停止/结构/st"的
+                //   正常句子被误杀（玩家看到病句的根因）。归一化包含既兜住分隔符变体，
+                //   又不误伤"咱们服务器的事呢"这类正常表述。
                 if (lower.contains(kw)) return kw;
-                if (kw.length() >= 2 && lower.contains(kw.substring(0, 2))) return kw;
+                String normContent = lower.replaceAll("[\\s_\\-.]+", "");
+                String normKw = kw.replaceAll("[\\s_\\-.]+", "");
+                if (!normKw.isEmpty() && normContent.contains(normKw)) return kw;
             }
         }
         return null;
