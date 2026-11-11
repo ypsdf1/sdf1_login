@@ -27,6 +27,8 @@ import org.bukkit.entity.Egg;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.SmallFireball;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.ProjectileHitEvent;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
@@ -168,6 +170,17 @@ public class PVPArenaManager implements Listener {
 
     // 记分板条目缓存：玩家名 -> 侧边栏条目字符串（用于精确清除）
     private final Map<String, String> scoreEntries = new ConcurrentHashMap<>();
+
+    // ★ PVP自定义模式（pvp.md 第一关，2026-11-10）
+    //   本局生效的自定义配置（玩家名 -> 配置；null/缺省 = 默认搭配）
+    private final Map<String, PVPCustomModeManager.CustomConfig> customCfg =
+            new ConcurrentHashMap<>();
+    //   徒手模式玩家（不发任何装备）
+    private final Set<String> bareHandsPlayers = ConcurrentHashMap.newKeySet();
+    //   禁止破坏放置方块的玩家
+    private final Set<String> noBuildPlayers = ConcurrentHashMap.newKeySet();
+    //   自定义击杀换装阈值（覆盖默认 5 杀轮回）
+    private final Map<String, Integer> customKillsToSwap = new ConcurrentHashMap<>();
 
     // 装备选择GUI标题
     private static final String EQUIPMENT_GUI_TITLE = "§6§l选择PVP装备";
@@ -1507,6 +1520,10 @@ public class PVPArenaManager implements Listener {
                 selRangedWeapon.remove(playerName);
                 selArmorTier.remove(playerName);
                 equipInteracted.remove(playerName);
+                customCfg.remove(playerName);
+                bareHandsPlayers.remove(playerName);
+                noBuildPlayers.remove(playerName);
+                customKillsToSwap.remove(playerName);
                 if (p != null && p.isOnline()) {
                     p.closeInventory();
                     p.teleport(getBedOrSpawnLocation(p));
@@ -1617,6 +1634,26 @@ public class PVPArenaManager implements Listener {
     }
 
     // ==================== 事件处理器 ====================
+
+    /**
+     * ★ 自定义模式"破坏放置方块=禁止"（pvp.md 第一关）：
+     *   禁止时取消该玩家在 PVP 世界内的破坏/放置事件。
+     */
+    @EventHandler
+    public void onCustomNoBuild(BlockBreakEvent event) {
+        Player p = event.getPlayer();
+        if (!noBuildPlayers.contains(p.getName())) return;
+        if (!isPVPWorld(p.getWorld())) return;
+        event.setCancelled(true);
+    }
+
+    @EventHandler
+    public void onCustomNoPlace(BlockPlaceEvent event) {
+        Player p = event.getPlayer();
+        if (!noBuildPlayers.contains(p.getName())) return;
+        if (!isPVPWorld(p.getWorld())) return;
+        event.setCancelled(true);
+    }
 
     /**
      * PVP火球 — 右键火焰弹发射SmallFireball，造成伤害。
@@ -1814,14 +1851,20 @@ public class PVPArenaManager implements Listener {
                 db.recordArenaDeath(currentSessionId, player.getUniqueId().toString(), vName);
             }
 
-            // ★ 击杀奖励：5杀一个轮回
+            // ★ 本局自定义配置（未配置 = 默认搭配）
+            PVPCustomModeManager.CustomConfig cfg = customCfg.get(kName);
+
+            // ★ 击杀奖励：N杀一个轮回（N 默认 5，自定义模式可改）
             //   2杀：16熟食补血 + 1火焰弹
             //   5杀：16箭 + 1搭桥蛋 + 1火焰弹 + 替换全身装备(头盔胸甲裤子靴子)
+            //   自定义模式"道具开启=关"时击杀不发任何道具
             int newKills = pvpKills.get(kName);
-            int cyclePos = newKills % 5;
+            int swapN = customKillsToSwap.getOrDefault(kName, 5);
+            int cyclePos = newKills % swapN;
+            boolean itemsOn = (cfg == null) || cfg.itemsOn;
 
-            if (cyclePos == 2 && newKills > 0) {
-                // ▼ 2杀奖励 ▼
+            if (cyclePos == 2 && newKills > 0 && itemsOn) {
+                // ▼ 2杀奖励 ▼（自定义模式"道具开启=关"时不发）
                 Player killerP = (Player) killer;
                 // 16熟食
                 ItemStack food = new ItemStack(Material.COOKED_BEEF, 16);
@@ -1849,8 +1892,8 @@ public class PVPArenaManager implements Listener {
                 }
             }
 
-            if (cyclePos == 0 && newKills > 0) {
-                // ▼ 5杀奖励 ▼
+            if (cyclePos == 0 && newKills > 0 && itemsOn) {
+                // ▼ 5杀奖励 ▼（自定义模式"道具开启=关"时不发）
                 Player killerP = (Player) killer;
 
                 // 16箭
@@ -2124,6 +2167,10 @@ public class PVPArenaManager implements Listener {
                 selRangedWeapon.remove(player.getName());
                 selArmorTier.remove(player.getName());
                 equipInteracted.remove(player.getName());
+                customCfg.remove(player.getName());
+                bareHandsPlayers.remove(player.getName());
+                noBuildPlayers.remove(player.getName());
+                customKillsToSwap.remove(player.getName());
                 cancelKickTimeout(player.getName());
                 cleanupPlayerStats(player);
             }
@@ -2299,7 +2346,10 @@ public class PVPArenaManager implements Listener {
         graceReopenCount.put(name, 0);
 
         // ★ 公平锁定：本局首位进入PVP世界的玩家定死"武器材质/护甲材质/附魔"三档，后续加入者不可更改
-        boolean isFirst = (lockedWeaponOwner == null);
+        //   自定义模式"强制装备=否"时跳过锁定，全员可自由选（pvp.md 第一关）
+        PVPCustomModeManager.CustomConfig openCfg = customCfg.get(name);
+        boolean forceEquip = (openCfg != null) ? openCfg.forceEquip : true;
+        boolean isFirst = forceEquip && (lockedWeaponOwner == null);
         if (isFirst) {
             lockedWeaponOwner = name;
             lockedWeaponTier = 0;
@@ -2904,16 +2954,28 @@ public class PVPArenaManager implements Listener {
     private void equipFullSet(Player player) {
         String name = player.getName();
 
+        // ★ 徒手模式：不发任何装备（pvp.md 第一关）
+        if (bareHandsPlayers.contains(name)) {
+            plugin.getLogger().info("[PVP] 玩家 " + name + " 徒手模式：跳过发装备");
+            return;
+        }
+
         // ★ 公平锁定：非首人玩家强制使用首人定死的附魔值；首人使用自身选择
+        //   自定义模式"强制装备=否"时跳过锁定，全员自由选择
+        PVPCustomModeManager.CustomConfig cfg = customCfg.get(name);
+        boolean forceEquip = (cfg != null) ? cfg.forceEquip : true;
         boolean enchant;
-        if (lockedEnchantOwner != null && !lockedEnchantOwner.equals(name)) {
+        if (forceEquip && lockedEnchantOwner != null
+                && !lockedEnchantOwner.equals(name)) {
             enchant = (lockedEnchant != null) ? lockedEnchant : false;
         } else {
             enchant = selEnchant.getOrDefault(name, false);
         }
         int wTier = selWeaponTier.getOrDefault(name, 0);
         int aTier = selArmorTier.getOrDefault(name, 0);
-        boolean shield = selShield.getOrDefault(name, true);
+        // ★ 盾牌默认值：自定义模式"盾牌开关=默认关"时默认不发（玩家仍可在调整GUI打开）
+        boolean shield = selShield.getOrDefault(name,
+                (cfg != null) ? cfg.shieldOn : true);
         int food = selFood.getOrDefault(name, FOOD_DEFAULT);
         int rw = selRangedWeapon.getOrDefault(name, 0); // 0弓 1弩
 
@@ -3092,6 +3154,19 @@ public class PVPArenaManager implements Listener {
      *       是水 → 仅上移【该玩家】至地表空气处（不删除世界、不改世界出生点），并打日志打印 seed 便于排查。
      */
     public void joinArena(Player player) {
+        joinArena(player, null);
+    }
+
+    /**
+     * ★ PVP自定义模式（pvp.md 第一关）：带配置加入。
+     * cfg 为 null 时等同默认搭配（即原 /pvp join 行为）。
+     */
+    public void joinArena(Player player, PVPCustomModeManager.CustomConfig cfg) {
+        if (cfg != null) {
+            customCfg.put(player.getName(), cfg);
+            plugin.getLogger().info("[PVP] 自定义模式加入: " + player.getName()
+                    + " 配置=" + cfg.describe());
+        }
         World pvpWorld = Bukkit.getWorld(pvpWorldName);
 
         // ★ 多人保护：世界中仍有其他玩家在战斗 → 复用同一局，直接加入（不删除、不重建、不干预出生点）
@@ -3149,6 +3224,25 @@ public class PVPArenaManager implements Listener {
         if (inPVPArena.contains(player.getName())) {
             player.sendMessage("§e你已在PVP竞技场中，请选择装备或输入 /pvp leave 离开");
             return;
+        }
+
+        // ★ 自定义模式生效（pvp.md 第一关）
+        PVPCustomModeManager.CustomConfig cfg = customCfg.get(player.getName());
+        if (cfg != null) {
+            // 徒手模式：不发任何装备（和强制装备是一对，必须全开，管理器已保证两者同开）
+            if (cfg.bareHands) {
+                bareHandsPlayers.add(player.getName());
+            }
+            // 道具开启：关闭时击杀不发火焰弹/箭矢/搭桥蛋/换装
+            // 击杀换装阈值：覆盖默认 5 杀轮回
+            if (cfg.killsToSwap != PVPCustomModeManager.DEF_KILLS_TO_SWAP) {
+                customKillsToSwap.put(player.getName(), cfg.killsToSwap);
+            }
+            // 破坏放置方块：禁止时取消该玩家的放置/破坏事件
+            if (!cfg.blockBreakPlace) {
+                noBuildPlayers.add(player.getName());
+            }
+            player.sendMessage("§6§l[PVP] 自定义模式已生效: " + cfg.describe());
         }
 
         // 传送至世界自然出生点（插件不干预出生点，由 MC 自行决定）
@@ -3738,6 +3832,11 @@ public class PVPArenaManager implements Listener {
         equipInteracted.clear();
         permanentlyConfirmed.clear();
         savedSelections.clear();
+        // ★ 自定义模式：本局配置/标记随世界销毁一并清空
+        customCfg.clear();
+        bareHandsPlayers.clear();
+        noBuildPlayers.clear();
+        customKillsToSwap.clear();
     }
 
     public void clearAllPVPArenaStates() {
@@ -3836,5 +3935,151 @@ public class PVPArenaManager implements Listener {
             plugin.getLogger().warning("[PVP] 物品反序列化失败: " + e.getMessage());
             return null;
         }
+    }
+
+    // ==================== 私人房间（pvp.md 第一关：public/private，2026-11-11）====================
+    //   /pvp join [model] [type]，model=public|private（简写 pub|pre|公开|私密）。
+    //   public = 现有公共竞技场（无参默认进第一个 public 房间）；
+    //   private = 独立地图 pvp_private_<房主名>，仅房主通过 /tphere <user> 邀请加入；
+    //   防滥用：private 地图创建超过 5 分钟无其他玩家加入 → 清客（房主遣返出生点）+ 删图。
+
+    /** 私人房间世界名前缀 */
+    private static final String PRIVATE_WORLD_PREFIX = "pvp_private_";
+    /** 私人房间房主 → 世界名 */
+    private final Map<String, String> privateRooms = new ConcurrentHashMap<>();
+    /** 私人房间世界名 → 房主名 */
+    private final Map<String, String> privateRoomOwners = new ConcurrentHashMap<>();
+    /** 私人房间创建时间（世界名 → 创建毫秒时间戳） */
+    private final Map<String, Long> privateRoomCreatedAt = new ConcurrentHashMap<>();
+    /** 私人房间 5 分钟无其他人加入的清场任务句柄（世界名 → 任务） */
+    private final Map<String, BukkitTask> privateRoomTasks = new ConcurrentHashMap<>();
+    /** 私人房间超时时间（毫秒）：5 分钟 */
+    private static final long PRIVATE_ROOM_TIMEOUT_MS = 5 * 60 * 1000L;
+
+    /** 是否私人房间世界名 */
+    public boolean isPrivateRoomWorld(String worldName) {
+        return worldName != null && worldName.startsWith(PRIVATE_WORLD_PREFIX);
+    }
+
+    /** 是否该玩家是某私人房间的房主 */
+    public boolean isPrivateRoomOwner(String playerName) {
+        return privateRooms.containsKey(playerName);
+    }
+
+    /**
+     * 创建私人房间并进入（private 分支入口）
+     */
+    public void joinPrivateArena(Player owner) {
+        String name = owner.getName();
+        if (privateRooms.containsKey(name)) {
+            owner.sendMessage("§c你已创建私人房间，请勿重复创建");
+            return;
+        }
+        String wName = PRIVATE_WORLD_PREFIX + name;
+        // 兜底：磁盘残留同名世界先清掉
+        File folder = resolveWorldFolder(wName);
+        if (folder != null && folder.exists()) {
+            moveWorldToTrash(folder);
+        }
+        owner.sendMessage("§a§l正在生成私人PVP房间，请稍候...");
+        final Player fOwner = owner;
+        final String fName = wName;
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (!fOwner.isOnline()) return;
+            World w = createPrivateWorld(fName);
+            if (w == null) {
+                fOwner.sendMessage("§c§l[PVP] 私人房间创建失败，请联系管理员");
+                return;
+            }
+            privateRooms.put(name, fName);
+            privateRoomOwners.put(fName, name);
+            privateRoomCreatedAt.put(fName, System.currentTimeMillis());
+            // 5 分钟无其他人加入 → 清客+删图
+            BukkitTask t = Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                World w2 = Bukkit.getWorld(fName);
+                if (w2 == null) return; // 已删
+                if (w2.getPlayers().size() <= 1) {
+                    plugin.getLogger().info("[PVP私人房间] " + fName + " 创建超5分钟无其他玩家加入，执行清客+删图");
+                    for (Player pl : new ArrayList<>(w2.getPlayers())) {
+                        // 房主遣返回自己的出生点（床/主世界出生点）
+                        forceLeaveArena(pl, false);
+                        pl.teleport(getBedOrSpawnLocation(pl));
+                        pl.sendMessage("§c§l[PVP] 私人房间超时（5分钟无其他玩家加入），已清客");
+                    }
+                    deletePVPWorld(w2);
+                    privateRooms.remove(name);
+                    privateRoomOwners.remove(fName);
+                    privateRoomCreatedAt.remove(fName);
+                }
+            }, PRIVATE_ROOM_TIMEOUT_MS / 50L);
+            privateRoomTasks.put(fName, t);
+            finalizeJoin(fOwner, w);
+            fOwner.sendMessage("§6§l[PVP] 私人房间已创建: " + fName
+                    + " §7（用 /tphere <玩家名> 邀请加入；5分钟无人加入将自动清客删图）");
+        });
+    }
+
+    /** 创建私人房间世界（与公共竞技场同口径：真实自然地形+无结构+固化出生点） */
+    private World createPrivateWorld(String wName) {
+        long seed = worldSeedRandom.nextLong();
+        WorldCreator c = new WorldCreator(wName);
+        c.environment(World.Environment.NORMAL);
+        c.type(WorldType.NORMAL);
+        c.seed(seed);
+        c.generateStructures(false);
+        World w = Bukkit.createWorld(c);
+        if (w == null) {
+            plugin.getLogger().severe("[PVP私人房间] 创建世界失败: " + wName);
+            return null;
+        }
+        forceSafeSpawn(w);
+        preGenerateSpawnChunksAsync(w, 2);
+        reapplyWorldRules(w);
+        plugin.getLogger().info("[PVP私人房间] 世界就绪: " + wName + " 种子=" + seed);
+        return w;
+    }
+
+    /**
+     * 房主邀请玩家进入私人房间（/tphere <user>，仅私人房间房主有效）
+     */
+    public boolean handleTphereCommand(Player owner, String targetName) {
+        String wName = privateRooms.get(owner.getName());
+        if (wName == null) {
+            owner.sendMessage("§c你没有私人房间（先执行 /pvp join private）");
+            return true;
+        }
+        Player target = Bukkit.getPlayerExact(targetName);
+        if (target == null || !target.isOnline()) {
+            owner.sendMessage("§c玩家 " + targetName + " 不在线");
+            return true;
+        }
+        if (target.getName().equals(owner.getName())) {
+            owner.sendMessage("§c不能邀请自己");
+            return true;
+        }
+        World w = Bukkit.getWorld(wName);
+        if (w == null) {
+            owner.sendMessage("§c私人房间世界不存在（可能已超时清理）");
+            return true;
+        }
+        // 取消该房间 5 分钟清场计时（已有人加入）
+        BukkitTask task = privateRoomTasks.remove(wName);
+        if (task != null && !task.isCancelled()) task.cancel();
+        privateRoomCreatedAt.remove(wName);
+        // 目标若在公共竞技场，先强制离场
+        if (inPVPArena.contains(target.getName())) {
+            forceLeaveArena(target, false);
+        }
+        target.teleport(w.getSpawnLocation());
+        owner.sendMessage("§a§l[PVP] 已邀请 " + targetName + " 进入私人房间");
+        target.sendMessage("§a§l[PVP] 你已被邀请进入 " + owner.getName() + " 的私人房间");
+        // 目标落地后走标准进入流程（备份背包+选装备）
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (target.isOnline()
+                    && target.getWorld().getName().equals(wName)) {
+                onPlayerEnterPVPWorld(target);
+            }
+        }, 5L);
+        return true;
     }
 }

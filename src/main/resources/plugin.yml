@@ -165,6 +165,9 @@ commands:
   tpahere:
     description: 请求传送ta到自己身边
     usage: /tpahere
+  tphere:
+    description: 私人PVP房间邀请（/pvp join private 后，房主邀请玩家进入）
+    usage: /tphere <玩家名>
   sethome:
     description: 设置一个家
     usage: /sethome <名称>

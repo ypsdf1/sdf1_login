@@ -247,6 +247,8 @@ public class Main extends JavaPlugin
     private PVPArenaManager pvPArenaManager;
     //pvp练习测试场（独立世界 pvp_test）
     private PVPTestManager pvpTestManager;
+    // ★ PVP自定义模式（pvp.md 第一关：/pvp join custom CLI 菜单）
+    private PVPCustomModeManager customModeManager;
 
 
 
@@ -719,6 +721,9 @@ public class Main extends JavaPlugin
                 .registerEvents(pvpTestManager, this);
         // 确保测试场世界存在（首次生成/之后复用）
         pvpTestManager.ensurePVPTestWorldExists();
+
+        // ★ PVP自定义模式（pvp.md 第一关）
+        customModeManager = new PVPCustomModeManager(this);
 
         // 13 ====cypay债券====
         // 债券系统（独立DB）
@@ -7267,6 +7272,10 @@ public class Main extends JavaPlugin
     public PVPTestManager getPVPTestManager() {
         return pvpTestManager;
     }
+
+    public PVPCustomModeManager getCustomModeManager() {
+        return customModeManager;
+    }
     /** 统一离开 PVP 场景：测试场优先，否则竞技场 */
     public void leavePVP(Player p) {
         if (pvpTestManager != null && pvpTestManager.isInTest(p)) {
@@ -9384,6 +9393,39 @@ public class Main extends JavaPlugin
             if (args.length > 0 && args[0].equalsIgnoreCase("back")) {
                 pvpTestManager.handleBack(p);
                 return true;
+            }
+
+            // ★ PVP自定义模式（pvp.md 第一关）：/pvp join custom|c → CLI 菜单
+            if (args.length > 0
+                    && (args[0].equalsIgnoreCase("join")
+                        || args[0].equalsIgnoreCase("arena"))
+                    && args.length >= 2
+                    && (args[1].equalsIgnoreCase("custom")
+                        || args[1].equalsIgnoreCase("c"))) {
+                customModeManager.openCustomMenu(p);
+                return true;
+            }
+
+            // ★ PVP私人房间（pvp.md 第一关）：/pvp join private|pre|私密 → 独立地图+邀请制
+            if (args.length > 0
+                    && (args[0].equalsIgnoreCase("join")
+                        || args[0].equalsIgnoreCase("arena"))
+                    && args.length >= 2
+                    && (args[1].equalsIgnoreCase("private")
+                        || args[1].equalsIgnoreCase("pre")
+                        || args[1].equalsIgnoreCase("私密"))) {
+                pvPArenaManager.joinPrivateArena(p);
+                return true;
+            }
+
+            // ★ 私人房间邀请（pvp.md 第一关）：/tphere <user> 仅房主有效
+            if (cmd != null && cmd.getName() != null
+                    && cmd.getName().equalsIgnoreCase("tphere")) {
+                if (args.length < 1) {
+                    p.sendMessage("§c用法: /tphere <玩家名>（邀请进入你的私人PVP房间）");
+                    return true;
+                }
+                return pvPArenaManager.handleTphereCommand(p, args[0]);
             }
 
             // PVP竞技场命令（由pvpManager统一处理）

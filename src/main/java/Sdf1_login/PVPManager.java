@@ -1169,6 +1169,12 @@ public class PVPManager implements Listener {
                     plugin.getPVPArenaManager().handleSeeCommand(p, "enter");
                     return true;
                 }
+                // ★ /pvp join default|d → 公共竞技场（pvp.md 第一关：默认无参进第一个public房间）
+                if (args.length >= 2 && (args[1].equalsIgnoreCase("default")
+                        || args[1].equalsIgnoreCase("d"))) {
+                    plugin.getPVPArenaManager().joinArena(p);
+                    return true;
+                }
                 plugin.getPVPArenaManager().joinArena(p);
                 return true;
             case "equip":
