@@ -117,21 +117,21 @@
           "所以，使用讯飞maas值得注意的是你的模型可能不是讯飞自己做的",
           "但白嫖还是很不错的。10.24程序员节免费送spark2.6的10亿token"
         ]
-      },
-      "腾讯云": {
-        "Token-Plan": "https://api.lkeap.cloud.tencent.com/plan/v3",
-        "Coding-Plan": "https://api.lkeap.cloud.tencent.com/coding/v3",
-        "TokenHub(广州)": "https://tokenhub.tencentmaas.com",
-        "TokenHub(新加坡)": "https://tokenhub-intl.tencentmaas.com"
-      },
-      "硅基流动": "https://api.siliconflow.cn/v1",
-      "书生端砚": "https://discovery-api.intern-ai.org.cn/v1",
-      "商汤": "https://token.sensenova.cn/v1",
-      "国家超算互联网": {
-        "Coding-Plan": "https://api.scnet.cn/api/llm/v1",
-        "Token-Plan": "https://api.scnet.cn/tokenplan/v1",
-        "说明": "混合平台。国家算力底座托管的 MaaS 平台，主要聚合第三方开源模型（如DeepSeek、Kimi等），Key不互通"
       }
+    },
+    "腾讯云": {
+      "Token-Plan": "https://api.lkeap.cloud.tencent.com/plan/v3",
+      "Coding-Plan": "https://api.lkeap.cloud.tencent.com/coding/v3",
+      "TokenHub(广州)": "https://tokenhub.tencentmaas.com",
+      "TokenHub(新加坡)": "https://tokenhub-intl.tencentmaas.com"
+    },
+    "硅基流动": "https://api.siliconflow.cn/v1",
+    "书生端砚": "https://discovery-api.intern-ai.org.cn/v1",
+    "商汤": "https://token.sensenova.cn/v1",
+    "国家超算互联网": {
+      "Coding-Plan": "https://api.scnet.cn/api/llm/v1",
+      "Token-Plan": "https://api.scnet.cn/tokenplan/v1",
+      "说明": "混合平台。国家算力底座托管的 MaaS 平台，主要聚合第三方开源模型（如DeepSeek、Kimi等），Key不互通"
     }
   },
   "非国产": {
