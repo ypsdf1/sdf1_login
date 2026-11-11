@@ -135,7 +135,20 @@ public class PVPArenaManager implements Listener {
     private final Map<String, Integer> pvpKills = new ConcurrentHashMap<>();
     private final Map<String, Integer> pvpDeaths = new ConcurrentHashMap<>();
 
-    // ★ 当前竞技场会话ID（持久化到DB）
+    // ★ 第106批：私人房间战绩隔离——私人房与公共竞技场各用各的击杀/死亡 Map + 各用各的记分板，
+    //   私人房战绩只记在自己房间里，不混进公共竞技场的榜面，也不写公共 DB 会话（不同步给公开战绩）。
+    private Scoreboard privateScoreboard = null;
+    private final Map<String, Integer> privateKills = new ConcurrentHashMap<>();
+    private final Map<String, Integer> privateDeaths = new ConcurrentHashMap<>();
+
+    // ★ 第106批：击杀因果归因——记录每个玩家最近一次被其他玩家伤害的时间与伤害者，
+    //   用于"被打下悬崖摔死"等无直接击杀者的场景把人头算给最后出手者。
+    private final Map<String, Long> lastPvpDamageAt = new ConcurrentHashMap<>();
+    private final Map<String, String> lastPvpDamager = new ConcurrentHashMap<>();
+    /** 归因窗口：死者最近 N 毫秒内被某玩家伤害过，且无直接击杀者时，人头算该玩家 */
+    private static final long PVP_KILL_CREDIT_WINDOW_MS = 15 * 1000L;
+
+    // ★ 当前竞技场会话ID（持久化到DB；仅公共竞技场使用，私人房不创建会话）
     private int currentSessionId = -1;
 
     // 连杀播报（移植自 PVPManager，全服播报）
@@ -170,6 +183,8 @@ public class PVPArenaManager implements Listener {
 
     // 记分板条目缓存：玩家名 -> 侧边栏条目字符串（用于精确清除）
     private final Map<String, String> scoreEntries = new ConcurrentHashMap<>();
+    // ★ 第106批：私人房榜的 entry 记录独立一份（与公共榜 scoreEntries 分开，防互相 resetScores 覆盖）
+    private final Map<String, String> privateScoreEntries = new ConcurrentHashMap<>();
 
     // ★ PVP自定义模式（pvp.md 第一关，2026-11-10）
     //   本局生效的自定义配置（玩家名 -> 配置；null/缺省 = 默认搭配）
@@ -496,8 +511,15 @@ public class PVPArenaManager implements Listener {
         return pvpScoreboard;
     }
 
-    /** 玩家进入PVP世界时登记战绩并显示侧边栏 */
+    /** 玩家进入PVP世界时登记战绩并显示侧边栏（第106批：公共/私人分流，战绩互不相通） */
     private void registerPlayerStats(Player p) {
+        if (isPrivateRoomWorld(p.getWorld().getName())) {
+            privateKills.putIfAbsent(p.getName(), 0);
+            privateDeaths.putIfAbsent(p.getName(), 0);
+            p.setScoreboard(getOrCreatePrivateScoreboard());
+            refreshPrivateScoreboard();
+            return;
+        }
         pvpKills.putIfAbsent(p.getName(), 0);
         pvpDeaths.putIfAbsent(p.getName(), 0);
         p.setScoreboard(getOrCreatePVPScoreboard());
@@ -535,6 +557,61 @@ public class PVPArenaManager implements Listener {
         }
     }
 
+    // ==================== 私人房间战绩榜（第106批：与公共竞技场完全隔离）====================
+
+    private Scoreboard getOrCreatePrivateScoreboard() {
+        if (privateScoreboard == null) {
+            privateScoreboard = Bukkit.getScoreboardManager().getNewScoreboard();
+            Objective obj = privateScoreboard.registerNewObjective("pvp_private_stats", Criteria.DUMMY, "§e§lPVP 私人房间战绩榜");
+            obj.setDisplaySlot(DisplaySlot.SIDEBAR);
+        }
+        return privateScoreboard;
+    }
+
+    /** 刷新私人房战绩榜：每个在场玩家一行（按击杀数降序，条目前缀显示死亡数） */
+    private void refreshPrivateScoreboard() {
+        if (privateScoreboard == null) return;
+        Objective obj = privateScoreboard.getObjective("pvp_private_stats");
+        if (obj == null) return;
+        // 清除上一次所有条目（避免残留/重复；★ 第106批：用独立的 privateScoreEntries，
+        //   与公共榜 scoreEntries 分开，防两榜互相 resetScores 覆盖）
+        for (String entry : privateScoreEntries.values()) {
+            privateScoreboard.resetScores(entry);
+        }
+        privateScoreEntries.clear();
+        // 按击杀数降序排列（同公共榜口径，手动选择排序）
+        List<String> sorted = new ArrayList<String>(privateKills.keySet());
+        for (int i = 0; i < sorted.size(); i++) {
+            for (int j = i + 1; j < sorted.size(); j++) {
+                if (privateKills.getOrDefault(sorted.get(j), 0) > privateKills.getOrDefault(sorted.get(i), 0)) {
+                    String tmp = sorted.get(i);
+                    sorted.set(i, sorted.get(j));
+                    sorted.set(j, tmp);
+                }
+            }
+        }
+        for (String name : sorted) {
+            int k = privateKills.getOrDefault(name, 0);
+            int d = privateDeaths.getOrDefault(name, 0);
+            String entry = "§c" + d + "死 §a" + name;
+            privateScoreEntries.put(name, entry);
+            obj.getScore(entry).setScore(k);
+        }
+    }
+
+    /** 第106批：私人房解散时清空本房战绩与记分板（公共战绩不受影响） */
+    private void clearPrivateRoomStats() {
+        privateKills.clear();
+        privateDeaths.clear();
+        if (privateScoreboard != null) {
+            for (String entry : privateScoreEntries.values()) {
+                privateScoreboard.resetScores(entry);
+            }
+        }
+        privateScoreEntries.clear();
+        privateScoreboard = null;
+    }
+
     /** 玩家离开PVP世界时仅将其个人记分板切回主世界；其战绩(击杀/死亡)保留在死亡榜上，
      *  直到 PVP 世界被真正销毁(deletePVPWorld) 才统一清空。
      *  ★ 修复：之前无论世界是否销毁都会删除该玩家战绩，导致“世界不销毁却清空战机”。 */
@@ -551,7 +628,12 @@ public class PVPArenaManager implements Listener {
             }
         }
         // 世界未被销毁 → 保留所有参与者战绩，仅刷新榜面（含已离开玩家）
-        if (pvpScoreboard != null) {
+        //   ★ 第106批：按玩家所在世界分流刷榜——私人房刷私人榜，公共刷公共榜，互不串扰
+        if (p.isOnline() && isPrivateRoomWorld(p.getWorld().getName())) {
+            if (privateScoreboard != null) {
+                refreshPrivateScoreboard();
+            }
+        } else if (pvpScoreboard != null) {
             refreshPVPScoreboard();
         }
     }
@@ -1139,10 +1221,15 @@ public class PVPArenaManager implements Listener {
         if (world == null) return;
         String worldName = world.getName();
         // ★ 世界销毁：清空本局所有玩家战绩(击杀/死亡)与死亡榜（仅此时才清战机）
-        pvpKills.clear();
-        pvpDeaths.clear();
-        scoreEntries.clear();
-        pvpScoreboard = null;
+        //   ★ 第106批：公共/私人分流——私人房删图只清私人榜，绝不能误清公共竞技场战绩
+        if (isPrivateRoomWorld(worldName)) {
+            clearPrivateRoomStats();
+        } else {
+            pvpKills.clear();
+            pvpDeaths.clear();
+            scoreEntries.clear();
+            pvpScoreboard = null;
+        }
 
         // 兜底：把仍在世界内的玩家送回主世界。
         // ★ 若取到的落点本身还在本世界内（复活点被锁在竞技场），必须强制改用主世界出生点，
@@ -1606,6 +1693,9 @@ public class PVPArenaManager implements Listener {
         selArmorTier.remove(playerName);
         equipInteracted.remove(playerName);
         cancelKickTimeout(playerName);
+        // ★ 第106批：清理击杀归因留痕（防跨局误算 + 内存泄漏）
+        lastPvpDamageAt.remove(playerName);
+        lastPvpDamager.remove(playerName);
         cleanupPlayerStats(player);
 
         plugin.getLogger().info("[PVP] 玩家 " + playerName + " 离开PVP竞技场"
@@ -1835,6 +1925,20 @@ public class PVPArenaManager implements Listener {
         if (inPVPArena.contains(name) && !equipmentConfirmed.contains(name)) {
             event.setCancelled(true);
         }
+
+        // ★ 第106批：击杀因果归因留痕——受害者在竞技场内被其他玩家（含箭等弹射物射手）
+        //   伤害时，记录"最后伤害者+时间"。用于无直接击杀者的死亡（如被打下悬崖摔死）
+        //   把人头算给最后出手者。仅双方都在竞技场登记时记录（防场外伤害串场）。
+        if (event instanceof org.bukkit.event.entity.EntityDamageByEntityEvent) {
+            org.bukkit.event.entity.EntityDamageByEntityEvent de =
+                    (org.bukkit.event.entity.EntityDamageByEntityEvent) event;
+            Player damager = resolveDamageActor(de.getDamager());
+            if (damager != null && !damager.getName().equals(name)
+                    && inPVPArena.contains(name) && inPVPArena.contains(damager.getName())) {
+                lastPvpDamageAt.put(name, System.currentTimeMillis());
+                lastPvpDamager.put(name, damager.getName());
+            }
+        }
     }
 
     /**
@@ -1856,15 +1960,40 @@ public class PVPArenaManager implements Listener {
                 : (killer != null ? killer.getType().name() : "环境/其他"))
                 + (killerPlayer != null ? "，观赛保护=" + (isProtectedSpectator(killerPlayer)
                 ? "应拦截却出手⚠(严重异常)" : "不保护(正常可出手)") : ""));
-        if (killer instanceof Player && inPVPArena.contains(killer.getName())) {
-            String kName = killer.getName();
-            String vName = player.getName();
-            // 总榜击杀数
-            pvpKills.put(kName, pvpKills.getOrDefault(kName, 0) + 1);
+        String vName = player.getName();
+        // ★ 第106批：击杀因果归因——优先直接击杀者（含箭等弹射物射手）；
+        //   无直接击杀者（摔死/溺水等）时，取最近 15 秒内最后对死者造成过伤害的
+        //   竞技场登记玩家，把人头算给他（如 B 把 A 打下悬崖，A 摔死算 B 的人头）。
+        String kName = null;
+        Player creditedKiller = null;
+        if (killerPlayer != null && inPVPArena.contains(killerPlayer.getName())) {
+            kName = killerPlayer.getName();
+            creditedKiller = killerPlayer;
+        } else {
+            Long at = lastPvpDamageAt.get(vName);
+            String dmg = lastPvpDamager.get(vName);
+            if (at != null && dmg != null && !dmg.equals(vName)
+                    && System.currentTimeMillis() - at <= PVP_KILL_CREDIT_WINDOW_MS
+                    && inPVPArena.contains(dmg)) {
+                kName = dmg;
+                creditedKiller = Bukkit.getPlayer(dmg); // 归因者可能已离线
+                plugin.getLogger().info("[PVP] 因果归因: " + dmg + " 对 " + vName
+                        + " 的伤害（" + (System.currentTimeMillis() - at) + "ms 前）记为击杀");
+            }
+        }
+        if (kName != null) {
+            // 总榜击杀数（第106批：公共/私人分流——私人房只记私人榜，不写公共DB会话）
+            boolean inPrivate = isPrivateRoomWorld(player.getWorld().getName());
+            if (inPrivate) {
+                privateKills.put(kName, privateKills.getOrDefault(kName, 0) + 1);
+            } else {
+                pvpKills.put(kName, pvpKills.getOrDefault(kName, 0) + 1);
+            }
 
-            // ★ 持久化到DB
-            if (currentSessionId > 0) {
-                db.recordArenaKill(currentSessionId, ((Player) killer).getUniqueId().toString(), kName);
+            // ★ 持久化到DB（仅公共竞技场：私人房战绩不同步给公开房间战绩）
+            //   归因者离线时拿不到 uuid，跳过击杀写入（死亡记录照常）
+            if (!inPrivate && currentSessionId > 0 && creditedKiller != null) {
+                db.recordArenaKill(currentSessionId, creditedKiller.getUniqueId().toString(), kName);
                 db.recordArenaDeath(currentSessionId, player.getUniqueId().toString(), vName);
             }
 
@@ -1880,9 +2009,9 @@ public class PVPArenaManager implements Listener {
             int cyclePos = newKills % swapN;
             boolean itemsOn = (cfg == null) || cfg.itemsOn;
 
-            if (cyclePos == 2 && newKills > 0 && itemsOn) {
-                // ▼ 2杀奖励 ▼（自定义模式"道具开启=关"时不发）
-                Player killerP = (Player) killer;
+            if (cyclePos == 2 && newKills > 0 && itemsOn && creditedKiller != null) {
+                // ▼ 2杀奖励 ▼（自定义模式"道具开启=关"时不发；归因者离线时不发）
+                Player killerP = creditedKiller;
                 // 16熟食
                 ItemStack food = new ItemStack(Material.COOKED_BEEF, 16);
                 ItemMeta foodMeta = food.getItemMeta();
@@ -1909,9 +2038,9 @@ public class PVPArenaManager implements Listener {
                 }
             }
 
-            if (cyclePos == 0 && newKills > 0 && itemsOn) {
-                // ▼ 5杀奖励 ▼（自定义模式"道具开启=关"时不发）
-                Player killerP = (Player) killer;
+            if (cyclePos == 0 && newKills > 0 && itemsOn && creditedKiller != null) {
+                // ▼ 5杀奖励 ▼（自定义模式"道具开启=关"时不发；归因者离线时不发）
+                Player killerP = creditedKiller;
 
                 // 16箭
                 ItemStack arrows = new ItemStack(Material.ARROW, 16);
@@ -1987,22 +2116,38 @@ public class PVPArenaManager implements Listener {
             // 无论如何，死者连杀清零
             arenaKillSessions.remove(vName);
 
-            // 多杀通报（全服播报）
+            // 多杀通报（全服播报；归因者离线则跳过）
             PVPManager.KillSession killerSession =
                     arenaKillSessions.get(kName);
-            if (killerSession != null) {
-                checkArenaMultiKill((Player) killer,
-                        killerSession);
+            if (killerSession != null && creditedKiller != null) {
+                checkArenaMultiKill(creditedKiller, killerSession);
             }
 
-            ((Player) killer).sendMessage("§a§l击杀 " + vName + "§a 当前击杀: " + pvpKills.get(kName));
+            // 第106批：击杀数提示按世界分流读取（私人房读私人榜，公共读公共榜；归因者离线则跳过）
+            int curKills = isPrivateRoomWorld(player.getWorld().getName())
+                    ? privateKills.getOrDefault(kName, 0)
+                    : pvpKills.getOrDefault(kName, 0);
+            if (creditedKiller != null) {
+                creditedKiller.sendMessage("§a§l击杀 " + vName + "§a 当前击杀: " + curKills);
+            }
         }
-        pvpDeaths.put(player.getName(), pvpDeaths.getOrDefault(player.getName(), 0) + 1);
-        // ★ 非击杀死亡也持久化（如摔死/溺水）
-        if (currentSessionId > 0) {
+        // 总榜死亡数（第106批：公共/私人分流——私人房只记私人榜，不写公共DB会话）
+        boolean victimInPrivate = isPrivateRoomWorld(player.getWorld().getName());
+        if (victimInPrivate) {
+            privateDeaths.put(player.getName(), privateDeaths.getOrDefault(player.getName(), 0) + 1);
+        } else {
+            pvpDeaths.put(player.getName(), pvpDeaths.getOrDefault(player.getName(), 0) + 1);
+        }
+        // ★ 非击杀死亡也持久化（如摔死/溺水；仅公共竞技场，私人房战绩不进DB）
+        if (!victimInPrivate && currentSessionId > 0) {
             db.recordArenaDeath(currentSessionId, player.getUniqueId().toString(), player.getName());
         }
-        refreshPVPScoreboard();
+        // 第106批：按死者所在世界分流刷榜
+        if (victimInPrivate) {
+            refreshPrivateScoreboard();
+        } else {
+            refreshPVPScoreboard();
+        }
 
         // 死亡时保留经验（避免丢失）
         event.setKeepLevel(true);
@@ -3881,11 +4026,12 @@ public class PVPArenaManager implements Listener {
         guiReopening.clear();
         guiOpenedMillis.clear();
         resetMatchLock();
-        // ★ 同时清空本局所有玩家战绩(击杀/死亡)与死亡榜
+        // ★ 同时清空本局所有玩家战绩(击杀/死亡)与死亡榜（含私人房榜，第106批）
         pvpKills.clear();
         pvpDeaths.clear();
         scoreEntries.clear();
         pvpScoreboard = null;
+        clearPrivateRoomStats();
         // 取消所有超时定时器
         for (BukkitTask t : kickTimeoutTasks.values()) {
             if (t != null && !t.isCancelled()) t.cancel();
