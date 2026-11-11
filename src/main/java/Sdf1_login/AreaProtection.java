@@ -512,6 +512,10 @@ public class AreaProtection implements Listener {
             pendingClearEffects.remove(uid);
         }
 
+        // ★ 清违禁品暂存（防离线退还漏洞：退出时没收记录必须随之作废，
+        //   否则下次进服再进领地会重复走一遍归还，等于同一份物品被处理两次）
+        clearConfiscatedStore(uid);
+
         // 清标记
         playerMarkedEffects.remove(uid);
         playerCurrentArea.remove(uid);
@@ -13236,6 +13240,24 @@ public class AreaProtection implements Listener {
             p.sendMessage("§a§l[区域防护] §f你离开领地 §e" + areaName
                     + "§f，你的物品在此领地被设为违禁品，离开时已自动退还: " + names);
         }
+    }
+
+    /**
+     * ★ 玩家退出时清空其违禁品暂存（防离线退还漏洞）。
+     * <p>
+     * 背景：confiscatedStore 是内存态，onQuit 原本只清 playerCurrentArea
+     * 与效果标记，不清暂存。若玩家「退出领地时背包已满」，归还逻辑
+     * {@link #handleConfiscateReturn} 会先把物品 addItem 进背包、
+     * 放不下的再 dropItemNaturally 掉到脚下——但玩家已不在线，
+     * 这些掉落实体在玩家下次进入领地前一直存在；更严重的是，暂存记录
+     * 不会被清除，玩家下次登录进服后只要再次进入该领地（returnOnLeave=true），
+     * 上次没退还的部分会再次走一遍 addItem/drop，等于同一份物品被处理两次。
+     * <p>
+     * 修复：退出时整玩家清空暂存，无论是否在线都不再留尾巴。
+     */
+    public void clearConfiscatedStore(UUID uid) {
+        if (uid == null) return;
+        confiscatedStore.remove(uid);
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
