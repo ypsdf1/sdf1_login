@@ -115,28 +115,32 @@ public class PVPCustomModeManager {
                 .append(Component.text("§a" + OPTION_NAMES[step] + ": §f" + cur + " "));
         if (step == 2) {
             // 击杀换装：数值项，[+1]/[-1] 按钮建议输入 新值（点击即填入聊天框，回车生效）
-            line = line.append(Component.text("§a[+1] ")
+            // ★ 第120批：同是/否按钮，拆成独立 Component 防 clickEvent 链式覆盖。
+            Component btnPlus = Component.text("§a[+1] ")
                     .clickEvent(ClickEvent.suggestCommand(
                             String.valueOf(Math.min(64, cfg.killsToSwap + 1))))
-                    .hoverEvent(HoverEvent.showText(Component.text("§e点击+1")))
-                    .append(Component.text("§c[-1] "))
+                    .hoverEvent(HoverEvent.showText(Component.text("§e点击+1")));
+            Component btnMinus = Component.text("§c[-1] ")
                     .clickEvent(ClickEvent.suggestCommand(
                             String.valueOf(Math.max(2, cfg.killsToSwap - 1))))
-                    .hoverEvent(HoverEvent.showText(Component.text("§e点击-1"))));
+                    .hoverEvent(HoverEvent.showText(Component.text("§e点击-1")));
+            line = line.append(btnPlus).append(btnMinus);
         } else {
             // 是/否项：按钮点击即执行 /pvp custom set <项> <值>，直接切换（不拉起聊天栏）
-            // ★ 第120批：点击执行参数一律用 ASCII on/off（不用中文「是/否」）。
-            //   中文参数经 ClickEvent.runCommand 在客户端→服务器往返时不可靠，
-            //   玩家点「是」实际到达服务器的是「否」→ parseBool 判否 → 渲染回「否」。
-            //   改 ASCII 后彻底绕开非 ASCII 传输；parseBool 本就接受 on/off。
-            line = line.append(Component.text("§a[是] ")
+            // ★ 第120批根因：原写法 line.append(text("[是]").clickEvent(on).hover(...).append(text("[否]")).clickEvent(off))
+            //   中 .append() 返回父组件，后续 .clickEvent(off) 会覆盖父组件(即[是])的点击事件，
+            //   导致点[是]也执行 off → 日志只有 off 没有 on → 永远渲染「否」。
+            //   修复：[是]/[否] 拆成两个独立 Component，各自挂 clickEvent 后再 append。
+            //   参数用 ASCII on/off（parseBool 接受），绕开中文传输不可靠问题。
+            Component btnYes = Component.text("§a[是] ")
                     .clickEvent(ClickEvent.runCommand(
                             "/pvp custom set " + OPTION_KEYS[step] + " on"))
-                    .hoverEvent(HoverEvent.showText(Component.text("§e点击切换为「是」")))
-                    .append(Component.text("§c[否] "))
+                    .hoverEvent(HoverEvent.showText(Component.text("§e点击切换为「是」")));
+            Component btnNo = Component.text("§c[否] ")
                     .clickEvent(ClickEvent.runCommand(
                             "/pvp custom set " + OPTION_KEYS[step] + " off"))
-                    .hoverEvent(HoverEvent.showText(Component.text("§e点击切换为「否」"))));
+                    .hoverEvent(HoverEvent.showText(Component.text("§e点击切换为「否」")));
+            line = line.append(btnYes).append(btnNo);
         }
         p.sendMessage(line);
     }
