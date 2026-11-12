@@ -1832,6 +1832,20 @@ public class PVPArenaManager implements Listener {
     }
 
     /**
+     * ★ 第121批续12：取本局盾牌模式（对「未指定自定义模式」的公开房安全）。
+     *   公开房（customModeOwner==null，即 /pvp join 无参加入）没有房主配置，
+     *   不再默认 OFF 误报「盾牌被锁定」，而是返回 FREE（玩家可自由开关盾）。
+     *   自定义房统一取房主键 customModeOwner 的配置，取不到才退回 FREE（最保守，
+     *   不禁盾、不锁盾，交还原版）。
+     */
+    private PVPCustomModeManager.ShieldMode resolveShieldMode(String playerName) {
+        PVPCustomModeManager.CustomConfig cfg =
+                (customModeOwner != null) ? customCfg.get(customModeOwner) : customCfg.get(playerName);
+        if (cfg == null) return PVPCustomModeManager.ShieldMode.FREE;
+        return cfg.shieldMode;
+    }
+
+    /**
      * PVP火球 — 右键火焰弹发射SmallFireball，造成伤害。
      * ★ 抑制"按住右键连发"（2026-11-09 用户要求）：
      *   ① 服务端硬拦：每次右键无论发射成败都算 1 次发射，先占位再判冷却，
@@ -2644,10 +2658,8 @@ public class PVPArenaManager implements Listener {
         // 为所有玩家初始化默认值（强制模式下材质/附魔默认跟随锁定值，非强制模式自由）
         // ★ 第121批续4：盾模式判定提前到 selShield 默认初始化前——OFF 时默认不选盾（false），
         //   避免旧逻辑 selShield 默认硬编码 true 导致「盾关了还发盾」。
-        PVPCustomModeManager.CustomConfig shieldCfg =
-                (customModeOwner != null) ? customCfg.get(customModeOwner) : openCfg;
-        PVPCustomModeManager.ShieldMode shieldMode =
-                (shieldCfg != null) ? shieldCfg.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
+        // ★ 第121批续12：公开房（customModeOwner==null）不再默认 OFF 误报锁定，交 resolveShieldMode 兜底 FREE
+        PVPCustomModeManager.ShieldMode shieldMode = resolveShieldMode(name);
 
         if (!selWeaponTier.containsKey(name)) selWeaponTier.put(name, lockedWeaponTier != null ? lockedWeaponTier : 0);
         if (!selArmorTier.containsKey(name)) selArmorTier.put(name, lockedArmorTier != null ? lockedArmorTier : 0);
@@ -2824,10 +2836,8 @@ public class PVPArenaManager implements Listener {
         String name = player.getName();
 
         // ★ 第121批：盾三态（取本局房主配置）：ON=强制开 / OFF=禁用(超冷) / FREE=中间值可自选
-        PVPCustomModeManager.CustomConfig adjShieldCfg =
-                (customModeOwner != null) ? customCfg.get(customModeOwner) : customCfg.get(name);
-        PVPCustomModeManager.ShieldMode adjShieldMode =
-                (adjShieldCfg != null) ? adjShieldCfg.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
+        // ★ 第121批续12：公开房交 resolveShieldMode 兜底 FREE，避免「盾牌被锁定」误伤
+        PVPCustomModeManager.ShieldMode adjShieldMode = resolveShieldMode(name);
         boolean adjShieldLocked = (adjShieldMode == PVPCustomModeManager.ShieldMode.ON)
                 || (adjShieldMode == PVPCustomModeManager.ShieldMode.OFF);
 
@@ -3126,10 +3136,8 @@ public class PVPArenaManager implements Listener {
             }
             // 盾牌（30）— 可调整（仅 FREE 模式；ON/OFF 已由房主锁定）
             if (slot == 30) {
-                PVPCustomModeManager.CustomConfig cf =
-                        (customModeOwner != null) ? customCfg.get(customModeOwner) : customCfg.get(name);
-                PVPCustomModeManager.ShieldMode md =
-                        (cf != null) ? cf.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
+                // ★ 第121批续12：公开房交 resolveShieldMode 兜底 FREE
+                PVPCustomModeManager.ShieldMode md = resolveShieldMode(name);
                 if (md == PVPCustomModeManager.ShieldMode.ON
                         || md == PVPCustomModeManager.ShieldMode.OFF) {
                     player.sendMessage("§e[PVP] §7本局盾牌模式已由房主锁定（" + md.name() + "），不可更改");
@@ -3250,10 +3258,8 @@ public class PVPArenaManager implements Listener {
 
         // 盾牌开关（30）— 第121批三态：ON/OFF 锁定时拒点，FREE 可自由切换
         if (slot == 30) {
-            PVPCustomModeManager.CustomConfig cf =
-                    (customModeOwner != null) ? customCfg.get(customModeOwner) : customCfg.get(name);
-            PVPCustomModeManager.ShieldMode md =
-                    (cf != null) ? cf.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
+            // ★ 第121批续12：公开房交 resolveShieldMode 兜底 FREE
+            PVPCustomModeManager.ShieldMode md = resolveShieldMode(name);
             if (md == PVPCustomModeManager.ShieldMode.ON
                     || md == PVPCustomModeManager.ShieldMode.OFF) {
                 player.sendMessage("§e[PVP] §7本局盾牌模式已由房主锁定（" + md.name() + "），不可更改");
@@ -3339,10 +3345,8 @@ public class PVPArenaManager implements Listener {
         int aTier = selArmorTier.getOrDefault(name, 0);
         // ★ 第121批续4：盾模式统一取房主键（customModeOwner），非房主键 customCfg.get(name)
         //   取不到房主配置会导致 OFF 误判成默认 true → 盾关了还发盾。
-        PVPCustomModeManager.CustomConfig shieldCfg =
-                (customModeOwner != null) ? customCfg.get(customModeOwner) : cfg;
-        PVPCustomModeManager.ShieldMode shieldMode =
-                (shieldCfg != null) ? shieldCfg.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
+        // ★ 第121批续12：公开房交 resolveShieldMode 兜底 FREE，避免 OFF 误判锁盾
+        PVPCustomModeManager.ShieldMode shieldMode = resolveShieldMode(name);
         // 盾默认值：ON 强制发 / FREE 玩家自定(默认发) / OFF 不发（超冷+使用闸拦）
         boolean shield = selShield.getOrDefault(name, shieldMode != PVPCustomModeManager.ShieldMode.OFF);
         int food = selFood.getOrDefault(name, FOOD_DEFAULT);
@@ -3460,10 +3464,8 @@ public class PVPArenaManager implements Listener {
         removePVPAdjustables(player);
 
         // 第121批续4：盾模式取房主键（customModeOwner），OFF 不发盾（清空副手），ON/FREE 才发
-        PVPCustomModeManager.CustomConfig adjShieldCfg =
-                (customModeOwner != null) ? customCfg.get(customModeOwner) : customCfg.get(name);
-        PVPCustomModeManager.ShieldMode adjMode =
-                (adjShieldCfg != null) ? adjShieldCfg.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
+        // ★ 第121批续12：公开房交 resolveShieldMode 兜底 FREE
+        PVPCustomModeManager.ShieldMode adjMode = resolveShieldMode(name);
         boolean shield = selShield.getOrDefault(name, adjMode != PVPCustomModeManager.ShieldMode.OFF);
         int food = selFood.getOrDefault(name, FOOD_DEFAULT);
         int rw = selRangedWeapon.getOrDefault(name, 0);
