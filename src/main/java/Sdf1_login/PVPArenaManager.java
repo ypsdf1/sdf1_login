@@ -1820,6 +1820,18 @@ public class PVPArenaManager implements Listener {
     }
 
     /**
+     * ★ 第121批续11：该玩家当前是否处于「禁用放置/破坏方块」的自定义 PVP 世界。
+     *   判定口径与 onCustomNoBuild / onCustomNoPlace 完全一致：
+     *   全局禁用(noBuildGlobal) 或 该玩家被单独禁用(noBuildPlayers)，且位于 PVP 世界。
+     *   供 Main.tryChainBreak 等其它入口复用，避免各自重写判定逻辑导致口径漂移。
+     */
+    public boolean isNoBuildState(Player p) {
+        if (p == null || p.getWorld() == null) return false;
+        if (!noBuildGlobal && !noBuildPlayers.contains(p.getName())) return false;
+        return isPVPWorld(p.getWorld());
+    }
+
+    /**
      * PVP火球 — 右键火焰弹发射SmallFireball，造成伤害。
      * ★ 抑制"按住右键连发"（2026-11-09 用户要求）：
      *   ① 服务端硬拦：每次右键无论发射成败都算 1 次发射，先占位再判冷却，

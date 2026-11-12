@@ -4115,6 +4115,17 @@ public class Main extends JavaPlugin
      *   仅按住Shift时生效，未按住Shift交还原版逻辑
      */
     private void tryChainBreak(Player p, org.bukkit.block.Block centerBlock) {
+        // ★ 第121批续11：连锁采集跳过「禁用放置破坏方块」的自定义 PVP 世界。
+        //   连锁采集用 block.setType(AIR) 直接破坏方块（不派发 BlockBreakEvent），
+        //   会绕过 onCustomNoBuild 的统一拦截 → 玩家采下来方块却用不了放置，
+        //   产生「采了不能用」的误会。此处直接跳过连锁采集，交还原版单块破坏
+        //   （由 onCustomNoBuild 统一拦），行为自洽。
+        //   判定复用 PVPArenaManager.isNoBuildState，与 onCustomNoBuild/onCustomNoPlace
+        //   同口径；公开/私人房未指定自定义模式时 noBuild 未启用，不影响其它世界。
+        if (pvPArenaManager != null && pvPArenaManager.isNoBuildState(p)) {
+            return; // 禁用放置破坏方块的自定义 PVP 世界：不触发连锁采集
+        }
+
         // 检查是否按住Shift
         if (!p.isSneaking()) return;
 
