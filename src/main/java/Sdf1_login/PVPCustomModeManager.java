@@ -56,12 +56,13 @@ public class PVPCustomModeManager {
         public boolean bareHands = DEF_BARE_HANDS;
 
         public String describe() {
+            // ★ 第120批：统一「是/否」用词，与 CLI 展示和按钮标签一致
             return "强制装备=" + (forceEquip ? "是" : "否")
-                    + " 道具开启=" + (itemsOn ? "开" : "关")
+                    + " 道具开启=" + (itemsOn ? "是" : "否")
                     + " 击杀换装=" + killsToSwap
-                    + " 破坏放置方块=" + (blockBreakPlace ? "允许" : "禁止")
-                    + " 盾牌开关=" + (shieldOn ? "开" : "关")
-                    + " 徒手模式=" + (bareHands ? "开" : "关");
+                    + " 破坏放置方块=" + (blockBreakPlace ? "是" : "否")
+                    + " 盾牌开关=" + (shieldOn ? "是" : "否")
+                    + " 徒手模式=" + (bareHands ? "是" : "否");
         }
     }
 
@@ -252,13 +253,15 @@ public class PVPCustomModeManager {
     }
 
     private String currentValue(CustomConfig cfg, int step) {
+        // ★ 第120批：所有布尔项统一显示「是/否」，与按钮标签 [是]/[否] 完全一致，
+        //   不再混用 开/关、允许/禁止 造成「按钮写是否、展示写开关」的语义错位。
         switch (step) {
             case 0: return cfg.forceEquip ? "是" : "否";
-            case 1: return cfg.itemsOn ? "开" : "关";
+            case 1: return cfg.itemsOn ? "是" : "否";
             case 2: return String.valueOf(cfg.killsToSwap);
-            case 3: return cfg.blockBreakPlace ? "允许" : "禁止";
-            case 4: return cfg.shieldOn ? "开" : "关";
-            case 5: return cfg.bareHands ? "开" : "关";
+            case 3: return cfg.blockBreakPlace ? "是" : "否";
+            case 4: return cfg.shieldOn ? "是" : "否";
+            case 5: return cfg.bareHands ? "是" : "否";
             default: return "?";
         }
     }

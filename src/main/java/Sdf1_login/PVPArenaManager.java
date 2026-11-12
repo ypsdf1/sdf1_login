@@ -195,8 +195,14 @@ public class PVPArenaManager implements Listener {
             new ConcurrentHashMap<>();
     //   徒手模式玩家（不发任何装备）
     private final Set<String> bareHandsPlayers = ConcurrentHashMap.newKeySet();
-    //   禁止破坏放置方块的玩家
+    //   禁止破坏放置方块的玩家（本局全局标记：禁止时拦所有玩家，含房主）
     private final Set<String> noBuildPlayers = ConcurrentHashMap.newKeySet();
+    // ★ 第120批：本局开局房主名（自定义模式第一个带 cfg 进世界的人）
+    private String customModeOwner = null;
+    // ★ 第120批：本局是否全局禁止破坏放置（forceEquip 无关，blockBreakPlace=否 即全局拦）
+    private volatile boolean noBuildGlobal = false;
+    // ★ 第120批：本局是否全局徒手（bareHands=开 即全员不发装备、不弹选装GUI）
+    private volatile boolean bareHandsGlobal = false;
     //   自定义击杀换装阈值（覆盖默认 5 杀轮回）
     private final Map<String, Integer> customKillsToSwap = new ConcurrentHashMap<>();
 
@@ -1543,6 +1549,16 @@ public class PVPArenaManager implements Listener {
         registerPlayerStats(player);
         equipmentConfirmed.remove(playerName);
 
+        // ★ 第120批：徒手模式（本局全局）→ 不清背包不发装备不弹选装GUI，玩家空手发育
+        if (bareHandsGlobal || bareHandsPlayers.contains(playerName)) {
+            bareHandsPlayers.add(playerName);
+            equipmentConfirmed.add(playerName);
+            cancelKickTimeout(playerName);
+            player.sendMessage("§e[PVP] 徒手模式：不带任何装备，靠玩家自己发育");
+            plugin.getLogger().info("[PVP] 玩家 " + playerName + " 徒手模式：跳过选装GUI与发装备");
+            return;
+        }
+
         // ★ 进入竞技场立即备份并清空原背包，防止玩家用自带装备战斗
         //   私人房间与主竞技场共享同一份 DB 备份列，跳过 DB 备份（只存内存），
         //   避免私人房的备份覆盖主竞技场备份、断线还原串场（pvp.md 第一关要求）。
@@ -1772,7 +1788,8 @@ public class PVPArenaManager implements Listener {
     @EventHandler
     public void onCustomNoBuild(BlockBreakEvent event) {
         Player p = event.getPlayer();
-        if (!noBuildPlayers.contains(p.getName())) return;
+        // ★ 第120批：禁止破坏时全局拦所有玩家（含房主），不只拦发起人
+        if (!noBuildGlobal && !noBuildPlayers.contains(p.getName())) return;
         if (!isPVPWorld(p.getWorld())) return;
         event.setCancelled(true);
     }
@@ -1780,7 +1797,8 @@ public class PVPArenaManager implements Listener {
     @EventHandler
     public void onCustomNoPlace(BlockPlaceEvent event) {
         Player p = event.getPlayer();
-        if (!noBuildPlayers.contains(p.getName())) return;
+        // ★ 第120批：禁止放置时全局拦所有玩家（含房主），不只拦发起人
+        if (!noBuildGlobal && !noBuildPlayers.contains(p.getName())) return;
         if (!isPVPWorld(p.getWorld())) return;
         event.setCancelled(true);
     }
@@ -2547,9 +2565,12 @@ public class PVPArenaManager implements Listener {
 
         // ★ 公平锁定：本局首位进入PVP世界的玩家定死"武器材质/护甲材质/附魔"三档，后续加入者不可更改
         //   自定义模式"强制装备=否"时跳过锁定，全员可自由选（pvp.md 第一关）
+        // ★ 第120批：强制装备=开时仅开局房主(customModeOwner)可选，选完立刻锁定；
+        //   非房主玩家即使先进来也不能选，直接锁死用默认值（0级/无附魔）。
         PVPCustomModeManager.CustomConfig openCfg = customCfg.get(name);
         boolean forceEquip = (openCfg != null) ? openCfg.forceEquip : true;
-        boolean isFirst = forceEquip && (lockedWeaponOwner == null);
+        boolean isOwner = (customModeOwner != null && customModeOwner.equals(name));
+        boolean isFirst = forceEquip && (lockedWeaponOwner == null) && isOwner;
         if (isFirst) {
             lockedWeaponOwner = name;
             lockedWeaponTier = 0;
@@ -2557,6 +2578,19 @@ public class PVPArenaManager implements Listener {
             lockedArmorTier = 0;
             lockedEnchantOwner = name;
             lockedEnchant = false;
+        }
+        // ★ 第120批：强制装备=开且非房主 → 直接锁死（不给选，直接用锁定值/默认值）
+        if (forceEquip && !isOwner && lockedWeaponOwner != null) {
+            // 非房主：选装值强制对齐锁定值，且标记已确认（跳过选装 GUI）
+            selWeaponTier.put(name, lockedWeaponTier != null ? lockedWeaponTier : 0);
+            selArmorTier.put(name, lockedArmorTier != null ? lockedArmorTier : 0);
+            selEnchant.put(name, lockedEnchant != null ? lockedEnchant : false);
+            equipmentConfirmed.add(name);
+            cancelKickTimeout(name);
+            equipFullSet(player);
+            player.sendMessage("§e[PVP] 本局装备已由房主 " + customModeOwner + " 锁定，已为你发放统一装备");
+            openAdjustmentGUI(player);
+            return;
         }
         // 为所有玩家初始化默认值（后续玩家材质默认跟随首人定锁值）
         if (!selWeaponTier.containsKey(name)) selWeaponTier.put(name, lockedWeaponTier != null ? lockedWeaponTier : 0);
@@ -3429,18 +3463,27 @@ public class PVPArenaManager implements Listener {
         // ★ 自定义模式生效（pvp.md 第一关）
         PVPCustomModeManager.CustomConfig cfg = customCfg.get(player.getName());
         if (cfg != null) {
+            // ★ 第120批：本局开局房主 = 第一个带自定义配置进世界的人（/pvp join custom 点开始游戏者）
+            if (customModeOwner == null) {
+                customModeOwner = player.getName();
+                plugin.getLogger().info("[PVP] 自定义模式开局房主: " + player.getName());
+            }
             // 徒手模式：不发任何装备（和强制装备是一对，必须全开，管理器已保证两者同开）
+            // ★ 第120批：本局全局生效——发起人开了徒手，后续进的人也不发装备、不弹选装GUI
             if (cfg.bareHands) {
                 bareHandsPlayers.add(player.getName());
+                bareHandsGlobal = true;
             }
             // 道具开启：关闭时击杀不发火焰弹/箭矢/搭桥蛋/换装
             // 击杀换装阈值：覆盖默认 5 杀轮回
             if (cfg.killsToSwap != PVPCustomModeManager.DEF_KILLS_TO_SWAP) {
                 customKillsToSwap.put(player.getName(), cfg.killsToSwap);
             }
-            // 破坏放置方块：禁止时取消该玩家的放置/破坏事件
+            // 破坏放置方块：禁止时全局拦所有玩家（含房主），不是只拦发起人
             if (!cfg.blockBreakPlace) {
+                noBuildGlobal = true;
                 noBuildPlayers.add(player.getName());
+                plugin.getLogger().info("[PVP] 自定义模式: 破坏放置方块=禁止，本局全局拦截所有玩家");
             }
             player.sendMessage("§6§l[PVP] 自定义模式已生效: " + cfg.describe());
         }
@@ -4039,6 +4082,10 @@ public class PVPArenaManager implements Listener {
         bareHandsPlayers.clear();
         noBuildPlayers.clear();
         customKillsToSwap.clear();
+        // ★ 第120批：房主/全局禁止/徒手标记随本局一并清空
+        customModeOwner = null;
+        noBuildGlobal = false;
+        bareHandsGlobal = false;
     }
 
     public void clearAllPVPArenaStates() {
