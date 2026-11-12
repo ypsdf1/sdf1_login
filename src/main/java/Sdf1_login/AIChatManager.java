@@ -52,6 +52,8 @@ public class AIChatManager {
      */
     private final Map<String, String> quizCheatIntent = new ConcurrentHashMap<>();
     private BukkitTask quizReloadTask = null;
+    // ★ 第119批：快问快答题库加载日志节流——没变化只在启动打一次，有变化才打
+    private String lastQuizLoadSignature = null; // qCount/aCount/来源路径 拼接签名
 
     // ★ 互动指标跳过日志静默：首次跳过记一条，之后只在状态变化（从≥→<）时再记
     private boolean prevOnlineSufficient = true;
@@ -1795,8 +1797,19 @@ public class AIChatManager {
                 plugin.getLogger().warning("[AI聊天] 读取题目文件失败: " + f.getName() + " " + e.getMessage());
             }
         }
-        plugin.getLogger().info("[AI聊天] 快问快答题目已加载 " + qCount + " 条、答案 " + aCount
-                + " 条（来源: " + dir.getAbsolutePath() + "）");
+        // ★ 第119批：题库加载日志改为「有变化才打印」——每 5 分钟轮询重载时，
+        //   若题目数/答案数/来源路径与上次完全一致则闭嘴，避免生产日志被刷屏。
+        String sig = qCount + "/" + aCount + "/" + dir.getAbsolutePath();
+        if (lastQuizLoadSignature == null) {
+            plugin.getLogger().info("[AI聊天] 快问快答题目已加载 " + qCount + " 条、答案 " + aCount
+                    + " 条（来源: " + dir.getAbsolutePath() + "）");
+            lastQuizLoadSignature = sig;
+        } else if (!lastQuizLoadSignature.equals(sig)) {
+            plugin.getLogger().info("[AI聊天] 快问快答题目已更新 " + qCount + " 条、答案 " + aCount
+                    + " 条（来源: " + dir.getAbsolutePath() + "）");
+            lastQuizLoadSignature = sig;
+        }
+        // 签名一致 → 不打日志（静默重载）
     }
 
     /** 定时重载题目（每 5 分钟，题目文件可能被管理员更新） */
