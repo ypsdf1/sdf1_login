@@ -227,8 +227,10 @@ public class PVPArenaManager implements Listener {
     private static final int FOOD_DEFAULT = 16;
 
     // ★ 第121批：盾牌模式=OFF 时给 PVP 盾牌设置的超长冷却（秒）。
-    //   效果等同被斧头破盾后的冷却：玩家一旦拿出/使用即进入该冷却，短期内不可再格挡。
-    private static final float SHIELD_OFF_COOLDOWN_SECONDS = 300.0f;
+    //   效果等同被斧头破盾后的冷却：玩家一旦拿出/使用即进入该冷却，不可再格挡。
+    //   第121批续：300s（5分钟）太短——追逐战模式 5 分钟就过去，玩家又能用盾。
+    //   改为 24 小时（86400s），一局内等同永久禁盾，最保险。
+    private static final float SHIELD_OFF_COOLDOWN_SECONDS = 86400.0f;
 
     private static final Material[] SWORD_TIERS = {
             Material.IRON_SWORD, Material.GOLDEN_SWORD, Material.DIAMOND_SWORD, Material.NETHERITE_SWORD };
