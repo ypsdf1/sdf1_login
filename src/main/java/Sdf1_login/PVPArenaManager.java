@@ -226,6 +226,10 @@ public class PVPArenaManager implements Listener {
     private static final int FOOD_MAX = 64;
     private static final int FOOD_DEFAULT = 16;
 
+    // ★ 第121批：盾牌模式=OFF 时给 PVP 盾牌设置的超长冷却（秒）。
+    //   效果等同被斧头破盾后的冷却：玩家一旦拿出/使用即进入该冷却，短期内不可再格挡。
+    private static final float SHIELD_OFF_COOLDOWN_SECONDS = 300.0f;
+
     private static final Material[] SWORD_TIERS = {
             Material.IRON_SWORD, Material.GOLDEN_SWORD, Material.DIAMOND_SWORD, Material.NETHERITE_SWORD };
     private static final Material[] AXE_TIERS = {
@@ -1861,6 +1865,39 @@ public class PVPArenaManager implements Listener {
      * ② 发射后下一 tick 删除整组、再下一 tick 还回 N-1（等价消耗 1 个，客户端视觉反馈）。
      * 放行原版扔蛋（发射逻辑保持原样，原版消耗 1 个），onBridgeEggLaunch 负责放方块。
      */
+    /**
+     * 第121批：盾牌模式=OFF 全员禁盾使用闸。
+     * 拦玩家在 PVP 世界右键使用带 PVP 标记的盾牌（含主手/副手，含管理员从面板帮忙拿出的）。
+     * 盾牌本身已带超长 UseCooldown，这里再在交互瞬间硬拦，双保险。
+     */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onPVPShieldUse(PlayerInteractEvent event) {
+        if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        Player player = event.getPlayer();
+        if (!inPVPArena.contains(player.getName())) return;
+
+        for (ItemStack hand : new ItemStack[]{
+                player.getInventory().getItemInMainHand(),
+                player.getInventory().getItemInOffHand()}) {
+            if (hand == null || hand.getType() != Material.SHIELD) continue;
+            ItemMeta hm = hand.getItemMeta();
+            if (hm == null || !hm.hasLore()) continue;
+            List<String> lore = hm.getLore();
+            if (lore == null || !lore.contains(PVP_ITEM_MARKER)) continue;
+
+            // 仅当本局盾牌模式=OFF 才拦（FREE/ON 交还原版）
+            PVPCustomModeManager.CustomConfig useCfg = customCfg.get(player.getName());
+            PVPCustomModeManager.ShieldMode useMode =
+                    (useCfg != null) ? useCfg.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
+            if (useMode != PVPCustomModeManager.ShieldMode.OFF) return;
+
+            event.setCancelled(true);
+            player.sendMessage("§c§l[PVP] §f本局禁用盾牌，无法使用");
+            player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
+            return;
+        }
+    }
+
     @EventHandler(priority = EventPriority.HIGH)
     public void onBridgeEggUse(PlayerInteractEvent event) {
         if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
@@ -2563,10 +2600,10 @@ public class PVPArenaManager implements Listener {
         guiOpenedMillis.put(name, System.currentTimeMillis());
         graceReopenCount.put(name, 0);
 
-        // ★ 公平锁定：本局首位进入PVP世界的玩家定死"武器材质/护甲材质/附魔"三档，后续加入者不可更改
-        //   自定义模式"强制装备=否"时跳过锁定，全员可自由选（pvp.md 第一关）
-        // ★ 第120批：强制装备=开时仅开局房主(customModeOwner)可选，选完立刻锁定；
-        //   非房主玩家即使先进来也不能选，直接锁死用默认值（0级/无附魔）。
+        // ★ 第121批：强制装备=开 仅锁定 武器材质/护甲材质/附魔 三项（GUI 里灰显不可点不可改）；
+        //   弓/弩/熟食/盾牌 未锁定时仍可自由切换选装。强制=关 时全员不锁定，自由选。
+        //   第120批的「非房主直接跳 GUI 发统一装备」已删（与 121 批需求冲突：强制模式也要让玩家
+        //   在 GUI 里搭配弓弩/熟食/盾）。
         PVPCustomModeManager.CustomConfig openCfg = customCfg.get(name);
         boolean forceEquip = (openCfg != null) ? openCfg.forceEquip : true;
         boolean isOwner = (customModeOwner != null && customModeOwner.equals(name));
@@ -2579,20 +2616,7 @@ public class PVPArenaManager implements Listener {
             lockedEnchantOwner = name;
             lockedEnchant = false;
         }
-        // ★ 第120批：强制装备=开且非房主 → 直接锁死（不给选，直接用锁定值/默认值）
-        if (forceEquip && !isOwner && lockedWeaponOwner != null) {
-            // 非房主：选装值强制对齐锁定值，且标记已确认（跳过选装 GUI）
-            selWeaponTier.put(name, lockedWeaponTier != null ? lockedWeaponTier : 0);
-            selArmorTier.put(name, lockedArmorTier != null ? lockedArmorTier : 0);
-            selEnchant.put(name, lockedEnchant != null ? lockedEnchant : false);
-            equipmentConfirmed.add(name);
-            cancelKickTimeout(name);
-            equipFullSet(player);
-            player.sendMessage("§e[PVP] 本局装备已由房主 " + customModeOwner + " 锁定，已为你发放统一装备");
-            openAdjustmentGUI(player);
-            return;
-        }
-        // 为所有玩家初始化默认值（后续玩家材质默认跟随首人定锁值）
+        // 为所有玩家初始化默认值（强制模式下材质/附魔默认跟随锁定值，非强制模式自由）
         if (!selWeaponTier.containsKey(name)) selWeaponTier.put(name, lockedWeaponTier != null ? lockedWeaponTier : 0);
         if (!selArmorTier.containsKey(name)) selArmorTier.put(name, lockedArmorTier != null ? lockedArmorTier : 0);
         if (!selEnchant.containsKey(name)) selEnchant.put(name, lockedEnchant != null ? lockedEnchant : false);
@@ -2600,14 +2624,25 @@ public class PVPArenaManager implements Listener {
         if (!selFood.containsKey(name)) selFood.put(name, FOOD_DEFAULT);
         if (!selRangedWeapon.containsKey(name)) selRangedWeapon.put(name, 0); // 0=弓(默认)
 
-        boolean weaponLocked = (lockedWeaponOwner != null && !lockedWeaponOwner.equals(name));
-        boolean armorLocked = (lockedArmorOwner != null && !lockedArmorOwner.equals(name));
-        boolean enchantLocked = (lockedEnchantOwner != null && !lockedEnchantOwner.equals(name));
+        // ★ 第121批：强制装备=开 → 武器材质/护甲材质/附魔 锁死（GUI 灰显不可点不可改）；
+        //   强制=关 → 不锁定，全员自由选。弓/弩/熟食 以及 盾牌（FREE 中间值）仍可自由切换。
+        // 盾牌三态（取本局房主配置）：OFF=全员禁盾(超冷+拦使用) / FREE=中间值玩家自选 / ON=强制开盾
+        PVPCustomModeManager.CustomConfig shieldCfg =
+                (customModeOwner != null) ? customCfg.get(customModeOwner) : openCfg;
+        PVPCustomModeManager.ShieldMode shieldMode =
+                (shieldCfg != null) ? shieldCfg.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
+        boolean shieldLocked = (shieldMode == PVPCustomModeManager.ShieldMode.ON)
+                || (shieldMode == PVPCustomModeManager.ShieldMode.OFF);
+        // 强制=开 时 武器/护甲/附魔 锁死；强制=关 时自由选
+        boolean weaponLocked = forceEquip;
+        boolean armorLocked = forceEquip;
+        boolean enchantLocked = forceEquip;
 
         int myWeapon = selWeaponTier.getOrDefault(name, 0);
         int myArmor = selArmorTier.getOrDefault(name, 0);
         boolean myEnchant = selEnchant.getOrDefault(name, false);
-        boolean myShield = selShield.getOrDefault(name, true);
+        // 盾牌默认值：ON 强制开 / OFF 默认关(且超冷) / FREE 默认开(玩家可自关)
+        boolean myShield = selShield.getOrDefault(name, shieldMode != PVPCustomModeManager.ShieldMode.OFF);
         int myFood = selFood.getOrDefault(name, FOOD_DEFAULT);
         int myRanged = selRangedWeapon.getOrDefault(name, 0); // 0弓 1弩
 
@@ -2691,15 +2726,30 @@ public class PVPArenaManager implements Listener {
         }
         gui.setItem(28, enchBtn);
 
-        // 盾牌开关（30）— 所有玩家可切换
-        ItemStack shBtn = new ItemStack(myShield ? Material.LIME_STAINED_GLASS_PANE : Material.RED_STAINED_GLASS_PANE);
-        ItemMeta sm = shBtn.getItemMeta();
-        if (sm != null) {
-            sm.setDisplayName(myShield ? "§a§l盾牌: 装备" : "§c§l盾牌: 不装备");
-            sm.setLore(Arrays.asList("§7副手装备，可随时开关", myShield ? "§a点击取消" : "§a点击装备"));
-            shBtn.setItemMeta(sm);
+        // 盾牌开关（30）— 第121批三态：ON=锁定开 / OFF=锁定关(超冷) / FREE=可自由开/关
+        if (shieldLocked) {
+            Material lockMat = myShield ? Material.LIME_STAINED_GLASS_PANE : Material.RED_STAINED_GLASS_PANE;
+            ItemStack shBtnLock = new ItemStack(lockMat);
+            ItemMeta smL = shBtnLock.getItemMeta();
+            if (smL != null) {
+                smL.setDisplayName((myShield ? "§a§l" : "§c§l")
+                        + "盾牌: " + (myShield ? "强制装备" : "禁用") + " (已锁定)");
+                smL.setLore(Arrays.asList("§7由房主设定: " + shieldMode.name(),
+                        myShield ? "§e全员必须使用盾牌" : "§e全员不可使用盾牌（超冷）"));
+                shBtnLock.setItemMeta(smL);
+            }
+            gui.setItem(30, shBtnLock);
+        } else {
+            // FREE 中间值：玩家自选开/关
+            ItemStack shBtn = new ItemStack(myShield ? Material.LIME_STAINED_GLASS_PANE : Material.RED_STAINED_GLASS_PANE);
+            ItemMeta sm = shBtn.getItemMeta();
+            if (sm != null) {
+                sm.setDisplayName(myShield ? "§a§l盾牌: 装备" : "§c§l盾牌: 不装备");
+                sm.setLore(Arrays.asList("§7副手装备，可随时开关（自由模式）", myShield ? "§a点击取消" : "§a点击装备"));
+                shBtn.setItemMeta(sm);
+            }
+            gui.setItem(30, shBtn);
         }
-        gui.setItem(30, shBtn);
 
         // 远程武器切换（29）— 弓/弩二选一，默认弓，属默认装备
         ItemStack rwBtn = new ItemStack(myRanged == 1 ? Material.CROSSBOW : Material.BOW);
@@ -2743,10 +2793,18 @@ public class PVPArenaManager implements Listener {
     private void openAdjustmentGUI(Player player) {
         String name = player.getName();
 
+        // ★ 第121批：盾三态（取本局房主配置）：ON=强制开 / OFF=禁用(超冷) / FREE=中间值可自选
+        PVPCustomModeManager.CustomConfig adjShieldCfg =
+                (customModeOwner != null) ? customCfg.get(customModeOwner) : customCfg.get(name);
+        PVPCustomModeManager.ShieldMode adjShieldMode =
+                (adjShieldCfg != null) ? adjShieldCfg.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
+        boolean adjShieldLocked = (adjShieldMode == PVPCustomModeManager.ShieldMode.ON)
+                || (adjShieldMode == PVPCustomModeManager.ShieldMode.OFF);
+
         int myWeapon = selWeaponTier.getOrDefault(name, 0);
         int myArmor = selArmorTier.getOrDefault(name, 0);
         boolean myEnchant = selEnchant.getOrDefault(name, false);
-        boolean myShield = selShield.getOrDefault(name, true);
+        boolean myShield = selShield.getOrDefault(name, adjShieldMode != PVPCustomModeManager.ShieldMode.OFF);
         int myFood = selFood.getOrDefault(name, FOOD_DEFAULT);
         int myRanged = selRangedWeapon.getOrDefault(name, 0);
 
@@ -2836,15 +2894,30 @@ public class PVPArenaManager implements Listener {
                 "§7首次选装后不可更改");
         gui.setItem(28, enchBtn);
 
-        // 盾牌开关（30）— 可调整
-        ItemStack shBtn = new ItemStack(myShield ? Material.LIME_STAINED_GLASS_PANE : Material.RED_STAINED_GLASS_PANE);
-        ItemMeta sm = shBtn.getItemMeta();
-        if (sm != null) {
-            sm.setDisplayName(myShield ? "§a§l盾牌: 装备" : "§c§l盾牌: 不装备");
-            sm.setLore(Arrays.asList("§7副手装备", myShield ? "§a点击取消" : "§a点击装备"));
-            shBtn.setItemMeta(sm);
+        // 盾牌开关（30）— 第121批三态：ON=锁定开 / OFF=锁定关(超冷) / FREE=可自由开/关
+        if (adjShieldLocked) {
+            ItemStack shBtnLock = new ItemStack(myShield ? Material.LIME_STAINED_GLASS_PANE
+                    : Material.RED_STAINED_GLASS_PANE);
+            ItemMeta smL = shBtnLock.getItemMeta();
+            if (smL != null) {
+                smL.setDisplayName((myShield ? "§a§l" : "§c§l")
+                        + "盾牌: " + (myShield ? "强制装备" : "禁用") + " (已锁定)");
+                smL.setLore(Arrays.asList("§7由房主设定: " + adjShieldMode.name(),
+                        myShield ? "§e全员必须使用盾牌" : "§e全员不可使用盾牌（超冷）"));
+                shBtnLock.setItemMeta(smL);
+            }
+            gui.setItem(30, shBtnLock);
+        } else {
+            ItemStack shBtn = new ItemStack(myShield ? Material.LIME_STAINED_GLASS_PANE
+                    : Material.RED_STAINED_GLASS_PANE);
+            ItemMeta sm = shBtn.getItemMeta();
+            if (sm != null) {
+                sm.setDisplayName(myShield ? "§a§l盾牌: 装备" : "§c§l盾牌: 不装备");
+                sm.setLore(Arrays.asList("§7副手装备（自由模式）", myShield ? "§a点击取消" : "§a点击装备"));
+                shBtn.setItemMeta(sm);
+            }
+            gui.setItem(30, shBtn);
         }
-        gui.setItem(30, shBtn);
 
         // 远程武器切换（29）— 可调整
         ItemStack rwBtn = new ItemStack(myRanged == 1 ? Material.CROSSBOW : Material.BOW);
@@ -3018,14 +3091,24 @@ public class PVPArenaManager implements Listener {
                 player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
                 return true;
             }
-            // 盾牌（30）— 可调整
+            // 盾牌（30）— 可调整（仅 FREE 模式；ON/OFF 已由房主锁定）
             if (slot == 30) {
+                PVPCustomModeManager.CustomConfig cf =
+                        (customModeOwner != null) ? customCfg.get(customModeOwner) : customCfg.get(name);
+                PVPCustomModeManager.ShieldMode md =
+                        (cf != null) ? cf.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
+                if (md == PVPCustomModeManager.ShieldMode.ON
+                        || md == PVPCustomModeManager.ShieldMode.OFF) {
+                    player.sendMessage("§e[PVP] §7本局盾牌模式已由房主锁定（" + md.name() + "），不可更改");
+                    player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
+                    return true;
+                }
                 boolean cur = selShield.getOrDefault(name, true);
                 selShield.put(name, !cur);
                 reEquipAdjustments(player);
                 guiReopening.add(name);
                 openAdjustmentGUI(player);
-                player.sendMessage("§a[PVP] 盾牌已" + (!cur ? "§a装备" : "§c取消"));
+                player.sendMessage("§a[PVP] 盾牌已" + (!cur ? "§a装备" : "§c取消") + "（自由模式）");
                 player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
                 return true;
             }
@@ -3128,14 +3211,24 @@ public class PVPArenaManager implements Listener {
             return true;
         }
 
-        // 盾牌开关（30）— 所有玩家可切换
+        // 盾牌开关（30）— 第121批三态：ON/OFF 锁定时拒点，FREE 可自由切换
         if (slot == 30) {
+            PVPCustomModeManager.CustomConfig cf =
+                    (customModeOwner != null) ? customCfg.get(customModeOwner) : customCfg.get(name);
+            PVPCustomModeManager.ShieldMode md =
+                    (cf != null) ? cf.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
+            if (md == PVPCustomModeManager.ShieldMode.ON
+                    || md == PVPCustomModeManager.ShieldMode.OFF) {
+                player.sendMessage("§e[PVP] §7本局盾牌模式已由房主锁定（" + md.name() + "），不可更改");
+                player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
+                return true;
+            }
             boolean cur = selShield.getOrDefault(name, true);
             selShield.put(name, !cur);
             equipInteracted.add(name);
             guiReopening.add(name);
             openEquipmentSelection(player);
-            player.sendMessage("§a[PVP] 盾牌已" + (!cur ? "§a装备" : "§c取消"));
+            player.sendMessage("§a[PVP] 盾牌已" + (!cur ? "§a装备" : "§c取消") + "（自由模式）");
             player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
             return true;
         }
@@ -3207,9 +3300,13 @@ public class PVPArenaManager implements Listener {
         }
         int wTier = selWeaponTier.getOrDefault(name, 0);
         int aTier = selArmorTier.getOrDefault(name, 0);
-        // ★ 盾牌默认值：自定义模式"盾牌开关=默认关"时默认不发（玩家仍可在调整GUI打开）
+        // ★ 盾牌默认值：自定义模式"盾牌模式"为 ON 时默认发盾，OFF/FREE 时默认不发（玩家仍可在调整GUI开启）
+        //   第121批：字段 shieldOn 已迁到 shieldMode 三态，用 isShieldOn() 等价读取
         boolean shield = selShield.getOrDefault(name,
-                (cfg != null) ? cfg.shieldOn : true);
+                (cfg != null) ? cfg.isShieldOn() : true);
+        // 本局盾牌模式（取房主配置）：OFF=全员禁盾(超冷) / FREE=中间值 / ON=强制开盾
+        PVPCustomModeManager.ShieldMode shieldMode =
+                (cfg != null) ? cfg.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
         int food = selFood.getOrDefault(name, FOOD_DEFAULT);
         int rw = selRangedWeapon.getOrDefault(name, 0); // 0弓 1弩
 
@@ -3242,6 +3339,12 @@ public class PVPArenaManager implements Listener {
                 m.setDisplayName("§a§lPVP盾牌");
                 m.setLore(Arrays.asList("§7格挡近战攻击", PVP_ITEM_MARKER));
                 sh.setItemMeta(m);
+            }
+            // ★ 第121批：盾牌模式=OFF 时全员禁盾——发一把带超长冷却的盾牌，
+            //   效果等同被斧头破盾冷却（拿出即进入冷却，不可使用）；
+            //   管理员帮忙从面板发盾也照拦（使用闸按 PVP 标记识别）。
+            if (shieldMode == PVPCustomModeManager.ShieldMode.OFF) {
+                applyShieldUseCooldown(sh, SHIELD_OFF_COOLDOWN_SECONDS);
             }
             player.getInventory().setItemInOffHand(sh);
         }
@@ -3324,6 +3427,10 @@ public class PVPArenaManager implements Listener {
         boolean shield = selShield.getOrDefault(name, true);
         int food = selFood.getOrDefault(name, FOOD_DEFAULT);
         int rw = selRangedWeapon.getOrDefault(name, 0);
+        // 本局盾牌模式（取房主配置）：OFF=全员禁盾(超冷) / FREE=中间值 / ON=强制开盾
+        PVPCustomModeManager.CustomConfig adjCfg = customCfg.get(name);
+        PVPCustomModeManager.ShieldMode adjMode =
+                (adjCfg != null) ? adjCfg.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
 
         // 盾牌（副手）
         if (shield) {
@@ -3333,6 +3440,10 @@ public class PVPArenaManager implements Listener {
                 sm.setDisplayName("§a§lPVP盾牌");
                 sm.setLore(Arrays.asList("§7格挡近战攻击", PVP_ITEM_MARKER));
                 sh.setItemMeta(sm);
+            }
+            // ★ 第121批：盾牌模式=OFF 时全员禁盾——超长冷却等同破盾冷却
+            if (adjMode == PVPCustomModeManager.ShieldMode.OFF) {
+                applyShieldUseCooldown(sh, SHIELD_OFF_COOLDOWN_SECONDS);
             }
             player.getInventory().setItemInOffHand(sh);
         }
@@ -3373,6 +3484,18 @@ public class PVPArenaManager implements Listener {
 
         player.sendMessage("§a§l[PVP] §7装备调整已应用");
         player.playSound(player.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 0.6f, 1.2f);
+    }
+
+    /**
+     * 第121批：给 PVP 盾牌写入超长使用冷却（UseCooldown 组件）。
+     * 盾牌模式=OFF 全员禁盾时使用——玩家（含管理员从面板帮忙拿出的）一旦试图使用，
+     * 即进入超长冷却，效果等同被斧头破盾后的不可用状态。
+     */
+    private void applyShieldUseCooldown(ItemStack shield, float seconds) {
+        if (shield == null || shield.getType() != Material.SHIELD) return;
+        io.papermc.paper.datacomponent.item.UseCooldown cooldown =
+                io.papermc.paper.datacomponent.item.UseCooldown.useCooldown(seconds).build();
+        shield.setData(io.papermc.paper.datacomponent.DataComponentTypes.USE_COOLDOWN, cooldown);
     }
 
     // ==================== 命令入口 ====================

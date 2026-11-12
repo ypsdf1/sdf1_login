@@ -5979,6 +5979,7 @@ public class AreaProtection implements Listener {
         if (waxAc == null) return; // 不在任何领地内 → 不干预
 
         if (isWaxDenied(p, waxAc)) {
+            // 铜块（方块）保持现状：DENY + cancel 双重拦截（用户 121批明令不动）。
             e.setUseInteractedBlock(org.bukkit.event.Event.Result.DENY);
             e.setUseItemInHand(org.bukkit.event.Event.Result.DENY);
             e.setCancelled(true);
@@ -7035,22 +7036,31 @@ public class AreaProtection implements Listener {
         }
     }
 
-    // ★ 投喂动物检测
+    // ★ 投喂动物检测 + 铜傀儡涂蜡/刮蜡拦截（121批）
+    // 默认优先级（原写法）：村民交易/动物投喂拦截靠 HIGHEST 会被误伤拦死，
+    // 铜傀儡涂蜡/刮蜡走方块交互路径（onWaxInteract）已拦，此处实体路径仅作兜底提示。
     @EventHandler
     public void onEntityInteract(PlayerInteractEntityEvent e) {
         if (!(e.getPlayer() instanceof Player)) return;
         Player p = e.getPlayer();
         Entity entity = e.getRightClicked();
 
-        // ★ 蜜脾涂蜡实体（铜傀儡等）：受涂蜡权限管控（与其他 deny* 对齐，仅约束普通访客）
+        // ★ 第121批：蜜脾涂蜡/刮蜡铜傀儡（COPPER_GOLEM）——拦住 + 提示，玩家实际无法操作。
+        //   原写法未限定实体类型（蜜脾右键任何实体都拦）且铜傀儡实际没管住（拦截路径不完整）。
+        //   修正：仅 COPPER_GOLEM 实体触发，setCancelled 真正拦住涂蜡/刮蜡动作。
+        // ★ 第121批：蜜脾=涂蜡、任意斧头=刮蜡（与方块蜡拦截口径一致），铜傀儡两种动作都拦
         ItemStack waxHand = p.getInventory().getItemInMainHand();
-        if (waxHand != null && waxHand.getType() == Material.HONEYCOMB) {
+        Material waxMat = waxHand != null ? waxHand.getType() : Material.AIR;
+        boolean waxOn = waxMat == Material.HONEYCOMB;
+        boolean waxOff = waxMat.name().endsWith("_AXE");
+        if ((waxOn || waxOff)
+                && entity.getType() == org.bukkit.entity.EntityType.COPPER_GOLEM) {
             Location waxLoc = entity.getLocation();
             AreaConfig waxAc = getArea(waxLoc.getWorld().getName(),
                     waxLoc.getBlockX(), waxLoc.getBlockY(), waxLoc.getBlockZ());
             if (isWaxDenied(p, waxAc)) {
                 e.setCancelled(true);
-                p.sendMessage("§c§l[区域防护] §f禁止涂蜡");
+                p.sendMessage("§c§l[区域防护] §f禁止" + (waxOn ? "涂蜡" : "刮蜡") + "铜傀儡");
                 return;
             }
         }

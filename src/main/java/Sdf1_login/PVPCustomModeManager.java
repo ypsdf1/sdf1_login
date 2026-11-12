@@ -43,8 +43,11 @@ public class PVPCustomModeManager {
 
     /** 配置项中文名（CLI 菜单展示用） */
     public static final String[] OPTION_NAMES = {
-            "强制装备", "道具开启", "击杀换装", "破坏放置方块", "盾牌开关", "徒手模式"
+            "强制装备", "道具开启", "击杀换装", "破坏放置方块", "盾牌模式", "徒手模式"
     };
+
+    /** 盾牌三态（第121批）：关=禁盾/自由=中间值(玩家自选装不装)/开=强制装盾 */
+    public enum ShieldMode { OFF, FREE, ON }
 
     /** 当前正在配置的玩家 → 配置快照 */
     public static class CustomConfig {
@@ -52,17 +55,30 @@ public class PVPCustomModeManager {
         public boolean itemsOn = DEF_ITEMS_ON;
         public int killsToSwap = DEF_KILLS_TO_SWAP;
         public boolean blockBreakPlace = DEF_BLOCK_BREAK_PLACE;
-        public boolean shieldOn = DEF_SHIELD_ON;
+        /** 第121批：盾牌三态。OFF=禁盾(强制=关时全员发超冷盾), FREE=中间值(玩家自选), ON=强制开盾 */
+        public ShieldMode shieldMode = ShieldMode.OFF;
+        /** 旧字段兼容（等价于 shieldMode==ON），供未迁移的调用点 */
+        public boolean isShieldOn() { return shieldMode == ShieldMode.ON; }
         public boolean bareHands = DEF_BARE_HANDS;
 
         public String describe() {
-            // ★ 第120批：统一「是/否」用词，与 CLI 展示和按钮标签一致
+            // ★ 第120批：统一「是/否」用词，与 CLI 展示和按钮标签一致；盾牌改三态文案
             return "强制装备=" + (forceEquip ? "是" : "否")
                     + " 道具开启=" + (itemsOn ? "是" : "否")
                     + " 击杀换装=" + killsToSwap
                     + " 破坏放置方块=" + (blockBreakPlace ? "是" : "否")
-                    + " 盾牌开关=" + (shieldOn ? "是" : "否")
+                    + " 盾牌模式=" + shieldModeLabel()
                     + " 徒手模式=" + (bareHands ? "是" : "否");
+        }
+
+        /** 盾牌三态文案：关/自由/开 */
+        private String shieldModeLabel() {
+            switch (shieldMode) {
+                case ON: return "开";
+                case FREE: return "自由";
+                case OFF:
+                default: return "关";
+            }
         }
     }
 
@@ -143,6 +159,14 @@ public class PVPCustomModeManager {
                     .hoverEvent(HoverEvent.showText(Component.text("§e点击切换为「否」")));
             line = line.append(btnYes).append(btnNo);
         }
+        // ★ 第121批：盾牌模式项（step 4）加第三档「自由」按钮（中间值），三态 开/自由/关
+        if (step == 4) {
+            Component btnFree = Component.text("§b[自由] ")
+                    .clickEvent(ClickEvent.runCommand(
+                            "/pvp custom set shield free"))
+                    .hoverEvent(HoverEvent.showText(Component.text("§e点击切换为「自由」(玩家自选装不装盾)")));
+            line = line.append(btnFree);
+        }
         p.sendMessage(line);
     }
 
@@ -197,7 +221,7 @@ public class PVPCustomModeManager {
                 cfg.killsToSwap = v;
                 break;
             case 3: cfg.blockBreakPlace = parseBool(val); break;
-            case 4: cfg.shieldOn = parseBool(val); break;
+            case 4: cfg.shieldMode = parseShieldMode(val); break;
             case 5: cfg.bareHands = parseBool(val); break;
             default: return false;
         }
@@ -227,6 +251,20 @@ public class PVPCustomModeManager {
         }
         // 未识别值：默认 false（与旧行为一致），但日志会在 setOption 入口先抓到原始 val
         return false;
+    }
+
+    /** 盾牌三态解析（第121批）：开/自由/关，CLI 按钮发 on/free/off 三档 */
+    private ShieldMode parseShieldMode(String val) {
+        if (val == null) return ShieldMode.OFF;
+        String t = val.toLowerCase().trim();
+        if (t.equals("开") || t.equals("on") || t.equals("1")
+                || t.equals("true") || t.equals("yes") || t.equals("是")) {
+            return ShieldMode.ON;
+        }
+        if (t.equals("自由") || t.equals("free") || t.equals("2") || t.equals("mid")) {
+            return ShieldMode.FREE;
+        }
+        return ShieldMode.OFF; // 关/off/0/false/否 及未识别
     }
 
     /** 恢复出厂默认搭配 */
@@ -260,7 +298,13 @@ public class PVPCustomModeManager {
             case 1: return cfg.itemsOn ? "是" : "否";
             case 2: return String.valueOf(cfg.killsToSwap);
             case 3: return cfg.blockBreakPlace ? "是" : "否";
-            case 4: return cfg.shieldOn ? "是" : "否";
+            case 4:
+                switch (cfg.shieldMode) {
+                    case ON: return "开";
+                    case FREE: return "自由";
+                    case OFF:
+                    default: return "关";
+                }
             case 5: return cfg.bareHands ? "是" : "否";
             default: return "?";
         }
