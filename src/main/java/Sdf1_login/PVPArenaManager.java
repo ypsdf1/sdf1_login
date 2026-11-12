@@ -3519,13 +3519,14 @@ public class PVPArenaManager implements Listener {
         String name = p.getName();
         int n = shieldViolations.merge(name, 1, Integer::sum);
         if (n <= 2) {
-            // 前两次警告
-            p.sendMessage("§e§l[PVP] §e盾牌违规 " + n + "/3 §f再次违规将被遣返到出生点");
+            // 前两次警告：不透露违规次数（避免「写 1/n = 告诉玩家这次不罚你」），
+            // 用模糊的「再犯将被处罚」表述，让玩家知道有后果但不知具体计数。
+            p.sendMessage("§e§l[PVP] §f本局禁用盾牌，继续使用将被强制遣返");
             p.playSound(p.getLocation(), Sound.ENTITY_ENDER_DRAGON_GROWL, 0.4f, 1.2f);
             return;
         }
-        // 第三次：遣返到玩家自己的出生点 + 清零
-        p.sendMessage("§c§l[PVP] §f盾牌违规 3 次，已被遣返到你的出生点");
+        // 第三次：遣返到玩家自己的出生点 + 清零（同样不透露「3 次」）
+        p.sendMessage("§c§l[PVP] §f盾牌使用违规，已被强制遣返到你的出生点");
         Location dest = getBedOrSpawnLocation(p);
         if (dest == null || dest.getWorld() == null) {
             World main = Bukkit.getWorlds().get(0);
@@ -3585,7 +3586,7 @@ public class PVPArenaManager implements Listener {
                 }
             }
             if (cleared > 0) {
-                p.sendMessage("§c§l[PVP] §f本局禁用盾牌，已没收 " + cleared + " 个盾牌");
+                p.sendMessage("§c§l[PVP] §f本局禁用盾牌，盾牌已被没收");
                 p.playSound(p.getLocation(), Sound.ENTITY_VILLAGER_NO, 0.8f, 1.0f);
                 registerShieldViolation(p);
             }
