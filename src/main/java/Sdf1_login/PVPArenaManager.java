@@ -3586,7 +3586,8 @@ public class PVPArenaManager implements Listener {
                 }
             }
             if (cleared > 0) {
-                p.sendMessage("§c§l[PVP] §f本局禁用盾牌，盾牌已被没收");
+                // 没收提示保留数量（事实陈述）；处罚提示不透露次数（最小化信息披露，第121批续9）
+                p.sendMessage("§c§l[PVP] §f本局禁用盾牌，已没收 " + cleared + " 个盾牌");
                 p.playSound(p.getLocation(), Sound.ENTITY_VILLAGER_NO, 0.8f, 1.0f);
                 registerShieldViolation(p);
             }
