@@ -2638,12 +2638,15 @@ public class PVPArenaManager implements Listener {
                 (shieldCfg != null) ? shieldCfg.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
         boolean shieldLocked = (shieldMode == PVPCustomModeManager.ShieldMode.ON)
                 || (shieldMode == PVPCustomModeManager.ShieldMode.OFF);
-        // 强制=开 时 武器/护甲/附魔 锁死（仅对 lock 已固化后的非房主生效；房主开 GUI 那次仍可选）；
-        // 强制=关 时自由选。★ 第121批续：加 lockedXxxOwner!=null 前置——lock 未固化时不锁定，
-        //   否则非房主先开 GUI 会因 lockedEnchant==null 在 lore 解包处 NPE。
-        boolean weaponLocked = forceEquip && (lockedWeaponOwner != null);
-        boolean armorLocked = forceEquip && (lockedArmorOwner != null);
-        boolean enchantLocked = forceEquip && (lockedEnchantOwner != null);
+        // ★ 第121批续2：锁定判定 = 非房主 && lock已固化 && 强制开。
+        //   房主（customModeOwner）在开 GUI 时永远可选（用公开房间那套原生选装，不用灰玻璃板），
+        //   点选实时写 lock；非房主在 lock 固化且强制开时锁定（灰玻璃板不可点）。
+        //   加 lockedXxxOwner!=null 前置防 NPE：lock 未固化时 lockedEnchant==null，
+        //   解包会在 lore 处崩（第121批 NPE 根因）。
+        boolean isOwnerPlayer = (customModeOwner != null && customModeOwner.equals(name));
+        boolean weaponLocked = !isOwnerPlayer && forceEquip && (lockedWeaponOwner != null);
+        boolean armorLocked = !isOwnerPlayer && forceEquip && (lockedArmorOwner != null);
+        boolean enchantLocked = !isOwnerPlayer && forceEquip && (lockedEnchantOwner != null);
 
         int myWeapon = selWeaponTier.getOrDefault(name, 0);
         int myArmor = selArmorTier.getOrDefault(name, 0);
@@ -2985,6 +2988,9 @@ public class PVPArenaManager implements Listener {
 
     private ItemStack makeTierButton(Material mat, String label, int tier, int selectedTier, boolean locked, Integer lockedTier) {
         boolean selected = (tier == selectedTier);
+        // ★ 第121批续2：房主可选装备时（未锁定）一律用对应材质物品直接渲染，
+        //   不再用灰色玻璃板占位符——保持与公开房间原生选装一致的观感，
+        //   灰色玻璃板仅用于「已锁定且非当前选中」的不可点项（公开房间无此场景）。
         ItemStack it;
         if (locked && !selected) {
             it = new ItemStack(Material.GRAY_STAINED_GLASS_PANE);
@@ -3156,9 +3162,13 @@ public class PVPArenaManager implements Listener {
             return false;
         }
 
-        boolean weaponLocked = (lockedWeaponOwner != null && !lockedWeaponOwner.equals(name));
-        boolean armorLocked = (lockedArmorOwner != null && !lockedArmorOwner.equals(name));
-        boolean enchantLocked = (lockedEnchantOwner != null && !lockedEnchantOwner.equals(name));
+        // ★ 第121批续2：锁定口径与渲染一致——房主永不锁定（可用公开房间原生选装），
+        //   非房主在 lock 固化后锁定。原写法 !lockedXxxOwner.equals(name) 在房主未设 lock
+        //   时（lockedXxxOwner==null）会把房主误判为锁定 → 房主被灰玻璃板挡住。
+        boolean clickOwner = (customModeOwner != null && customModeOwner.equals(name));
+        boolean weaponLocked = !clickOwner && lockedWeaponOwner != null;
+        boolean armorLocked = !clickOwner && lockedArmorOwner != null;
+        boolean enchantLocked = !clickOwner && lockedEnchantOwner != null;
 
         // ★ 武器材质直选（10-13）：铁/金/钻/合金，点哪个直接切换
         if (slot >= 10 && slot <= 13) {
