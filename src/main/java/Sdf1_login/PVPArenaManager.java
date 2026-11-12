@@ -2609,7 +2609,10 @@ public class PVPArenaManager implements Listener {
         PVPCustomModeManager.CustomConfig openCfg = customCfg.get(name);
         boolean forceEquip = (openCfg != null) ? openCfg.forceEquip : true;
         boolean isOwner = (customModeOwner != null && customModeOwner.equals(name));
-        boolean isFirst = forceEquip && (lockedWeaponOwner == null) && isOwner;
+        // ★ 第121批续：房主拥有「一次性选装权限」——开 GUI 时若 lock 尚未固化，房主先以默认档
+        //   选装（GUI 可点），选完点确认才把 lock 定死给后续玩家；非房主在 forceEquip 下
+        //   lock 一旦固化即锁定。原先硬编码 0=铁套直接定死，房主进屋就是铁套、无选装机会。
+        boolean isFirst = isOwner && (lockedWeaponOwner == null);
         if (isFirst) {
             lockedWeaponOwner = name;
             lockedWeaponTier = 0;
@@ -2635,10 +2638,12 @@ public class PVPArenaManager implements Listener {
                 (shieldCfg != null) ? shieldCfg.shieldMode : PVPCustomModeManager.ShieldMode.OFF;
         boolean shieldLocked = (shieldMode == PVPCustomModeManager.ShieldMode.ON)
                 || (shieldMode == PVPCustomModeManager.ShieldMode.OFF);
-        // 强制=开 时 武器/护甲/附魔 锁死；强制=关 时自由选
-        boolean weaponLocked = forceEquip;
-        boolean armorLocked = forceEquip;
-        boolean enchantLocked = forceEquip;
+        // 强制=开 时 武器/护甲/附魔 锁死（仅对 lock 已固化后的非房主生效；房主开 GUI 那次仍可选）；
+        // 强制=关 时自由选。★ 第121批续：加 lockedXxxOwner!=null 前置——lock 未固化时不锁定，
+        //   否则非房主先开 GUI 会因 lockedEnchant==null 在 lore 解包处 NPE。
+        boolean weaponLocked = forceEquip && (lockedWeaponOwner != null);
+        boolean armorLocked = forceEquip && (lockedArmorOwner != null);
+        boolean enchantLocked = forceEquip && (lockedEnchantOwner != null);
 
         int myWeapon = selWeaponTier.getOrDefault(name, 0);
         int myArmor = selArmorTier.getOrDefault(name, 0);
@@ -3525,6 +3530,13 @@ public class PVPArenaManager implements Listener {
             customCfg.put(player.getName(), cfg);
             plugin.getLogger().info("[PVP] 自定义模式加入: " + player.getName()
                     + " 配置=" + cfg.describe());
+            // ★ 第121批续：房主认定前移——带自定义配置加入的人即本局开局房主（拥有选装权限）。
+            //   原先在 finalizeJoin 里认定，若非房主先开了 GUI 会因 customModeOwner==null
+            //   导致 isFirst=false、lockedEnchant 未初始化 → NPE。前移后房主一定先于其他玩家定 lock。
+            if (customModeOwner == null) {
+                customModeOwner = player.getName();
+                plugin.getLogger().info("[PVP] 自定义模式开局房主: " + player.getName());
+            }
         }
         World pvpWorld = Bukkit.getWorld(pvpWorldName);
 

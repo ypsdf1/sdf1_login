@@ -61,7 +61,10 @@
     "deepseek": "https://api.deepseek.com",
     "kimi": "https://api.moonshot.cn/v1",
     "智谱GLM": {
-      "bigmodel": "https://open.bigmodel.cn/api/paas/v4",
+      "bigmodel": {
+        "通用": "https://open.bigmodel.cn/api/paas/v4",
+        "coding-plan": "https://open.bigmodel.cn/api/coding/paas/v4"
+      },
       "z.ai": "https://api.z.ai/api/paas/v4",
       "备注": [
         "bigmodel是智谱国内站以人民币作为计费单位，z.ai是国际站，以美元作为计费单位",

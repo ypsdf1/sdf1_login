@@ -159,15 +159,18 @@ public class PVPCustomModeManager {
                     .hoverEvent(HoverEvent.showText(Component.text("§e点击切换为「否」")));
             line = line.append(btnYes).append(btnNo);
         }
-        // ★ 第121批：盾牌模式项（step 4）加第三档「自由」按钮（中间值），三态 开/自由/关
+        // ★ 第121批续：盾牌模式项（step 4）第三档「自由」按钮单独 sendMessage，
+        //   不再 append 到父组件 line 上——append 返回父组件，后续链式 clickEvent
+        //   会覆盖 [是]/[否] 已挂在父组件上的事件（与 120 批同根因），导致点 [是]/[否]
+        //   实际发的还是 free 命令、CLI 永远渲染「自由」。
+        p.sendMessage(line);
         if (step == 4) {
             Component btnFree = Component.text("§b[自由] ")
                     .clickEvent(ClickEvent.runCommand(
                             "/pvp custom set shield free"))
                     .hoverEvent(HoverEvent.showText(Component.text("§e点击切换为「自由」(玩家自选装不装盾)")));
-            line = line.append(btnFree);
+            p.sendMessage(btnFree);
         }
-        p.sendMessage(line);
     }
 
     /** 配置项命令键（/pvp custom set <键> <值> 用） */
