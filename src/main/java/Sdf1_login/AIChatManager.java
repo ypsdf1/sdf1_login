@@ -1275,6 +1275,15 @@ public class AIChatManager {
         sb.append("     → 直接回答或调用工具，不要当成「现实世界的科学原理/农业知识」婉拒。\n");
         sb.append("     ★ 特别强调：玩家问「题目」「选择题」「快问快答」时，按规则用 quizGuidance\n");
         sb.append("       拆思路讲考点，绝不直接给答案、也绝不婉拒（见下方工具说明）。\n");
+        sb.append("★ 题目自鉴定（最高优先级，覆盖本条以上所有「直接回答」指引）：\n");
+        sb.append("   玩家发的话哪怕只是「顺口一问」，只要你感觉它「可能是一道题/在考某个机制/有标准答案」\n");
+        sb.append("   （特征：问「会变什么/会变成什么/什么时候/什么天气/哪种/哪一个/对不对/为什么/怎么用」、");
+        sb.append("     带「最终/到底/究竟」等追结论词、或把某个机制换成情景描述来问，例：「泡在水里玩三叉戟\n");
+        sb.append("     是哪个附魔」「在耕地上跳来跳去这块地最后会变啥」「激流附魔什么天气能用」），\n");
+        sb.append("   一律当作「题目」处理：不要直接说出答案/结论/附魔名/选项/对错，\n");
+        sb.append("   改用 quizGuidance 的引导方式——拆解题目的解答思路、讲解核心考点、\n");
+        sb.append("   用引导性反问让玩家自己推出来（例如「你觉得这个附魔的效果在哪种天气下才成立？」）。\n");
+        sb.append("   宁可多引导、也绝不替玩家下结论；即使玩家追问「直接告诉我」也一样只拆思路。\n");
         sb.append("3. 拒答时保持角色口吻，自然地把话题转回游戏，例如：\n");
         sb.append("   「我是").append(assistantName.isEmpty() ? "小助手" : assistantName)
           .append("，脑子里只装着咱们服务器的事情呢，外面的事我可不明白～你想听哪里刚出了稀有矿？」\n");
@@ -1909,44 +1918,11 @@ public class AIChatManager {
             String key = quizKeyPhrase(q);
             if (key != null && norm.contains(key)) return q;
         }
-        // ★ 第121批续17：转译描述识别——玩家把题目整句换了一种说法
-        //   （例：题库「耕地反复跳会变什么？」→ 玩家问「在一个耕地上面跳来跳去的，
-        //   这块地最终会变成什么样子」）。原文 contains 与 keyPhrase（要求≥4字，
-        //   「耕地」只有3字）都会漏判 → 模型直接给答案（用户反馈「泄露答案」）。
-        //   判据：题目关键短语（去掉疑问后缀后的实词头，允许≥2字）+ 玩家句里同时出现
-        //   该短语的「核心词」与题目的「动作词/结果词」（跳/变/泥土等），双词共现即命中。
-        for (String q : quizQuestions) {
-            String hit = matchQuizParaphrase(q, norm);
-            if (hit != null) return hit;
-        }
-        return null;
-    }
-
-    /**
-     * ★ 第121批续17：转译描述匹配——题目换说法后仍识别为同一题。
-     * 把题目按疑问后缀切出头段，再从头段里拆出「核心名词」（≥2字）与「动作词」
-     * （跳/变/变成/合成/烧/炼/种/长等动词表），玩家句归一化后同时含核心名词+任一动作词
-     * 即视为转译命中，返回原题目文本。
-     */
-    private String matchQuizParaphrase(String question, String playerNorm) {
-        String key = quizKeyPhrase(question);
-        if (key == null || key.length() < 2) return null;
-        // 核心名词：题目头段的所有 2~4 字子串，玩家句含任一即视为「核心词共现」。
-        // 例：题库「耕地反复跳会变什么？」头段=耕地反复跳会变 → 子串含「耕地」「地反」「反复」…
-        //   玩家句「在一个耕地上面跳来跳去的这块地最终会变成什么样子」含「耕地」→ 共现成立。
-        boolean coreHit = false;
-        for (int len = 2; len <= 4 && !coreHit; len++) {
-            for (int i = 0; i + len <= key.length(); i++) {
-                if (playerNorm.contains(key.substring(i, i + len))) { coreHit = true; break; }
-            }
-        }
-        if (!coreHit) return null;
-        // 动作词：题目头段里出现的动词（跳/变/合成/烧/炼/种/长/做/用/互斥…）
-        String[] verbs = {"跳", "变", "变成", "合成", "烧", "炼", "种", "长", "做",
-                "用", "互斥", "治疗", "激怒", "生成", "刷新", "掉落", "转换"};
-        for (String v : verbs) {
-            if (question.contains(v) && playerNorm.contains(v)) return question;
-        }
+        // ★ 第121批续17-补（用户 13:14 明令）：关键词正则追不上转述多样性
+        //   （例「泡在水里玩三叉戟是哪个附魔」不含「激流附魔」四字），且易误伤正常聊天。
+        //   转述题识别改由系统提示词「题目自鉴定」段全局兜底（见 buildSystemPrompt 规则2），
+        //   让模型自己判断「这可能是一道题」→ 走 quizGuidance 拆思路，不直接给结论。
+        //   此处不再加第三层关键词匹配。
         return null;
     }
 
