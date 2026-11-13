@@ -194,6 +194,9 @@ public class AreaProtection implements Listener {
     private final Map<UUID, Long> lastPickupMsgTime = new ConcurrentHashMap<>();
     // ★ 效果热更新节流（每2秒最多检查一次）
     private final Map<UUID, Long> lastEffectHotUpdate = new ConcurrentHashMap<>();
+    // ★ 第121批续17：丢物品豁免没收标记（玩家丢物品后 500ms 内 onInteract/onTeleport 的没收跳过，
+    //   避免「丢桶→落地传送→双捕获→退还×2」bug）
+    private final Map<UUID, Long> dropExemptUntil = new ConcurrentHashMap<>();
     private static final long EFFECT_HOT_UPDATE_INTERVAL_MS = 2000;
     private static final String[] PICKUP_MSGS = {
             "§c§l[区域防护] §f禁止拾取物品",
@@ -5914,6 +5917,10 @@ public class AreaProtection implements Listener {
     @EventHandler
     public void onDrop(PlayerDropItemEvent e) {
         Player p = e.getPlayer();
+        // ★ 第121批续17：丢物品豁免没收标记——丢桶/丢违禁品后 500ms 内的没收调用跳过，
+        //   避免同一物品在 PlayerDropItemEvent + 落地 PlayerTeleportEvent/PlayerInteractEvent
+        //   被捕获两次（同一批次两个 same-tag 栈 → 离开领地退还 ×2）。
+        dropExemptUntil.put(p.getUniqueId(), System.currentTimeMillis() + 500L);
         AreaConfig ac = getArea(
                 p.getWorld().getName(),
                 p.getLocation().getBlockX(),
@@ -6399,7 +6406,17 @@ public class AreaProtection implements Listener {
         }
 
         // 没收检查
-        handleConfiscate(p, ac);
+        // ★ 第121批续17：丢物品动作豁免没收（见 onDrop 的 dropExemptUntil 标记）。
+        //   根因：玩家在领地内丢违禁品（如丢水桶）时，PlayerDropItemEvent 先触发、
+        //   落地后 PlayerTeleportEvent/PlayerInteractEvent 又触发 handleConfiscate →
+        //   同一桶被捕获两次（同一批次两个 same-tag 栈）→ 离开领地退还 ×2
+        //   （用户反馈「只拿 1 个水桶却被没收 ×2」+ 视频第3秒1桶/第10秒×2 坐实）。
+        if (System.currentTimeMillis() < dropExemptUntil.getOrDefault(p.getUniqueId(), 0L)) {
+            return;
+        }
+        if (!isExemptFromConfiscation(p, ac.name)) {
+            handleConfiscate(p, ac);
+        }
     }
 
 
@@ -13238,9 +13255,12 @@ public class AreaProtection implements Listener {
             }
         }
         if (totalRemoved == 0) {
-            plugin.getLogger().info("[违禁品-没收] 玩家=" + p.getName() + " 领地=" + ac.name
-                    + " 批次=" + confBatch + " 入口=" + confiscateCaller()
-                    + " 本次没收=0件（背包无该领地违禁品，或已全部没收过）");
+            // ★ 第121批续17：0件没收不打 INFO 日志。
+            //   旧逻辑每次 onInteract/onPlayerMove 都会调 handleConfiscate，
+            //   0件也打一条「本次没收=0件」→ 玩家在领地内每次右键/移动都刷一条，
+            //   生产服 1 分钟能刷几十条（用户反馈「刮蜡涂蜡的权限引起了违禁品没收刷屏」）。
+            //   没收>0 的 WARN 行保留（抓现行用），0件静默。
+            return 0;
         }
         return totalRemoved;
     }
@@ -13314,6 +13334,21 @@ public class AreaProtection implements Listener {
         }
         // ★ 第118批：退还日志（抓现行）——退给谁、哪个领地、多少、批次、拦截多少
         long firstTag = (toGive.isEmpty() ? -1 : readConfiscateBatch(toGive.get(0)));
+        // ★ 第121批续17：退还按物品类型聚合计数校验——收什么退什么，绝不因
+        //   「配置了 2 个 *_bucket」就把不同桶硬凑成同一类型×2。
+        //   暂存栈按 Material 分组统计，打印聚合明细进日志，供管理员核对
+        //   「没收日志该类型计数 == 退还聚合计数」（不等即双捕获/漏退，抓现行）。
+        java.util.Map<Material, Integer> giveByType = new java.util.HashMap<>();
+        for (ItemStack it : toGive) {
+            if (it == null || it.getType().isAir()) continue;
+            giveByType.merge(it.getType(), it.getAmount(), Integer::sum);
+        }
+        StringBuilder dedupInfo = new StringBuilder();
+        for (java.util.Map.Entry<Material, Integer> en : giveByType.entrySet()) {
+            dedupInfo.append(en.getKey().name()).append("x").append(en.getValue()).append(" ");
+        }
+        plugin.getLogger().info("[违禁品-退还-校验] 玩家=" + p.getName() + " 领地=" + areaName
+                + " 批次=" + firstTag + " 按类型聚合=[" + dedupInfo.toString().trim() + "]");
         plugin.getLogger().warning("[违禁品-退还] 玩家=" + p.getName() + " 领地=" + areaName
                 + " 批次=" + firstTag + " 退还=" + returned + "件"
                 + " 明细=[" + names.toString() + "]"
