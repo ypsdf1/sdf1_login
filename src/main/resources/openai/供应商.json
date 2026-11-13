@@ -98,7 +98,10 @@
       },
       "魔搭社区": "https://api-inference.modelscope.cn/v1"
     },
-    "百度AIStudio": "https://aistudio.baidu.com/llm/lmapi/v3",
+    "百度": {
+      "aistudio": "https://aistudio.baidu.com/llm/lmapi/v3",
+      "千帆": "https://qianfan.baidubce.com/v2"
+    },
     "MiniMax": "https://api.minimax.cn/v1",
     "阶跃星辰": {
       "标准": "https://api.stepfun.com/v1",
@@ -135,6 +138,14 @@
       "Coding-Plan": "https://api.scnet.cn/api/llm/v1",
       "Token-Plan": "https://api.scnet.cn/tokenplan/v1",
       "说明": "混合平台。国家算力底座托管的 MaaS 平台，主要聚合第三方开源模型（如DeepSeek、Kimi等），Key不互通"
+    },
+    "中国电信": {
+      "星辰tokenhub": "https://ai.ctaigw.cn/v1",
+      "天翼AI开放平台": "https://api-maas.teleai.com.cn/v1",
+      "说明": [
+        "混合型平台",
+        "如果遇到404，请确认订阅的是天翼AI还是星辰tokenhub"
+      ]
     }
   },
   "非国产": {
