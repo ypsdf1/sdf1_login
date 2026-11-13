@@ -13175,39 +13175,51 @@ public class AreaProtection implements Listener {
                         "[防护] 跳过无效物品: " + itemId);
                 continue;
             }
-            ItemStack[] all = p.getInventory().getContents();
+            // ★ 第121批续21：用 getStorageContents()（只返回 0-35 背包格，底层引用数组）
+            //   替代 getContents()+setContents——Paper 1.21.11 的 getContents() 返回副本，
+            //   副本里 all[i]=null 不生效（日志 14:40:59 坐实：诊断热键5=1桶 却没收 2 个，
+            //   副手/盔甲格的桶被 setContents 全量写回并反复叠加 PDC 标 → "13个组件"）。
+            //   getStorageContents() 是 0-35 的底层引用，直接 setItem 清格即可，不碰盔甲/副手。
+            ItemStack[] storage = p.getInventory().getStorageContents();
             int count = 0;
-            for (int i = 0; i < all.length; i++) {
-                // ★ 第121批续20：跳过盔甲位 36-39（getContents 45 格含 36-39 盔甲 + 40 副手）。
-                //   旧逻辑没收端把「违禁品恰好装在盔甲格/副手」也捕获 → 5 桶被收成 7 桶（多抓护甲位），
-                //   退还端 addItem 又把同类桶自动落位盔甲/副手 → 顶掉玩家自己的头盔/胸甲/副手（视频坐实）。
-                //   违禁品名单是手持类物品（如水桶），正常不会穿戴在盔甲位；副手 40 仍正常没收（副手可自动放下）。
-                if (i >= 36 && i <= 39) continue;
-                if (all[i] != null && all[i].getType() == mat) {
-                    // ★ 第121批续19：归堆捕获——把该格物品剥掉旧 PDC 标（防反复进出标叠加膨胀），
-                    //   按材质累加量到 captured，捕获后清格。不再因「已带 PDC 标」跳过——
-                    //   跳过会导致玩家身上的桶（带上次没收残留标）反复进出永远不被没收（用户反馈
-                    //   「出出进进N次，都不没收」）。剥标后归堆没收，量守恒：没收 N 格 x1 退 1 格 xN。
-                    ItemStack src = all[i];
+            for (int i = 0; i < storage.length; i++) {
+                if (storage[i] != null && storage[i].getType() == mat) {
+                    ItemStack src = storage[i];
                     int amt = src.getAmount();
                     count += amt;
-                    // ★ 第121批续20：根治 PDC 批次标叠加（视频热键格「13 个组件」坐实）。
-                    //   反复进出每次没收给同类桶打 PDC 标 → 标累积；续19 的 new ItemStack 归堆
-                    //   虽剥旧标，但仍「先抓后清」，同 tick 多次触发没收（onInteract/onPlayerMove/
-                    //   onTeleport）会重复追加同批次标。此处先清掉该格旧批次标再归堆重建，
-                    //   保证捕获栈上永远只有当前批次一个标。
+                    // 捕获前清掉该格旧 PDC 批次标（防反复进出标叠加），归堆重建
                     src.editPersistentDataContainer(v -> v.remove(CONFISCATE_BATCH_KEY));
                     ItemStack cap = new ItemStack(mat, amt);
                     final long batchTag = confBatch;
                     cap.editPersistentDataContainer(view -> view.set(CONFISCATE_BATCH_KEY, PersistentDataType.LONG, Long.valueOf(batchTag)));
+                    // ★ 第121批续21：捕获栈写 max_stack_size 数据组件（结合 StackConfigManager）——
+                    //   玩家身上的桶被 StackConfigManager 写成 99（若配置），没收栈 new ItemStack 默认 64，
+                    //   退还时 64 与 99 的同类桶 meta 不同 → 原版拒绝堆叠散格。写入配置上限后同类可堆叠。
+                    try {
+                        StackConfigManager scm = plugin.getStackConfigManager();
+                        if (scm != null) scm.applyStackSize(cap);
+                    } catch (Exception ignored) {}
                     captured.add(cap);
-                    all[i] = null;
+                    p.getInventory().setItem(i, null);
                 }
             }
-            p.getInventory().setContents(all);
-            // ★ 第121批续13：副手（slot 40）已被 getContents() 45 格覆盖（0-35背包+36-39盔甲+40副手），
-            //   旧代码在 setContents 后额外扫 getItemInOffHand() → 副手物品被捕获两次 → 数量翻倍 + 双暂存。
-            //   删除副手独立块，副手物品只计一次。
+            // ★ 副手（OFFHAND）单独处理：getStorageContents() 不含副手，用 getItem/setItem 单独收
+            ItemStack off = p.getInventory().getItemInOffHand();
+            if (off != null && off.getType() == mat) {
+                int offAmt = off.getAmount();
+                count += offAmt;
+                off.editPersistentDataContainer(v -> v.remove(CONFISCATE_BATCH_KEY));
+                ItemStack cap = new ItemStack(mat, offAmt);
+                final long offTag = confBatch;
+                cap.editPersistentDataContainer(view -> view.set(CONFISCATE_BATCH_KEY, PersistentDataType.LONG, Long.valueOf(offTag)));
+                try {
+                    StackConfigManager scm = plugin.getStackConfigManager();
+                    if (scm != null) scm.applyStackSize(cap);
+                } catch (Exception ignored) {}
+                captured.add(cap);
+                // ★ 副手 slot=40（getStorageContents 不含副手，setContents 也不覆盖副手），直接按位清
+                p.getInventory().setItem(40, null);
+            }
 
             if (count > 0) {
                 totalRemoved += count;
@@ -13238,6 +13250,11 @@ public class AreaProtection implements Listener {
             for (java.util.Map.Entry<Material, Integer> en : merged.entrySet()) {
                 ItemStack one = new ItemStack(en.getKey(), en.getValue());
                 one.editPersistentDataContainer(view -> view.set(CONFISCATE_BATCH_KEY, PersistentDataType.LONG, Long.valueOf(confBatch)));
+                // ★ 第121批续21：归堆栈写 max_stack_size 组件（结合 StackConfigManager）
+                try {
+                    StackConfigManager scm = plugin.getStackConfigManager();
+                    if (scm != null) scm.applyStackSize(one);
+                } catch (Exception ignored) {}
                 store.add(one);
             }
             // ★ 第118批：没收日志（抓现行）——谁、哪个领地、从哪个调用点、收多少、批次
@@ -13352,34 +13369,48 @@ public class AreaProtection implements Listener {
             //   PDC 不同 → 原版 addItem 拒绝堆叠 → 同类桶散成多格（6 件没收散 17 格）。
             //   剥标后同类可正常堆叠，数量守恒（没收多少退多少，散格归堆）。
             it.editPersistentDataContainer(v -> v.remove(CONFISCATE_BATCH_KEY));
-            // ★ 第121批续20：退还只放主背包 0-35（addItem 的 45 格全量落位会自动把同类桶堆进
-            //   盔甲 36-39 / 副手 40，顶掉玩家自己的护甲——视频「越堆越多往护甲栏副手跑」坐实）。
-            //   放不下的掉落脚下，绝不自动进盔甲/副手。
+            // ★ 第121批续21：退还栈写 max_stack_size 数据组件（结合 StackConfigManager）——
+            //   若该物品配置了堆叠上限（如水桶 99），退还后同类桶按 99 堆叠；未配置则保持 64。
+            //   缺这步：没收栈/退还栈 meta 不一致 → 原版拒绝堆叠 → 散格（"13个组件"根因之一）。
+            try {
+                StackConfigManager scm = plugin.getStackConfigManager();
+                if (scm != null) scm.applyStackSize(it);
+            } catch (Exception ignored) {}
+            // ★ 第121批续20/21：退还只放主背包 0-35（绝不自动进盔甲 36-39 / 副手 40，
+            //   防顶掉玩家自己的护甲——视频「越堆越多往护甲栏副手跑」坐实）。
+            //   堆叠判据改为「可堆叠余量」：只与同材质且 meta 兼容（isSimilar）的现存格堆，
+            //   避免把不同 max 的同类桶误堆到超出格 max 上限（旧逻辑 maxStack-cur.getAmount() 绝对值）。
             int maxStack = it.getMaxStackSize();
             int remaining = it.getAmount();
             for (int slot = 0; slot <= 35 && remaining > 0; slot++) {
                 ItemStack cur = p.getInventory().getItem(slot);
                 int canAdd;
                 if (cur == null || cur.getType().isAir()) {
-                    canAdd = maxStack;
-                } else if (cur.getType() == it.getType() && !cur.hasItemMeta()) {
-                    // 同材质、当前格无 meta（退还物已剥 PDC 标），可直接堆叠
-                    canAdd = maxStack - cur.getAmount();
+                    canAdd = Math.min(maxStack, remaining); // 空格放最多 maxStack（且不超过剩余量）
+                } else if (cur.isSimilar(it)) {
+                    // 同材质 + meta 兼容（含 max_stack_size 组件一致）才堆叠
+                    int curMax = cur.getMaxStackSize();
+                    canAdd = Math.max(0, Math.min(curMax - cur.getAmount(), remaining));
                 } else {
                     canAdd = 0;
                 }
                 if (canAdd <= 0) continue;
-                int put = Math.min(canAdd, remaining);
                 if (cur == null || cur.getType().isAir()) {
-                    p.getInventory().setItem(slot, new ItemStack(it.getType(), put));
+                    p.getInventory().setItem(slot, new ItemStack(it.getType(), canAdd));
                 } else {
-                    cur.setAmount(cur.getAmount() + put);
+                    cur.setAmount(cur.getAmount() + canAdd);
                     p.getInventory().setItem(slot, cur);
                 }
-                remaining -= put;
+                remaining -= canAdd;
             }
             if (remaining > 0) {
-                p.getWorld().dropItemNaturally(p.getLocation(), new ItemStack(it.getType(), remaining));
+                // 主背包放不下的掉落脚下（带 max_stack_size 组件，掉落后堆叠仍正确）
+                ItemStack drop = new ItemStack(it.getType(), remaining);
+                try {
+                    StackConfigManager scm = plugin.getStackConfigManager();
+                    if (scm != null) scm.applyStackSize(drop);
+                } catch (Exception ignored) {}
+                p.getWorld().dropItemNaturally(p.getLocation(), drop);
             }
             returned += it.getAmount();
             if (names.length() > 0) names.append("§7、§e");
