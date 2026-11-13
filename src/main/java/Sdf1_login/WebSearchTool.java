@@ -72,22 +72,66 @@ public class WebSearchTool {
      * @return 搜索结果摘要文本；全部失败返回 null
      */
     public static String search(String query, String apiKey) {
-        if (query == null || query.trim().isEmpty()) return null;
+        return searchEx(query, apiKey).result;
+    }
+
+    /**
+     * ★ 第121批续16-遗留5：search 扩展版，附带「有效结果」判定与尝试通道数。
+     * <p>
+     * 旧逻辑把「后端返回了东西」当成功，但好搜常返回 5 条全无关视频/垃圾页，
+     * 模型拿到手只能说「没查到」（用户反馈：工具返回了结果他却说没找到信息）。
+     * 本方法：结果文本 ≤20 字（只有「搜索结果（共0条…」头）或解析 0 条视为无效，
+     * 自动换下一通道再搜；最多 3 个通道（事不过三），全部无效才返回 null。
+     *
+     * @return SearchOutcome(result=有效结果文本或null, attempted=尝试过的通道数)
+     */
+    public static SearchOutcome searchEx(String query, String apiKey) {
+        if (query == null || query.trim().isEmpty()) return new SearchOutcome(null, 0);
+
+        int attempted = 0;
 
         // 优先：DeepSeek Search API
         if (apiKey != null && !apiKey.isEmpty()) {
+            attempted++;
             String dsResult = deepseekSearch(query, apiKey);
-            if (dsResult != null) return dsResult;
+            if (dsResult != null && isValidResult(dsResult)) return new SearchOutcome(dsResult, attempted);
+            System.out.println("[WebSearchTool] DeepSeek Search 结果无效，换通道重试, query=" + query);
         }
 
-        // 兜底：公开搜索后端轮询（首个有结果即返回）
+        // 兜底：公开搜索后端轮询（有效结果即返回；无效换下一通道；最多 3 通道）
         for (String backend : FALLBACK_BACKENDS) {
+            if (attempted >= 3) {
+                System.out.println("[WebSearchTool] 已试满3通道仍无有效结果，放弃, query=" + query);
+                break;
+            }
+            attempted++;
             String result = publicSearch(backend, query);
-            if (result != null) return result;
+            if (result != null && isValidResult(result)) return new SearchOutcome(result, attempted);
+            System.out.println("[WebSearchTool] " + backend + " 结果无效，换下一通道, query=" + query);
         }
-        System.out.println("[WebSearchTool] 搜索无结果: DeepSeek 与全部公开后端("
-                + String.join("/", FALLBACK_BACKENDS) + ") 均失败, query=" + query);
-        return null;
+        System.out.println("[WebSearchTool] 搜索无有效结果: 已试 " + attempted + " 通道("
+                + String.join("/", FALLBACK_BACKENDS) + "), query=" + query);
+        return new SearchOutcome(null, attempted);
+    }
+
+    /**
+     * ★ 第121批续16-遗留5：结果有效性判定。
+     * 好搜/必应等后端即使没匹配到内容也会拼出「搜索结果（共0条，来源:XX）：」头，
+     * 旧逻辑把这种空壳当成功返回 → 模型拿到手只能说「没查到」。
+     * 判定：去掉头尾空白后长度 > 20 字（真正 5 条结果至少上百字）才算有效。
+     */
+    private static boolean isValidResult(String result) {
+        return result != null && result.trim().length() > 20;
+    }
+
+    /** searchEx 的返回载体：有效结果文本 + 尝试过的通道数 */
+    public static final class SearchOutcome {
+        public final String result;
+        public final int attempted;
+        SearchOutcome(String result, int attempted) {
+            this.result = result;
+            this.attempted = attempted;
+        }
     }
 
     /** 公开搜索后端路由 */

@@ -1099,7 +1099,13 @@ public class AIChatManager {
             //   模型回复含 "TOOL:SEARCH:关键词" 标记 → 联网搜索 → 追加结果再请求一次
             //   模型回复含 "TOOL:FETCH:URL" 标记 → 抓取该页面 → 追加内容再请求一次
             //   最多循环 2 轮，防止死循环
+            // ★ 第121批续16-遗留5（事不过三）：
+            //   ① WebSearchTool.searchEx 结果无效（≤20字空壳）自动换通道重搜，最多 3 通道；
+            //   ② DS 接口失败计数按 key 形态：填了 sk-xxx → 记 1 次；空白/内置 → 记 0 次
+            //      （没配置 DS 时不能白白浪费一次机会）；
+            //   ③ 累计失败达 3 次 → 老实告知玩家没搜到，不硬凑答案。
             int agentRound = 0;
+            int searchFailCount = 0;   // 累计搜索失败次数（事不过三上限 3）
             while (agentRound < 2) {
                 ToolCall call = extractToolCall(reply);
                 if (call == null) break;
@@ -1110,7 +1116,24 @@ public class AIChatManager {
                 if (call.type == ToolCall.Type.FETCH) {
                     toolResults = WebSearchTool.fetchUrl(call.arg, searchKey);
                 } else {
-                    toolResults = WebSearchTool.search(call.arg, searchKey);
+                    WebSearchTool.SearchOutcome outcome = WebSearchTool.searchEx(call.arg, searchKey);
+                    toolResults = outcome.result;
+                    if (toolResults == null) {
+                        // ★ DS 失败计数：key 非空（填了 sk-xxx 或内置 deepseek 模型）→ 记 1 次；
+                        //   key 空（未配置 DS，走公开后端）→ 记 0 次（不浪费机会）
+                        boolean dsKeyConfigured = searchKey != null && !searchKey.isEmpty();
+                        int dsFail = (dsKeyConfigured && outcome.attempted > 0) ? 1 : 0;
+                        // 公开后端失败数 = 尝试通道数（attempted 已含 DS 通道则减 1）
+                        int publicFail = Math.max(0, outcome.attempted - (dsKeyConfigured ? 1 : 0));
+                        searchFailCount += dsFail + publicFail;
+                        plugin.getLogger().info("[AI聊天-Agent] 搜索无效/失败: 累计 " + searchFailCount
+                                + " 次（DS " + dsFail + " + 公开 " + publicFail + "），上限 3");
+                        if (searchFailCount >= 3) {
+                            plugin.getLogger().info("[AI聊天-Agent] 事不过三：3 次搜索均无有效结果，老实告知玩家");
+                            reply = "我换了好几个搜索通道都没查到靠谱的信息，这个我确实帮不上忙～你说个别的游戏里的事，我肯定能帮上！";
+                            break;
+                        }
+                    }
                 }
                 if (toolResults == null) {
                     plugin.getLogger().info("[AI聊天-Agent] 工具调用无结果，告知模型无法获取");
