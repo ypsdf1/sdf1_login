@@ -1008,7 +1008,7 @@ public class AIChatManager {
                         .header("Content-Type", "application/json; charset=utf-8")
                         .header("Authorization", "Bearer " + endpoint.apiKey)
                         .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
-                        .timeout(Duration.ofSeconds(60))
+                        .timeout(Duration.ofSeconds(90))
                         .build();
 
                 return httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -1030,7 +1030,7 @@ public class AIChatManager {
                 if (e instanceof java.net.http.HttpConnectTimeoutException) {
                     plugin.getLogger().warning("[AI聊天-调试] 诊断: 连接超时——请求未发出，目标地址不可达或DNS解析慢");
                 } else if (e instanceof java.net.http.HttpTimeoutException) {
-                    plugin.getLogger().warning("[AI聊天-调试] 诊断: 响应超时——请求已发出，上游60秒内未返回（可能限流/处理慢/挂死）");
+                    plugin.getLogger().warning("[AI聊天-调试] 诊断: 响应超时——请求已发出，上游90秒内未返回（可能限流/处理慢/挂死）");
                 } else if (e instanceof java.net.ConnectException) {
                     plugin.getLogger().warning("[AI聊天-调试] 诊断: 连接被拒——目标端口未监听或防火墙拦截");
                 } else if (e instanceof java.net.UnknownHostException) {
@@ -1138,7 +1138,7 @@ public class AIChatManager {
                             .header("Content-Type", "application/json; charset=utf-8")
                             .header("Authorization", "Bearer " + endpoint.apiKey)
                             .POST(HttpRequest.BodyPublishers.ofString(followUpJson, StandardCharsets.UTF_8))
-                            .timeout(Duration.ofSeconds(60))
+                            .timeout(Duration.ofSeconds(90))
                             .build();
 
                     HttpResponse<String> followUpResp = httpClient.send(followUp, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -2798,7 +2798,7 @@ public class AIChatManager {
                             .header("Content-Type", "application/json; charset=utf-8")
                             .header("Authorization", "Bearer " + endpoint.apiKey)
                             .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
-                            .timeout(Duration.ofSeconds(60))
+                            .timeout(Duration.ofSeconds(90))
                             .build();
 
                     return httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -2816,7 +2816,7 @@ public class AIChatManager {
                     if (e instanceof java.net.http.HttpConnectTimeoutException) {
                         plugin.getLogger().warning("[AI聊天-调试] 诊断: 连接超时——请求未发出，目标地址不可达或DNS解析慢");
                     } else if (e instanceof java.net.http.HttpTimeoutException) {
-                        plugin.getLogger().warning("[AI聊天-调试] 诊断: 响应超时——请求已发出，上游60秒内未返回（可能限流/处理慢/挂死）");
+                        plugin.getLogger().warning("[AI聊天-调试] 诊断: 响应超时——请求已发出，上游90秒内未返回（可能限流/处理慢/挂死）");
                     } else if (e instanceof java.net.ConnectException) {
                         plugin.getLogger().warning("[AI聊天-调试] 诊断: 连接被拒——目标端口未监听或防火墙拦截");
                     } else if (e instanceof java.net.UnknownHostException) {
