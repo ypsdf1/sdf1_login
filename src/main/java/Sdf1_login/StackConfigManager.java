@@ -65,6 +65,16 @@ public class StackConfigManager implements Listener {
     /** ★ 第83批：JSON 语法错误仅首条警告，JSON 恢复正常后重置 */
     private boolean jsonErrorWarned = false;
 
+    /**
+     * ★ 续16-遗留7（2026-11-14）：玩法开关。
+     * 读取「玩法开关」配置（JSON 优先，MD 表格「(独立)玩法开关」行回退；键缺失默认 true 保持向后兼容）。
+     * 为 false 时：所有堆叠处理器直接返回、applyStackSize 不写入，并对已写组件的物品还原为类型默认值。
+     */
+    private boolean stackEnabled = true;
+
+    /** 上一次广播的开关状态，用于状态变化时播报 */
+    private boolean lastBroadcastEnabled = true;
+
     public StackConfigManager(Main plugin) {
         this.plugin = plugin;
         this.configFile = new File(plugin.getDataFolder(), "物品堆叠修改/item.md");
@@ -132,14 +142,22 @@ public class StackConfigManager implements Listener {
         Map<String, Integer> newRaw = new ConcurrentHashMap<>();
 
         if (!configFile.isFile()) {
-            stackMap.clear();
-            rawConfig.clear();
-            lastFileHash = computeFileHash();
+            clearAll("配置文件不存在");
+            return;
+        }
+
+        String content;
+        try {
+            content = Files.readString(configFile.toPath(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            // ★ 续16-遗留7：读文件异常也清空旧映射，绝不静默保留上一次配置
+            clearAll("读取配置文件失败: " + e.getMessage());
             return;
         }
 
         try {
-            String content = Files.readString(configFile.toPath(), StandardCharsets.UTF_8);
+            // ★ 续16-遗留7：玩法开关（JSON 优先读布尔；读不到再回退 MD 表格「(独立)玩法开关」行；均缺省 → true）
+            applySwitch(content, newMap, newRaw);
 
             // ★ 第68批：先尝试 JSON 代码块，无有效顶层键值时回退解析 MD 表格
             JsonObject rootObj = parseConfigJson(content);
@@ -149,11 +167,17 @@ public class StackConfigManager implements Listener {
                 jsonHasValidConfig = loadFromJson(rootObj, newMap, newRaw);
             }
 
-            // JSON 无有效配置 → 回退解析 MD 表格
+            // ★ 续16-遗留7：坏配置（JSON 花括号被删导致解析失败）且 MD 表格也无有效物品行时，
+            //   必须清空映射并大声告警——旧逻辑保留旧 stackMap 导致「删了键值依然能堆叠」。
+            boolean tableParsed = false;
             if (!jsonHasValidConfig) {
-                boolean tableParsed = loadFromMdTable(content, newMap, newRaw);
+                tableParsed = loadFromMdTable(content, newMap, newRaw);
                 if (tableParsed) {
                     plugin.getLogger().info("[物品堆叠] JSON 无有效配置，已回退解析 MD 表格");
+                } else {
+                    plugin.getLogger().warning("[物品堆叠] ★ 配置无效：JSON 解析失败且 MD 表格无有效物品行，已清空全部堆叠映射（停用本功能）");
+                    newMap.clear();
+                    newRaw.clear();
                 }
             }
 
@@ -189,8 +213,86 @@ public class StackConfigManager implements Listener {
                 //   变更确定后立即补扫所有在线玩家：主背包 + 当前打开的容器都重写 max。
                 rescanOnlinePlayers();
             }
+
+            // ★ 续16-遗留7：开关状态变化时播报；关闭时补扫还原全部在线玩家已写组件的物品
+            if (stackEnabled != lastBroadcastEnabled) {
+                if (stackEnabled) {
+                    plugin.getLogger().info("[物品堆叠] 玩法开关 → 开启，堆叠功能已重新启用");
+                } else {
+                    plugin.getLogger().warning("[物品堆叠] 玩法开关 → 关闭，堆叠功能已停用（在线玩家物品将还原为原版堆叠）");
+                    rescanOnlinePlayers(); // 关闭时还原已写组件的物品
+                }
+                lastBroadcastEnabled = stackEnabled;
+            }
         } catch (Exception e) {
-            plugin.getLogger().warning("[物品堆叠] 加载配置失败: " + e.getMessage());
+            // ★ 续16-遗留7：catch 兜底清空旧映射。旧逻辑仅打警告、保留上一次 stackMap，
+            //   导致「配置文件解析失败、删了键值，依然能解析」。
+            clearAll("加载配置异常: " + e.getMessage());
+        }
+    }
+
+    /**
+     * ★ 续16-遗留7：清空映射并大声告警（「直接炸掉」语义）。
+     * 用于「文件缺失 / 读取失败 / JSON 坏 + MD 表空 / 加载异常」等一切「无法解析出有效配置」的情形，
+     * 杜绝旧映射残留。映射清空后，已写入组件的物品将还原为类型默认值 → 强制拆散、无法再堆叠。
+     * 开关状态保持不动（由 applySwitch 单独管理）。
+     */
+    private void clearAll(String reason) {
+        stackMap.clear();
+        rawConfig.clear();
+        // ★ 续16-遗留7：置 null 而非设当前指纹 → 下次任何 checkAndReload 必因 hash 不等触发 reload+rescan，
+        //   保证坏配置下在线玩家「已堆叠物品」被强制拆散还原，不依赖文件再次变更。
+        lastFileHash = null;
+        plugin.getLogger().warning("[物品堆叠] ★ 配置无效，已清空全部堆叠映射并停用本功能: " + reason);
+        // 映射已清空 → applyStackSize 不再写新组件；已写入组件的物品需还原（强制拆散）
+        rescanOnlinePlayers();
+    }
+
+    /**
+     * ★ 续16-遗留7：解析「玩法开关」。
+     * 优先级：JSON 围栏块内 "玩法开关" 布尔值 > MD 表格「(独立)玩法开关」行 > 缺省 true。
+     */
+    private void applySwitch(String content, Map<Material, Integer> newMap, Map<String, Integer> newRaw) {
+        boolean found = false;
+        // 1. JSON 围栏块
+        JsonObject obj = parseConfigJson(content);
+        if (obj != null && obj.has("玩法开关")) {
+            JsonElement el = obj.get("玩法开关");
+            if (el.isJsonPrimitive()) {
+                JsonPrimitive prim = el.getAsJsonPrimitive();
+                if (prim.isBoolean()) {
+                    stackEnabled = prim.getAsBoolean();
+                    found = true;
+                } else {
+                    // "true"/"false" 字符串
+                    String s = prim.getAsString().trim().toLowerCase(Locale.ROOT);
+                    if (s.equals("true")) { stackEnabled = true; found = true; }
+                    else if (s.equals("false")) { stackEnabled = false; found = true; }
+                }
+            }
+        }
+        // 2. MD 表格「(独立)玩法开关」行
+        if (!found) {
+            Pattern rowPattern = Pattern.compile("^\\s*\\|\\s*([^|]+?)\\s*\\|\\s*([^|]+?)\\s*\\|\\s*$");
+            for (String line : content.split("\\r?\\n")) {
+                Matcher m = rowPattern.matcher(line);
+                if (!m.matches()) continue;
+                String key = m.group(1).trim();
+                if (key.replace(" ", "").contains("玩法开关")) {
+                    String val = m.group(2).trim().toLowerCase(Locale.ROOT);
+                    if (val.equals("true") || val.equals("1") || val.equals("开") || val.equals("开启")) {
+                        stackEnabled = true;
+                    } else if (val.equals("false") || val.equals("0") || val.equals("关") || val.equals("关闭")) {
+                        stackEnabled = false;
+                    }
+                    found = true;
+                    break;
+                }
+            }
+        }
+        // 3. 均未找到 → 保持当前值（首次为 true，向后兼容）
+        if (!found) {
+            // 不覆盖 stackEnabled（首次默认 true；后续保留上一次解析结果）
         }
     }
 
@@ -254,7 +356,18 @@ public class StackConfigManager implements Listener {
             if (contents == null) return;
             for (int i = 0; i < contents.length; i++) {
                 ItemStack item = contents[i];
-                if (item != null && item.getType() != Material.AIR && applyStackSize(item)) {
+                if (item == null || item.getType() == Material.AIR) continue;
+                // ★ 续16-遗留7（开关语义 v2）：
+                //   该物品在映射中无配置（getMaxStackSize == -1，含开关关闭/映射被清空/该物品本就未配置）
+                //   且已被写入过自定义组件 → 还原为类型默认值（强制拆散、无法再堆叠）。
+                //   该物品在映射中仍有配置 → 走 applyStackSize 正常写目标 max。
+                int cfgMax = getMaxStackSize(item.getType());
+                if (cfgMax <= 0) {
+                    if (restoreDefaultStackSize(item)) {
+                        inv.setItem(i, item);
+                        changed++;
+                    }
+                } else if (applyStackSize(item)) {
                     inv.setItem(i, item);
                     changed++;
                 }
@@ -387,7 +500,8 @@ public class StackConfigManager implements Listener {
                 || key.equals("食用方法")
                 || key.equals("规范格式")
                 || key.equals("example")
-                || key.equals("玩家消息记录复盘");
+                || key.equals("玩家消息记录复盘")
+                || key.equals("玩法开关"); // ★ 续16-遗留7
     }
 
     // ===================== 键名解析 =====================
@@ -499,6 +613,7 @@ public class StackConfigManager implements Listener {
     /** 获取物品的自定义堆叠上限，未配置返回 -1 */
     public int getMaxStackSize(Material m) {
         if (m == null) return -1;
+        if (!stackEnabled) return -1; // ★ 续16-遗留7：开关关闭时一律不生效
         Integer v = stackMap.get(m);
         return v != null ? v : -1;
     }
@@ -516,10 +631,23 @@ public class StackConfigManager implements Listener {
      *   vanilla 合并逻辑 (shift-click/拖拽) 读的是组件 -> 读到类型默认 64。
      *   表现为日志(CraftItemStack 读 Paper.CustomData)max=99 但游戏内合并仍 64。
      *
-     * @return true = 已修改；false = 未配置或无需修改
+     * ★ 续16-遗留7：开关关闭时，若物品已被写入过 max 组件，则还原为类型默认值，
+     *   避免关闭后旧组件仍让物品按 99 堆叠。
+     *
+     * @return true = 已修改（含还原）；false = 未配置/开关关/无需修改
      */
     public boolean applyStackSize(ItemStack item) {
         if (item == null || item.getType() == Material.AIR) return false;
+        if (!stackEnabled) {
+            // ★ 续16-遗留7（开关语义 v2，2026-11-14 用户补语义）：
+            //   开关关闭 = 「不再接受新的堆叠」。
+            //   - 已堆叠到一起的物品：保持其已写入的 max 组件不动。已拆开的堆叠因
+            //     该物品类型 max 仍为旧值（如 99），新物品合并时受 99 上限约束，
+            //     实际无法再重新堆到 99 → 「拆开了就不能再合体」。
+            //   - 未堆叠过、尚未写入组件的物品：保持类型默认（64），不再写新组件。
+            //   因此关闭时这里直接返回 false，不还原、不写新组件。
+            return false;
+        }
         int max = getMaxStackSize(item.getType());
         if (max <= 0) return false;
         int target = Math.max(1, Math.min(99, max));
@@ -549,6 +677,44 @@ public class StackConfigManager implements Listener {
         return true;
     }
 
+    /**
+     * ★ 续16-遗留7：将物品的 max_stack_size 还原为类型默认值（清除自定义组件）。
+     * 用于「开关关闭但映射被清空（坏配置炸掉）」时，让已写入组件的物品回到原版堆叠行为。
+     * 注意：开关单纯关闭（映射仍可解析）时**不**调用本方法——保留已写组件才能
+     * 让「拆开的旧堆叠无法再合体」。
+     *
+     * @return true = 确实做了还原；false = 该物品本就无自定义组件
+     */
+    private boolean restoreDefaultStackSize(ItemStack item) {
+        Integer current = null;
+        boolean hasComponent = false;
+        try {
+            current = item.getData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE);
+            hasComponent = current != null;
+        } catch (Exception ignored) {
+            // 无 setData 能力 → 看 meta
+            ItemMeta meta = item.getItemMeta();
+            if (meta != null && meta.getMaxStackSize() > 0) {
+                hasComponent = true;
+            }
+        }
+        if (!hasComponent) return false;
+        int def = item.getMaxStackSize(); // 类型默认（未写组件时即 64 等）
+        try {
+            item.setData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE, def);
+        } catch (Exception e) {
+            try {
+                ItemMeta meta = item.getItemMeta();
+                if (meta != null) {
+                    meta.setMaxStackSize(def);
+                    item.setItemMeta(meta);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return true;
+    }
+
     // ===================== 事件监听 =====================
 
     /** 玩家点击物品栏时触发懒加载 + 应用堆叠数量。
@@ -562,8 +728,8 @@ public class StackConfigManager implements Listener {
     @EventHandler(priority = EventPriority.LOWEST)
     public void onInventoryClick(InventoryClickEvent e) {
         if (!(e.getWhoClicked() instanceof Player)) return;
-
         checkAndReload();
+        if (!stackEnabled) return; // ★ 续16-遗留7：开关关闭时不干预
 
         // ★ 第71批：无条件对点击槽位应用（含箱子等容器）。
         // 旧逻辑只对玩家背包(getHolder() instanceof Player)应用，
@@ -619,6 +785,7 @@ public class StackConfigManager implements Listener {
     public void onInventoryOpen(InventoryOpenEvent e) {
         if (!(e.getPlayer() instanceof Player)) return;
         checkAndReload();
+        if (!stackEnabled) return; // ★ 续16-遗留7：开关关闭时不预写
 
         Inventory inv = e.getInventory();
         // 只处理玩家主背包（玩家自己打开的背包）
@@ -653,6 +820,7 @@ public class StackConfigManager implements Listener {
     public void onPlayerJoin(PlayerJoinEvent e) {
         Player p = e.getPlayer();
         checkAndReload();
+        if (!stackEnabled) return; // ★ 续16-遗留7：开关关闭时不补扫
         try {
             rescanPlayerInventory(p, p.getInventory(), "主背包");
         } catch (Exception ex) {
@@ -706,6 +874,7 @@ public class StackConfigManager implements Listener {
         int slot = e.getRawSlot(); // vanilla slotNum：<1 光标(-999)，1..45 玩家背包槽，>45 面板格子
         if (slot < 1 || slot > 45) return;
         checkAndReload();
+        if (!stackEnabled) return; // ★ 续16-遗留7：开关关闭时不提升/截断，交还原版
         ItemStack cur = e.getCursor(); // 客户端发来的 stack
         if (cur == null || cur.getType() == Material.AIR) return;
         int target = getMaxStackSize(cur.getType()); // 未配置返回 -1
@@ -735,6 +904,7 @@ public class StackConfigManager implements Listener {
     public void onInventoryDrag(InventoryDragEvent e) {
         if (!(e.getWhoClicked() instanceof Player)) return;
         checkAndReload();
+        if (!stackEnabled) return; // ★ 续16-遗留7：开关关闭时不写组件
         // Paper 26.x 移除了 getNewContents()，改用 getNewItems()
         java.util.Map<Integer, ItemStack> newItems = null;
         try {
@@ -760,6 +930,7 @@ public class StackConfigManager implements Listener {
     public void onItemPickup(EntityPickupItemEvent e) {
         if (!(e.getEntity() instanceof Player)) return;
         checkAndReload();
+        if (!stackEnabled) return; // ★ 续16-遗留7：开关关闭时不写组件
         applyStackSize(e.getItem().getItemStack());
     }
 
@@ -768,6 +939,7 @@ public class StackConfigManager implements Listener {
     public void onCraftItem(CraftItemEvent e) {
         if (!(e.getWhoClicked() instanceof Player)) return;
         checkAndReload();
+        if (!stackEnabled) return; // ★ 续16-遗留7：开关关闭时不写组件
         // Paper 26.x: getResult() 返回 Event.Result<ItemStack>，旧版直接返回 ItemStack
         Object resultObj;
         try {
