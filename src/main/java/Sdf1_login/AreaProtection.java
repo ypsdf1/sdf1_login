@@ -13179,13 +13179,14 @@ public class AreaProtection implements Listener {
             int count = 0;
             for (int i = 0; i < all.length; i++) {
                 if (all[i] != null && all[i].getType() == mat) {
-                    // ★ 第121批续19：去重捕获——物品已带 PDC 没收批次标（上次没收暂存、
-                    //   玩家身上残留的桶）→ 跳过，不重复捕获。否则反复进出领地时同一桶
-                    //   被没收端多次捕获 → confiscatedStore 累积膨胀（没收 6 件、退还 17 件，
-                    //   截图「13个组件」= 13 批次 PDC 标叠加坐实）。
-                    if (readConfiscateBatch(all[i]) > 0) continue;
-                    count += all[i].getAmount();
-                    ItemStack cap = all[i].clone();
+                    // ★ 第121批续19：归堆捕获——把该格物品剥掉旧 PDC 标（防反复进出标叠加膨胀），
+                    //   按材质累加量到 captured，捕获后清格。不再因「已带 PDC 标」跳过——
+                    //   跳过会导致玩家身上的桶（带上次没收残留标）反复进出永远不被没收（用户反馈
+                    //   「出出进进N次，都不没收」）。剥标后归堆没收，量守恒：没收 N 格 x1 退 1 格 xN。
+                    ItemStack src = all[i];
+                    int amt = src.getAmount();
+                    count += amt;
+                    ItemStack cap = new ItemStack(mat, amt);
                     final long batchTag = confBatch;
                     cap.editPersistentDataContainer(view -> view.set(CONFISCATE_BATCH_KEY, PersistentDataType.LONG, Long.valueOf(batchTag)));
                     captured.add(cap);
