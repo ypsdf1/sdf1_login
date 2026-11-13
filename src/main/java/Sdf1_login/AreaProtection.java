@@ -13187,14 +13187,10 @@ public class AreaProtection implements Listener {
                     ItemStack src = storage[i];
                     int amt = src.getAmount();
                     count += amt;
-                    // 捕获前清掉该格旧 PDC 批次标（防反复进出标叠加），归堆重建
-                    src.editPersistentDataContainer(v -> v.remove(CONFISCATE_BATCH_KEY));
+                    // ★ 第121批续22：捕获栈不再打 PDC 批次标（Paper 26.2 PDC 标读不回 →
+                    //   拦截失效叠加）；只写 max_stack_size 数据组件（结合 StackConfigManager）
+                    //   让同类桶按配置上限堆叠，不再因 meta 不同拒绝堆叠散格。
                     ItemStack cap = new ItemStack(mat, amt);
-                    final long batchTag = confBatch;
-                    cap.editPersistentDataContainer(view -> view.set(CONFISCATE_BATCH_KEY, PersistentDataType.LONG, Long.valueOf(batchTag)));
-                    // ★ 第121批续21：捕获栈写 max_stack_size 数据组件（结合 StackConfigManager）——
-                    //   玩家身上的桶被 StackConfigManager 写成 99（若配置），没收栈 new ItemStack 默认 64，
-                    //   退还时 64 与 99 的同类桶 meta 不同 → 原版拒绝堆叠散格。写入配置上限后同类可堆叠。
                     try {
                         StackConfigManager scm = plugin.getStackConfigManager();
                         if (scm != null) scm.applyStackSize(cap);
@@ -13208,16 +13204,12 @@ public class AreaProtection implements Listener {
             if (off != null && off.getType() == mat) {
                 int offAmt = off.getAmount();
                 count += offAmt;
-                off.editPersistentDataContainer(v -> v.remove(CONFISCATE_BATCH_KEY));
                 ItemStack cap = new ItemStack(mat, offAmt);
-                final long offTag = confBatch;
-                cap.editPersistentDataContainer(view -> view.set(CONFISCATE_BATCH_KEY, PersistentDataType.LONG, Long.valueOf(offTag)));
                 try {
                     StackConfigManager scm = plugin.getStackConfigManager();
                     if (scm != null) scm.applyStackSize(cap);
                 } catch (Exception ignored) {}
                 captured.add(cap);
-                // ★ 副手 slot=40（getStorageContents 不含副手，setContents 也不覆盖副手），直接按位清
                 p.getInventory().setItem(40, null);
             }
 
@@ -13234,23 +13226,22 @@ public class AreaProtection implements Listener {
             // ★ 没收计数 +1 并落库（领地主可在违禁品面板查看累计没收次数）
             ac.confiscateCount++;
             saveAreaToDb(ac);
-            // ★ 暂存被没收物品：退出领地时按 returnOnLeave 决定是否归还
-            // ★ 第121批续19：暂存归堆——按材质合并同类型多格捕获（热键/副手/盔甲 3 格同材质
-            //   x1+x1+x1 → 1 个 x3 栈），避免暂存散成多格、退还时散开不堆叠。
-            //   PDC 批次标打在归堆后的唯一栈上（量守恒，没收 3 格退 1 格 x3）。
+            // ★ 第121批续22：暂存覆盖式归堆——先清掉该玩家该领地的旧暂存栈（防追加式反复叠加），
+            //   再按 Material 累加捕获量重建。PDC 批次标已移除（Paper 26.2 读不回 → 拦截失效）。
+            //   去重改由退还端「玩家身上同 Material 总量校验」承担（见 handleConfiscateReturn）。
             java.util.Map<String, java.util.List<ItemStack>> byPlayer =
                     confiscatedStore.computeIfAbsent(p.getUniqueId(),
                             k -> new ConcurrentHashMap<>());
             java.util.List<ItemStack> store = byPlayer.computeIfAbsent(ac.name,
                     k -> new ArrayList<>());
+            store.clear();
             java.util.Map<Material, Integer> merged = new java.util.LinkedHashMap<>();
             for (ItemStack cs : captured) {
                 merged.merge(cs.getType(), cs.getAmount(), Integer::sum);
             }
             for (java.util.Map.Entry<Material, Integer> en : merged.entrySet()) {
                 ItemStack one = new ItemStack(en.getKey(), en.getValue());
-                one.editPersistentDataContainer(view -> view.set(CONFISCATE_BATCH_KEY, PersistentDataType.LONG, Long.valueOf(confBatch)));
-                // ★ 第121批续21：归堆栈写 max_stack_size 组件（结合 StackConfigManager）
+                // ★ 第121批续22：归堆栈不再打 PDC 批次标；只写 max_stack_size 数据组件（堆叠）
                 try {
                     StackConfigManager scm = plugin.getStackConfigManager();
                     if (scm != null) scm.applyStackSize(one);
@@ -13342,21 +13333,41 @@ public class AreaProtection implements Listener {
         // ★ 第118批：退还前扫背包/副手——暂存物品带批次标（PDC），若玩家手上已持有
         //   同批带标物品，说明这批已被插件返还过一次（提前返还/重复处理）→ 本批丢弃，
         //   不再重复退还，杜绝「每出进一次 +1」。
+        // ★ 第121批续22：退还去重改「玩家身上同 Material 总量校验」——暂存栈不再打 PDC 批次标
+        //   （Paper 26.2 PDC 标读不回 → 旧拦截整条失效 → 每轮叠加「13个组件」）。
+        //   判据：暂存某 Material 总量 X，玩家身上（主背包 0-35 + 副手）同 Material 已持有 X 件，
+        //   说明这批已被退还过一次（没收 N 件→身上 N 件）→ 本批不再重复退还，暂存丢弃。
+        //   没收 N 件退 N 件守恒，绝不多退；正常进出不叠加。
         int tagAlreadyHeld = 0;
         List<ItemStack> toGive = new ArrayList<>();
+        // 按 Material 聚合暂存量
+        java.util.Map<Material, Integer> storeByMat = new java.util.LinkedHashMap<>();
         for (ItemStack it : store) {
             if (it == null || it.getType().isAir()) continue;
-            long tag = readConfiscateBatch(it);
-            if (tag > 0 && playerHoldsBatchTag(p, tag)) {
-                tagAlreadyHeld += it.getAmount();
+            storeByMat.merge(it.getType(), it.getAmount(), Integer::sum);
+        }
+        // 玩家身上同 Material 已持有量（主背包 0-35 + 副手）
+        java.util.Map<Material, Integer> heldByMat = new java.util.HashMap<>();
+        for (ItemStack it : p.getInventory().getStorageContents()) {
+            if (it != null && !it.getType().isAir()) heldByMat.merge(it.getType(), it.getAmount(), Integer::sum);
+        }
+        ItemStack off = p.getInventory().getItemInOffHand();
+        if (off != null && !off.getType().isAir()) heldByMat.merge(off.getType(), off.getAmount(), Integer::sum);
+        for (java.util.Map.Entry<Material, Integer> en : storeByMat.entrySet()) {
+            int stored = en.getValue();
+            int held = heldByMat.getOrDefault(en.getKey(), 0);
+            // 玩家身上已持有 >= 暂存量 → 这批已退过 → 拦截（不重复退）
+            if (held >= stored) {
+                tagAlreadyHeld += stored;
             } else {
-                toGive.add(it);
+                // 未持有或不足 → 退还暂存量（含补差）
+                toGive.add(new ItemStack(en.getKey(), stored));
             }
         }
         if (tagAlreadyHeld > 0) {
             plugin.getLogger().warning("[违禁品-拦截] 玩家=" + p.getName() + " 领地=" + areaName
-                    + " 检出提前返还！" + tagAlreadyHeld + "件暂存物在背包/副手中已带同批次标"
-                    + "（插件此前已返还过）→ 本批不再重复退还，暂存丢弃");
+                    + " 检出重复退还！" + tagAlreadyHeld + "件暂存物玩家身上已持有同 Material 同等量"
+                    + "（插件此前已退还过）→ 本批不再重复退还，暂存丢弃");
         }
         if (toGive.isEmpty()) return;
 
@@ -13364,14 +13375,10 @@ public class AreaProtection implements Listener {
         StringBuilder names = new StringBuilder();
         for (ItemStack it : toGive) {
             if (it == null || it.getType().isAir()) continue;
-            // ★ 第121批续19：退还前剥掉 PDC 批次标（CONFISCATE_BATCH_KEY）——
-            //   反复进出领地多次没收会叠加多批次 PDC 标（截图「13个组件」坐实），
-            //   PDC 不同 → 原版 addItem 拒绝堆叠 → 同类桶散成多格（6 件没收散 17 格）。
-            //   剥标后同类可正常堆叠，数量守恒（没收多少退多少，散格归堆）。
-            it.editPersistentDataContainer(v -> v.remove(CONFISCATE_BATCH_KEY));
-            // ★ 第121批续21：退还栈写 max_stack_size 数据组件（结合 StackConfigManager）——
+            // ★ 第121批续21/22：退还栈写 max_stack_size 数据组件（结合 StackConfigManager）——
             //   若该物品配置了堆叠上限（如水桶 99），退还后同类桶按 99 堆叠；未配置则保持 64。
-            //   缺这步：没收栈/退还栈 meta 不一致 → 原版拒绝堆叠 → 散格（"13个组件"根因之一）。
+            //   缺这步：没收栈/退还栈 meta 不一致 → 原版拒绝堆叠 → 散格。
+            //   （PDC 批次标已彻底移除，无需再剥标——新建栈本就没有）
             try {
                 StackConfigManager scm = plugin.getStackConfigManager();
                 if (scm != null) scm.applyStackSize(it);
@@ -13417,8 +13424,7 @@ public class AreaProtection implements Listener {
             names.append("§e").append(ItemNameResolver.toChinese(it.getType()))
                     .append(" x").append(it.getAmount());
         }
-        // ★ 第118批：退还日志（抓现行）——退给谁、哪个领地、多少、批次、拦截多少
-        long firstTag = (toGive.isEmpty() ? -1 : readConfiscateBatch(toGive.get(0)));
+        // ★ 第121批续22：退还日志（去掉 PDC 批次号——批次机制已移除，改用 Material 总量校验）
         // ★ 第121批续17：退还按物品类型聚合计数校验——收什么退什么，绝不因
         //   「配置了 2 个 *_bucket」就把不同桶硬凑成同一类型×2。
         //   暂存栈按 Material 分组统计，打印聚合明细进日志，供管理员核对
@@ -13433,9 +13439,9 @@ public class AreaProtection implements Listener {
             dedupInfo.append(en.getKey().name()).append("x").append(en.getValue()).append(" ");
         }
         plugin.getLogger().info("[违禁品-退还-校验] 玩家=" + p.getName() + " 领地=" + areaName
-                + " 批次=" + firstTag + " 按类型聚合=[" + dedupInfo.toString().trim() + "]");
+                + " 按类型聚合=[" + dedupInfo.toString().trim() + "]");
         plugin.getLogger().warning("[违禁品-退还] 玩家=" + p.getName() + " 领地=" + areaName
-                + " 批次=" + firstTag + " 退还=" + returned + "件"
+                + " 退还=" + returned + "件"
                 + " 明细=[" + names.toString() + "]"
                 + " 拦截=" + tagAlreadyHeld + "件");
         if (returned > 0) {
