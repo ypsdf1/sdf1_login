@@ -13133,6 +13133,23 @@ public class AreaProtection implements Listener {
         // ★ 违禁品管理面板（2026-10-11）：捕获被没收的物品实体，供退出领地时归还
         java.util.List<ItemStack> captured = new ArrayList<>();
 
+        // ★ 第121批续15：诊断日志——没收前打印热键 0-8 + 副手 40 各格内容，定位 ×2 双捕获根因
+        {
+            ItemStack[] snap = p.getInventory().getContents();
+            StringBuilder dbg = new StringBuilder();
+            for (int i = 0; i <= 8; i++) {
+                if (snap[i] != null && snap[i].getType() == Material.matchMaterial(allItems.iterator().next())) {
+                    dbg.append(" 热键").append(i).append("=").append(snap[i].getType()).append("x").append(snap[i].getAmount()).append(';');
+                }
+            }
+            if (snap.length > 40 && snap[40] != null && snap[40].getType() == Material.matchMaterial(allItems.iterator().next())) {
+                dbg.append(" 副手40=").append(snap[40].getType()).append("x").append(snap[40].getAmount()).append(';');
+            }
+            if (dbg.length() > 0) {
+                plugin.getLogger().info("[违禁品-诊断] 玩家=" + p.getName() + " 领地=" + ac.name + " 入口=" + confiscateCaller() + " 命中格=[" + dbg.toString() + "]");
+            }
+        }
+
         for (String itemId : allItems) {
             // 过滤掉区域名和无效ID
             Material mat = Material.matchMaterial(itemId);
