@@ -13179,6 +13179,11 @@ public class AreaProtection implements Listener {
             int count = 0;
             for (int i = 0; i < all.length; i++) {
                 if (all[i] != null && all[i].getType() == mat) {
+                    // ★ 第121批续19：去重捕获——物品已带 PDC 没收批次标（上次没收暂存、
+                    //   玩家身上残留的桶）→ 跳过，不重复捕获。否则反复进出领地时同一桶
+                    //   被没收端多次捕获 → confiscatedStore 累积膨胀（没收 6 件、退还 17 件，
+                    //   截图「13个组件」= 13 批次 PDC 标叠加坐实）。
+                    if (readConfiscateBatch(all[i]) > 0) continue;
                     count += all[i].getAmount();
                     ItemStack cap = all[i].clone();
                     final long batchTag = confBatch;
@@ -13206,12 +13211,23 @@ public class AreaProtection implements Listener {
             ac.confiscateCount++;
             saveAreaToDb(ac);
             // ★ 暂存被没收物品：退出领地时按 returnOnLeave 决定是否归还
+            // ★ 第121批续19：暂存归堆——按材质合并同类型多格捕获（热键/副手/盔甲 3 格同材质
+            //   x1+x1+x1 → 1 个 x3 栈），避免暂存散成多格、退还时散开不堆叠。
+            //   PDC 批次标打在归堆后的唯一栈上（量守恒，没收 3 格退 1 格 x3）。
             java.util.Map<String, java.util.List<ItemStack>> byPlayer =
                     confiscatedStore.computeIfAbsent(p.getUniqueId(),
                             k -> new ConcurrentHashMap<>());
             java.util.List<ItemStack> store = byPlayer.computeIfAbsent(ac.name,
                     k -> new ArrayList<>());
-            store.addAll(captured);
+            java.util.Map<Material, Integer> merged = new java.util.LinkedHashMap<>();
+            for (ItemStack cs : captured) {
+                merged.merge(cs.getType(), cs.getAmount(), Integer::sum);
+            }
+            for (java.util.Map.Entry<Material, Integer> en : merged.entrySet()) {
+                ItemStack one = new ItemStack(en.getKey(), en.getValue());
+                one.editPersistentDataContainer(view -> view.set(CONFISCATE_BATCH_KEY, PersistentDataType.LONG, Long.valueOf(confBatch)));
+                store.add(one);
+            }
             // ★ 第118批：没收日志（抓现行）——谁、哪个领地、从哪个调用点、收多少、批次
             String capDetail = "";
             for (ItemStack cs : captured) capDetail += cs.getType() + "x" + cs.getAmount() + " ";
@@ -13319,6 +13335,11 @@ public class AreaProtection implements Listener {
         StringBuilder names = new StringBuilder();
         for (ItemStack it : toGive) {
             if (it == null || it.getType().isAir()) continue;
+            // ★ 第121批续19：退还前剥掉 PDC 批次标（CONFISCATE_BATCH_KEY）——
+            //   反复进出领地多次没收会叠加多批次 PDC 标（截图「13个组件」坐实），
+            //   PDC 不同 → 原版 addItem 拒绝堆叠 → 同类桶散成多格（6 件没收散 17 格）。
+            //   剥标后同类可正常堆叠，数量守恒（没收多少退多少，散格归堆）。
+            it.editPersistentDataContainer(v -> v.remove(CONFISCATE_BATCH_KEY));
             java.util.HashMap<Integer, ItemStack> left =
                     p.getInventory().addItem(it);
             if (!left.isEmpty()) {
