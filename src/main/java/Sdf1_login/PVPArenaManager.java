@@ -3209,7 +3209,11 @@ public class PVPArenaManager implements Listener {
                 return true;
             }
             selWeaponTier.put(name, tier);
-            lockedWeaponTier = tier; // 首人实时定锁
+            // ★ 第121批续16-遗留修复：全局 lock 只能由房主（clickOwner）定死。
+            //   原逻辑非房主点选也写 lockedWeaponTier → 房主还没定 lock 就被后来者改写，
+            //   且 equipFullSet 发放时非房主读自己的 selWeaponTier 不跟随 lock（强制装备失效）。
+            //   修复：仅房主点选时写全局 lock；非房主只写自己的 sel，发放时跟随房主 lock。
+            if (clickOwner) lockedWeaponTier = tier; // 房主实时定锁
             equipInteracted.add(name);
             guiReopening.add(name);
             openEquipmentSelection(player);
@@ -3229,7 +3233,8 @@ public class PVPArenaManager implements Listener {
                 return true;
             }
             selArmorTier.put(name, tier);
-            lockedArmorTier = tier;
+            // ★ 同上：全局 lock 仅房主可定，非房主只写自己的 sel
+            if (clickOwner) lockedArmorTier = tier;
             equipInteracted.add(name);
             guiReopening.add(name);
             openEquipmentSelection(player);
@@ -3247,7 +3252,8 @@ public class PVPArenaManager implements Listener {
             }
             boolean cur = selEnchant.getOrDefault(name, false);
             selEnchant.put(name, !cur);
-            lockedEnchant = !cur; // 首人实时定锁
+            // ★ 同上：全局附魔 lock 仅房主可定，非房主只写自己的 sel
+            if (clickOwner) lockedEnchant = !cur;
             equipInteracted.add(name);
             guiReopening.add(name);
             openEquipmentSelection(player);
@@ -3341,8 +3347,25 @@ public class PVPArenaManager implements Listener {
         } else {
             enchant = selEnchant.getOrDefault(name, false);
         }
-        int wTier = selWeaponTier.getOrDefault(name, 0);
-        int aTier = selArmorTier.getOrDefault(name, 0);
+        // ★ 第121批续16-遗留修复：强制装备=开 时，非房主玩家的武器/护甲材质也必须跟随
+        //   首人定死的 lock，与附魔 lock 对称。原逻辑只读 selWeaponTier/selArmorTier 玩家自己的
+        //   选择 → 部分玩家打开 GUI 点过钻套/铁套后，发放时用自己的 tier，强制装备对他们失效
+        //   （截图 bug：房主没选附魔，部分用户却能自选钻套/铁套+附魔）。
+        //   修复后：非房主 && lock 已固化 && 强制开 → wTier/aTier 取 lock 值。
+        int wTier;
+        int aTier;
+        if (forceEquip && lockedWeaponOwner != null
+                && !lockedWeaponOwner.equals(name)) {
+            wTier = (lockedWeaponTier != null) ? lockedWeaponTier : 0;
+        } else {
+            wTier = selWeaponTier.getOrDefault(name, 0);
+        }
+        if (forceEquip && lockedArmorOwner != null
+                && !lockedArmorOwner.equals(name)) {
+            aTier = (lockedArmorTier != null) ? lockedArmorTier : 0;
+        } else {
+            aTier = selArmorTier.getOrDefault(name, 0);
+        }
         // ★ 第121批续4：盾模式统一取房主键（customModeOwner），非房主键 customCfg.get(name)
         //   取不到房主配置会导致 OFF 误判成默认 true → 盾关了还发盾。
         // ★ 第121批续12：公开房交 resolveShieldMode 兜底 FREE，避免 OFF 误判锁盾
