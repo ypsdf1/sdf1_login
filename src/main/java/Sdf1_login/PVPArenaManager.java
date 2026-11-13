@@ -2653,7 +2653,10 @@ public class PVPArenaManager implements Listener {
             lockedArmorOwner = name;
             lockedArmorTier = 0;
             lockedEnchantOwner = name;
-            lockedEnchant = false;
+            // ★ 第121批续16-遗留修复：join 无参默认 = 强制装备+附魔+自由盾。
+            //   原 lockedEnchant=false 与用户语义「默认附魔」矛盾 → 非房主被 lock 成无附魔，
+            //   与房主实际选的附魔不一致。修复：默认固化附魔=开启（房主开 GUI 后可自己关）。
+            lockedEnchant = true;
         }
         // 为所有玩家初始化默认值（强制模式下材质/附魔默认跟随锁定值，非强制模式自由）
         // ★ 第121批续4：盾模式判定提前到 selShield 默认初始化前——OFF 时默认不选盾（false），
@@ -3668,6 +3671,21 @@ public class PVPArenaManager implements Listener {
             if (cfg.roomType == PVPCustomModeManager.RoomType.PRIVATE) {
                 joinPrivateArena(player);
                 return;
+            }
+        } else {
+            // ★ 第121批续16-遗留修复：join 无参默认 = 强制装备+附魔+自由盾。
+            //   原逻辑无参 join 时 cfg==null → customModeOwner 永不认定 → lock 永不固化
+            //   → 所有玩家 weaponLocked=false 全员自由选装（截图 bug：强制装备强了个寂寞）。
+            //   修复：无参 join 也写入默认 CustomConfig（forceEquip=true/enchant 默认开/盾 FREE）
+            //   并认定房主，让第一个人开 GUI 时即固化 lock，后续玩家只能调配盾/弓弩。
+            if (customModeOwner == null) {
+                PVPCustomModeManager.CustomConfig def = new PVPCustomModeManager.CustomConfig();
+                def.forceEquip = true;
+                def.shieldMode = PVPCustomModeManager.ShieldMode.FREE;
+                customCfg.put(player.getName(), def);
+                customModeOwner = player.getName();
+                plugin.getLogger().info("[PVP] 默认模式开局房主(无参join): " + player.getName()
+                        + " 配置=" + def.describe());
             }
         }
         World pvpWorld = Bukkit.getWorld(pvpWorldName);
