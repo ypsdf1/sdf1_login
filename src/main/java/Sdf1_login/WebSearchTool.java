@@ -36,6 +36,11 @@ public class WebSearchTool {
 
     private static final int MAX_RESULTS = 5;
     private static final int TIMEOUT_MS = 10000;
+    // ★ 第121批续16-遗留4-问题①：wiki 独立超时——zh.minecraft.wiki 走 Cloudflare，
+    //   TCP connect 偶发 10s+ 挂起（SocketTimeoutException: Connect timed out），
+    //   阻塞 agent 循环导致「模型迟迟不输出」。wiki 连接 5s/读取 8s，超时快速 fallthrough。
+    private static final int WIKI_CONNECT_TIMEOUT_MS = 5000;
+    private static final int WIKI_READ_TIMEOUT_MS = 8000;
     private static final String USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
@@ -254,7 +259,7 @@ public class WebSearchTool {
             String url = WIKI_SEARCH_URL
                     + URLEncoder.encode(query, StandardCharsets.UTF_8.name()).replace("+", "%20")
                     + WIKI_SEARCH_PARAMS;
-            String html = httpGet(url, WIKI_UA);
+            String html = httpGet(url, WIKI_UA, WIKI_CONNECT_TIMEOUT_MS, WIKI_READ_TIMEOUT_MS);
             if (html == null) return null;
 
             Pattern tp = Pattern.compile(
@@ -295,7 +300,7 @@ public class WebSearchTool {
     private static String mcWikiFetch(String url) {
         try {
             String encoded = encodeWikiUrl(url);
-            String html = httpGet(encoded, WIKI_UA);
+            String html = httpGet(encoded, WIKI_UA, WIKI_CONNECT_TIMEOUT_MS, WIKI_READ_TIMEOUT_MS);
             if (html == null) return null;
 
             int s = html.indexOf("<div class=\"mw-content-ltr mw-parser-output\"");
@@ -473,17 +478,22 @@ public class WebSearchTool {
 
     /** GET 请求拉整页；非 200 或异常返回 null（调用方决定下一个后端） */
     private static String httpGet(String urlStr) throws Exception {
-        return httpGet(urlStr, USER_AGENT);
+        return httpGet(urlStr, USER_AGENT, TIMEOUT_MS, TIMEOUT_MS);
     }
 
     /** GET 请求拉整页（自定义 UA——wiki 必须用 Java UA 过 Cloudflare） */
     private static String httpGet(String urlStr, String ua) throws Exception {
+        return httpGet(urlStr, ua, TIMEOUT_MS, TIMEOUT_MS);
+    }
+
+    /** GET 请求拉整页（自定义 UA + 独立 connect/read 超时——wiki 快速 fallthrough） */
+    private static String httpGet(String urlStr, String ua, int connectTimeout, int readTimeout) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod("GET");
         conn.setRequestProperty("User-Agent", ua);
         conn.setRequestProperty("Accept", "text/html");
-        conn.setConnectTimeout(TIMEOUT_MS);
-        conn.setReadTimeout(TIMEOUT_MS);
+        conn.setConnectTimeout(connectTimeout);
+        conn.setReadTimeout(readTimeout);
 
         int code = conn.getResponseCode();
         if (code != 200) {

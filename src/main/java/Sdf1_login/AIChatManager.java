@@ -1152,6 +1152,12 @@ public class AIChatManager {
                     HttpResponse<String> followUpResp = httpClient.send(followUp, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
                     if (followUpResp.statusCode() != 200) {
                         plugin.getLogger().warning("[AI聊天-Agent] 第" + (agentRound + 1) + "轮请求失败: HTTP " + followUpResp.statusCode());
+                        // ★ 第121批续16-遗留4-问题②：第2轮失败时 reply 仍是第1轮 TOOL 标记行，
+                        //   sanitizeReply 会拦裸关键词 → 玩家看到 fallbackDodge（换话题），
+                        //   而非基于工具结果的回答。改为：用已有工具结果拼兜底回复，删 TOOL 标记。
+                        reply = "我查到了相关资料，但整理答案时出了点问题。基于搜索结果，我可以告诉你："
+                                + trimmedToolResults.substring(0, Math.min(200, trimmedToolResults.length()))
+                                + "……（详细内容请自行查阅上述链接）";
                         break;
                     }
                     String followUpReply = parseChatResponse(followUpResp.body());
@@ -1161,6 +1167,11 @@ public class AIChatManager {
                     reply = followUpReply.replaceAll("TOOL:(SEARCH|FETCH):[^\\n]*", "").trim();
                 } catch (Exception e) {
                     plugin.getLogger().warning("[AI聊天-Agent] 第" + (agentRound + 1) + "轮请求异常: " + e.getMessage());
+                    // ★ 第121批续16-遗留4-问题②：第2轮超时/异常时同样兜底——用已有工具结果拼回复，
+                    //   避免 reply 残留 TOOL 标记被 sanitizeReply 拦成 fallbackDodge。
+                    reply = "我查到了相关资料，但整理答案时出了点问题。基于搜索结果，我可以告诉你："
+                            + trimmedToolResults.substring(0, Math.min(200, trimmedToolResults.length()))
+                            + "……（详细内容请自行查阅上述链接）";
                     break;
                 }
                 agentRound++;
