@@ -13178,6 +13178,11 @@ public class AreaProtection implements Listener {
             ItemStack[] all = p.getInventory().getContents();
             int count = 0;
             for (int i = 0; i < all.length; i++) {
+                // ★ 第121批续20：跳过盔甲位 36-39（getContents 45 格含 36-39 盔甲 + 40 副手）。
+                //   旧逻辑没收端把「违禁品恰好装在盔甲格/副手」也捕获 → 5 桶被收成 7 桶（多抓护甲位），
+                //   退还端 addItem 又把同类桶自动落位盔甲/副手 → 顶掉玩家自己的头盔/胸甲/副手（视频坐实）。
+                //   违禁品名单是手持类物品（如水桶），正常不会穿戴在盔甲位；副手 40 仍正常没收（副手可自动放下）。
+                if (i >= 36 && i <= 39) continue;
                 if (all[i] != null && all[i].getType() == mat) {
                     // ★ 第121批续19：归堆捕获——把该格物品剥掉旧 PDC 标（防反复进出标叠加膨胀），
                     //   按材质累加量到 captured，捕获后清格。不再因「已带 PDC 标」跳过——
@@ -13186,6 +13191,12 @@ public class AreaProtection implements Listener {
                     ItemStack src = all[i];
                     int amt = src.getAmount();
                     count += amt;
+                    // ★ 第121批续20：根治 PDC 批次标叠加（视频热键格「13 个组件」坐实）。
+                    //   反复进出每次没收给同类桶打 PDC 标 → 标累积；续19 的 new ItemStack 归堆
+                    //   虽剥旧标，但仍「先抓后清」，同 tick 多次触发没收（onInteract/onPlayerMove/
+                    //   onTeleport）会重复追加同批次标。此处先清掉该格旧批次标再归堆重建，
+                    //   保证捕获栈上永远只有当前批次一个标。
+                    src.editPersistentDataContainer(v -> v.remove(CONFISCATE_BATCH_KEY));
                     ItemStack cap = new ItemStack(mat, amt);
                     final long batchTag = confBatch;
                     cap.editPersistentDataContainer(view -> view.set(CONFISCATE_BATCH_KEY, PersistentDataType.LONG, Long.valueOf(batchTag)));
@@ -13341,13 +13352,34 @@ public class AreaProtection implements Listener {
             //   PDC 不同 → 原版 addItem 拒绝堆叠 → 同类桶散成多格（6 件没收散 17 格）。
             //   剥标后同类可正常堆叠，数量守恒（没收多少退多少，散格归堆）。
             it.editPersistentDataContainer(v -> v.remove(CONFISCATE_BATCH_KEY));
-            java.util.HashMap<Integer, ItemStack> left =
-                    p.getInventory().addItem(it);
-            if (!left.isEmpty()) {
-                // 背包放不下：剩余部分掉落脚下
-                for (ItemStack drop : left.values()) {
-                    p.getWorld().dropItemNaturally(p.getLocation(), drop);
+            // ★ 第121批续20：退还只放主背包 0-35（addItem 的 45 格全量落位会自动把同类桶堆进
+            //   盔甲 36-39 / 副手 40，顶掉玩家自己的护甲——视频「越堆越多往护甲栏副手跑」坐实）。
+            //   放不下的掉落脚下，绝不自动进盔甲/副手。
+            int maxStack = it.getMaxStackSize();
+            int remaining = it.getAmount();
+            for (int slot = 0; slot <= 35 && remaining > 0; slot++) {
+                ItemStack cur = p.getInventory().getItem(slot);
+                int canAdd;
+                if (cur == null || cur.getType().isAir()) {
+                    canAdd = maxStack;
+                } else if (cur.getType() == it.getType() && !cur.hasItemMeta()) {
+                    // 同材质、当前格无 meta（退还物已剥 PDC 标），可直接堆叠
+                    canAdd = maxStack - cur.getAmount();
+                } else {
+                    canAdd = 0;
                 }
+                if (canAdd <= 0) continue;
+                int put = Math.min(canAdd, remaining);
+                if (cur == null || cur.getType().isAir()) {
+                    p.getInventory().setItem(slot, new ItemStack(it.getType(), put));
+                } else {
+                    cur.setAmount(cur.getAmount() + put);
+                    p.getInventory().setItem(slot, cur);
+                }
+                remaining -= put;
+            }
+            if (remaining > 0) {
+                p.getWorld().dropItemNaturally(p.getLocation(), new ItemStack(it.getType(), remaining));
             }
             returned += it.getAmount();
             if (names.length() > 0) names.append("§7、§e");
