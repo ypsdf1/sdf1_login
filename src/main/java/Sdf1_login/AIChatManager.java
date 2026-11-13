@@ -1768,6 +1768,8 @@ public class AIChatManager {
         String entity = quizKeyPhrase(normalizeQuizText(source));
         if (entity == null || entity.length() < 2) {
             // 题库题目提取失败 → 用中文名词正则兜底取最长的 2-6 字名词
+            // ★ 第121批续16-遗留6：过滤无实义疑问/量词块（「有一个生物是」「这个是什么」），
+            //   只保留含 MC 实义词（生物/方块/物品/机制词）的块，避免牛头不对马嘴考点。
             java.util.regex.Matcher m = java.util.regex.Pattern
                     .compile("[\\u4e00-\\u9fa5]{2,6}").matcher(source);
             String best = null;
@@ -1775,6 +1777,10 @@ public class AIChatManager {
                 String kw = m.group();
                 // 过滤太通用的词（避免「什么时候/什么方块」这种疑问词当实体）
                 if (kw.startsWith("什么") || kw.startsWith("多少") || kw.startsWith("怎么")) continue;
+                // 过滤无实义疑问/量词块：「有一个生物是」「这个是啥」「那是啥」
+                if (kw.matches("^[有一这个那是啥生物是]{2,6}$")) continue;
+                // 必须含 MC 实义词根（生物/方块/物品/机制/附魔/药水/方块/物品/生物/末影/烈焰/潜影/苦力怕/僵尸/骷髅/蜘蛛/蜜蜂/海豚/乌龟/猪/牛/羊/鸡/马/狼/猫/鹦鹉/鲑鱼/鳕鱼/海晶/珍珠/黑曜/下界/末地/主城/音符/红石/熔炉/工作台/盔甲/剑/镐/斧/铲/弓/弩/盾/药水/附魔/酿造/种植/冶炼/合成/传送/召唤/复活/掉落/血量/经验/冷却/激怒/敌对/驯服/繁殖/生成/生成/刷出/出现/触发/条件/场景/关联/排除/选项/答案/考点/机制/玩法/任务/活动/规则/商店/交易/信誉/积分/领地/保护/禁止/允许/开启/关闭/设置/配置/命令/指令/权限/管理员/玩家/服务器/版本/更新/模组/插件/兼容）
+                if (!kw.matches(".*[生物方块物品机制附魔药水末影烈焰潜影苦力怕僵尸骷髅蜘蛛蜜蜂海豚乌龟猪牛羊鸡马狼猫鹦鹉鲑鱼鳕鱼海晶珍珠黑曜下界末地主城音符红石熔炉工作台盔甲剑镐斧铲弓弩盾酿造种植冶炼合成传送召唤复活掉落血量经验冷却激怒敌对驯服繁殖生成刷出出现触发条件场景关联排除选项答案考点玩法任务活动规则商店交易信誉积分领地保护禁止允许开启关闭设置配置命令指令权限管理员玩家服务器版本更新模组插件兼容].*")) continue;
                 if (best == null || kw.length() > best.length()) best = kw;
             }
             entity = best;
@@ -2222,6 +2228,12 @@ public class AIChatManager {
             boolean shortNegation = !isNumber && a.length() <= 2
                     && ("不能".equals(a) || "不会".equals(a) || "不可".equals(a) || "可以".equals(a)
                     || "是".equals(a) || "否".equals(a) || "能".equals(a) || "不能".equals(a));
+            // ★ 第121批续16-遗留6：≤2 字游戏内实体答案（末影/珍珠/黑曜石/烈焰棒…）在 MC
+            //   语境里是高频词（末影人/末影珍珠/黑曜石墙），引导句提到即误拦。
+            //   方向B 对 ≤2 字答案加「上下文词」门槛：断言句含答案词 + 题目里的机制名词
+            //   （如题目「末影人怕什么」含「末影人/怕」）才拦，纯提到答案词不拦；
+            //   方向A 不变（回复整段=答案必是作弊）。
+            boolean shortEntity = !isNumber && a.length() <= 2;
             // 方向A：回复整段就是答案（严格，对所有玩家生效——回复整段=答案必是作弊）
             //   数字答案不做方向A（「12000」整段出现太可能是正常报数，易误杀），只做方向B。
             if (!isNumber && a.contains(norm)) return a;
@@ -2232,6 +2244,9 @@ public class AIChatManager {
                 if (isNumber) {
                     // ★ 数字答案：断言句含该数字 + 题目上下文词（末影龙/血量/经验/掉落等）才拦，
                     //   避免「我有16个苹果」这类孤立数字误杀。
+                    if (sn.contains(a) && hasQuestionContext(sn, question)) return a;
+                } else if (shortEntity) {
+                    // ★ ≤2 字游戏实体答案：断言句含答案词 + 题目上下文词（同一题机制名词）才拦
                     if (sn.contains(a) && hasQuestionContext(sn, question)) return a;
                 } else if (!shortNegation && sn.contains(a)) {
                     return a;
