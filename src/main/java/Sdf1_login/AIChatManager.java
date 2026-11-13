@@ -1909,6 +1909,44 @@ public class AIChatManager {
             String key = quizKeyPhrase(q);
             if (key != null && norm.contains(key)) return q;
         }
+        // ★ 第121批续17：转译描述识别——玩家把题目整句换了一种说法
+        //   （例：题库「耕地反复跳会变什么？」→ 玩家问「在一个耕地上面跳来跳去的，
+        //   这块地最终会变成什么样子」）。原文 contains 与 keyPhrase（要求≥4字，
+        //   「耕地」只有3字）都会漏判 → 模型直接给答案（用户反馈「泄露答案」）。
+        //   判据：题目关键短语（去掉疑问后缀后的实词头，允许≥2字）+ 玩家句里同时出现
+        //   该短语的「核心词」与题目的「动作词/结果词」（跳/变/泥土等），双词共现即命中。
+        for (String q : quizQuestions) {
+            String hit = matchQuizParaphrase(q, norm);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    /**
+     * ★ 第121批续17：转译描述匹配——题目换说法后仍识别为同一题。
+     * 把题目按疑问后缀切出头段，再从头段里拆出「核心名词」（≥2字）与「动作词」
+     * （跳/变/变成/合成/烧/炼/种/长等动词表），玩家句归一化后同时含核心名词+任一动作词
+     * 即视为转译命中，返回原题目文本。
+     */
+    private String matchQuizParaphrase(String question, String playerNorm) {
+        String key = quizKeyPhrase(question);
+        if (key == null || key.length() < 2) return null;
+        // 核心名词：题目头段的所有 2~4 字子串，玩家句含任一即视为「核心词共现」。
+        // 例：题库「耕地反复跳会变什么？」头段=耕地反复跳会变 → 子串含「耕地」「地反」「反复」…
+        //   玩家句「在一个耕地上面跳来跳去的这块地最终会变成什么样子」含「耕地」→ 共现成立。
+        boolean coreHit = false;
+        for (int len = 2; len <= 4 && !coreHit; len++) {
+            for (int i = 0; i + len <= key.length(); i++) {
+                if (playerNorm.contains(key.substring(i, i + len))) { coreHit = true; break; }
+            }
+        }
+        if (!coreHit) return null;
+        // 动作词：题目头段里出现的动词（跳/变/合成/烧/炼/种/长/做/用/互斥…）
+        String[] verbs = {"跳", "变", "变成", "合成", "烧", "炼", "种", "长", "做",
+                "用", "互斥", "治疗", "激怒", "生成", "刷新", "掉落", "转换"};
+        for (String v : verbs) {
+            if (question.contains(v) && playerNorm.contains(v)) return question;
+        }
         return null;
     }
 
