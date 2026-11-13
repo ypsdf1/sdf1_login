@@ -3640,6 +3640,12 @@ public class PVPArenaManager implements Listener {
                 customModeOwner = player.getName();
                 plugin.getLogger().info("[PVP] 自定义模式开局房主: " + player.getName());
             }
+            // ★ 第121批续16：房间类型=私人 → 路由到 joinPrivateArena（独立世界 + 5分钟清场 + /tpahere 邀请）
+            //   cfg 已在上方写入 customCfg 与 customModeOwner 认定，自定义模式在私人房也生效。
+            if (cfg.roomType == PVPCustomModeManager.RoomType.PRIVATE) {
+                joinPrivateArena(player);
+                return;
+            }
         }
         World pvpWorld = Bukkit.getWorld(pvpWorldName);
 

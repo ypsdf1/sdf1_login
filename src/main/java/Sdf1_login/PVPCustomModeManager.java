@@ -43,11 +43,14 @@ public class PVPCustomModeManager {
 
     /** 配置项中文名（CLI 菜单展示用） */
     public static final String[] OPTION_NAMES = {
-            "强制装备", "道具开启", "击杀换装", "破坏放置方块", "盾牌模式", "徒手模式"
+            "强制装备", "道具开启", "击杀换装", "破坏放置方块", "盾牌模式", "徒手模式", "房间类型"
     };
 
     /** 盾牌三态（第121批）：关=禁盾/自由=中间值(玩家自选装不装)/开=强制装盾 */
     public enum ShieldMode { OFF, FREE, ON }
+
+    /** 房间类型（第121批续16）：public=公开房(现状) / private=私人房(独立世界+5分钟清场+/tpahere邀请) */
+    public enum RoomType { PUBLIC, PRIVATE }
 
     /** 当前正在配置的玩家 → 配置快照 */
     public static class CustomConfig {
@@ -60,6 +63,8 @@ public class PVPCustomModeManager {
         /** 旧字段兼容（等价于 shieldMode==ON），供未迁移的调用点 */
         public boolean isShieldOn() { return shieldMode == ShieldMode.ON; }
         public boolean bareHands = DEF_BARE_HANDS;
+        /** 第121批续16：房间类型。默认 PUBLIC（现状），选 PRIVATE 走独立私人房世界（5分钟清场+/tpahere邀请） */
+        public RoomType roomType = RoomType.PUBLIC;
 
         public String describe() {
             // ★ 第120批：统一「是/否」用词，与 CLI 展示和按钮标签一致；盾牌改三态文案
@@ -68,7 +73,8 @@ public class PVPCustomModeManager {
                     + " 击杀换装=" + killsToSwap
                     + " 破坏放置方块=" + (blockBreakPlace ? "是" : "否")
                     + " 盾牌模式=" + shieldModeLabel()
-                    + " 徒手模式=" + (bareHands ? "是" : "否");
+                    + " 徒手模式=" + (bareHands ? "是" : "否")
+                    + " 房间类型=" + roomTypeLabel();
         }
 
         /** 盾牌三态文案：关/自由/开 */
@@ -79,6 +85,11 @@ public class PVPCustomModeManager {
                 case OFF:
                 default: return "关";
             }
+        }
+
+        /** 房间类型文案：公开/私人 */
+        private String roomTypeLabel() {
+            return roomType == RoomType.PRIVATE ? "私人" : "公开";
         }
     }
 
@@ -163,6 +174,18 @@ public class PVPCustomModeManager {
                             "/pvp custom set " + OPTION_KEYS[step] + " 开"))
                     .hoverEvent(HoverEvent.showText(Component.text("§e全员必须使用盾牌（冷却交还原版破盾）")));
             line = line.append(btnOff).append(btnFree).append(btnOn);
+        } else if (step == 6) {
+            // ★ 第121批续16：房间类型「公开/私人」——两档独立 Component，与 120/121 批同根因防护。
+            //   参数发中文「公开/私人」（与展示文案一致），parseRoomType 同时接受 public/private 英文变体。
+            Component btnPublic = Component.text("§a[公开] ")
+                    .clickEvent(ClickEvent.runCommand(
+                            "/pvp custom set " + OPTION_KEYS[step] + " 公开"))
+                    .hoverEvent(HoverEvent.showText(Component.text("§e公开房间：进 pvp_arena_* 公共世界，任何人可加入")));
+            Component btnPrivate = Component.text("§b[私人] ")
+                    .clickEvent(ClickEvent.runCommand(
+                            "/pvp custom set " + OPTION_KEYS[step] + " 私人"))
+                    .hoverEvent(HoverEvent.showText(Component.text("§e私人房间：独立 pvp_private_<房主> 世界 + 5 分钟清场 + /tpahere 邀请")));
+            line = line.append(btnPublic).append(btnPrivate);
         } else {
             // 是/否项（step 0/1/3/5）：按钮点击即执行 /pvp custom set <项> <值>，直接切换（不拉起聊天栏）
             // ★ 第120批根因：原写法 line.append(text("[是]").clickEvent(on).hover(...).append(text("[否]")).clickEvent(off))
@@ -185,7 +208,7 @@ public class PVPCustomModeManager {
 
     /** 配置项命令键（/pvp custom set <键> <值> 用） */
     private static final String[] OPTION_KEYS = {
-            "force", "items", "kills", "build", "shield", "bare"
+            "force", "items", "kills", "build", "shield", "bare", "room"
     };
 
     /** 取消整个流程（不进入PVP） */
@@ -236,6 +259,7 @@ public class PVPCustomModeManager {
             case 3: cfg.blockBreakPlace = parseBool(val); break;
             case 4: cfg.shieldMode = parseShieldMode(val); break;
             case 5: cfg.bareHands = parseBool(val); break;
+            case 6: cfg.roomType = parseRoomType(val); break;
             default: return false;
         }
         renderMenu(p);
@@ -280,6 +304,16 @@ public class PVPCustomModeManager {
         return ShieldMode.OFF; // 关/off/0/false/否 及未识别
     }
 
+    /** 房间类型解析（第121批续16）：公开/私人，CLI 按钮发中文，parseRoomType 同时接受英文变体 */
+    private RoomType parseRoomType(String val) {
+        if (val == null) return RoomType.PUBLIC;
+        String t = val.toLowerCase().trim();
+        if (t.equals("私人") || t.equals("private") || t.equals("priv") || t.equals("1")) {
+            return RoomType.PRIVATE;
+        }
+        return RoomType.PUBLIC; // 公开/public/0 及未识别
+    }
+
     /** 恢复出厂默认搭配 */
     public void reset(Player p) {
         configs.put(p.getName(), new CustomConfig());
@@ -319,6 +353,7 @@ public class PVPCustomModeManager {
                     default: return "关";
                 }
             case 5: return cfg.bareHands ? "是" : "否";
+            case 6: return cfg.roomTypeLabel();
             default: return "?";
         }
     }
