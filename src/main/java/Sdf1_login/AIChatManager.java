@@ -344,9 +344,25 @@ public class AIChatManager {
                                         //   未变化文件的词被永久丢光 → 黑名单只剩配置内联词。
                                         //   生产日志铁证：启动 129 条（127目录+2配置）→ 后续每请求仅 2 条。
                                         //   修复：指纹命中时从 blacklistFileKeywords 恢复旧词。
+                                        // ★ 第121批续25：删词立即生效——指纹命中回补前，用「当前文件解析词」
+                                        //   校验缓存词，被删的词（不在当前文件里）不回补。
+                                        //   旧逻辑无条件回补缓存词 → 用户删词后若文件指纹因编辑器换行/空格
+                                        //   未变（或缓存滞后），被删词仍被回补进 blacklist → 幽灵词拦截。
                                         List<String> existing = blacklistFileKeywords.get(fileName);
                                         if (existing != null && !existing.isEmpty()) {
-                                            blacklist.addAll(existing);
+                                            List<String> currentFileWords = new ArrayList<>();
+                                            try {
+                                                JsonArray arr = JsonParser.parseString(jsonContent).getAsJsonArray();
+                                                for (JsonElement el : arr) {
+                                                    if (el.isJsonPrimitive()) currentFileWords.add(el.getAsString());
+                                                }
+                                            } catch (Exception ignored) {}
+                                            // 回补「缓存词 ∩ 当前文件词」——被删的词不回补
+                                            for (String w : existing) {
+                                                if (currentFileWords.contains(w)) {
+                                                    blacklist.add(w);
+                                                }
+                                            }
                                         }
                                         continue;
                                     }
