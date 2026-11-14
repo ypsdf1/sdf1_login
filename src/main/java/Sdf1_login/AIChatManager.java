@@ -1831,18 +1831,64 @@ public class AIChatManager {
             "deepseek", "openai", "anthropic", "google",
     };
 
-    /** 第107批：输出侧敏感话题匹配（独立词表）。★ 第111批：数字词同样走独立判定防误伤 */
+    /**
+     * 第107批：输出侧敏感话题匹配（独立词表）。★ 第111批：数字词同样走独立判定防误伤。
+     * ★ 第121批续16-遗留9（用户反馈「Java版地址被当成讨论Java代码给拦了」）：
+     *   旧逻辑对 ASCII 词一律 `lower.contains(kw)`，导致「服务器 Java 版地址 mc2.ypshidifu.cn」
+     *   （Minecraft 游戏版本）里的 `java` 被当成编程语言命中 → 误杀正常招呼/介绍服务器。
+     *   改：编程词（java/php/python/c）若后接「版/版本」视为 Minecraft 游戏版本白名单，放行；
+     *   其余 ASCII 强特征词（http/json/sql/xml/yaml/部署/运维 等）保持纯 contains 不变。
+     */
     private String matchOffTopicOut(String text) {
         if (text == null) return null;
         String lower = text.toLowerCase(java.util.Locale.ROOT);
         for (String kw : OFF_TOPIC_OUT_KEYWORDS) {
             if (isNumericCode(kw)) continue;   // 数字词单独判定，防「500块」误伤
-            if (lower.contains(kw.toLowerCase(java.util.Locale.ROOT))) return kw;
+            String lk = kw.toLowerCase(java.util.Locale.ROOT);
+            if (lower.contains(lk)) {
+                // ★ 续16-遗留9：编程词紧跟「版/版本」→ Minecraft 游戏版本（如「Java 版」「Java 版地址」），放行
+                if (isGameVersionWhitelisted(lower, lk)) continue;
+                return kw;
+            }
         }
         for (String code : NUMERIC_CODE_KEYWORDS) {
             if (isStandaloneCode(lower, code)) return code;
         }
         return null;
+    }
+
+    /**
+     * ★ 第121批续16-遗留9：游戏版本白名单判定。
+     * 编程词（java/php/python/c）在回复里若每一处出现都紧跟「版/版本」（如「Java 版地址」「Minecraft Java 版」），
+     * 说明在说 Minecraft 游戏版本而非编程语言 → 放行（返回 true 让调用方 continue 不拦）。
+     * 只要有一处不是紧跟「版」（如「用 java 写代码」）→ 不白名单，正常拦截。
+     */
+    private static boolean isGameVersionWhitelisted(String lowerText, String kw) {
+        // 只对短编程词做白名单（java/php/python/c），http/json/sql 等强特征词绝不白名单
+        switch (kw) {
+            case "java": case "php": case "python": case "c": case "c++": case "c#":
+                break;
+            default:
+                return false;
+        }
+        // 找出 kw 每一处出现位置，全部必须紧跟「版」才算游戏版本
+        int idx = 0;
+        int hits = 0;
+        while ((idx = lowerText.indexOf(kw, idx)) >= 0) {
+            hits++;
+            int after = idx + kw.length();
+            if (after >= lowerText.length()) return false; // 句尾无字 → 不是「java 版」
+            char next = lowerText.charAt(after);
+            // 跳过可能空格（"java 版" / "java版"）
+            int p = after;
+            while (p < lowerText.length() && lowerText.charAt(p) == ' ') p++;
+            if (p < lowerText.length() && lowerText.charAt(p) == '版') {
+                idx = p + 1;
+            } else {
+                return false; // 有一处没跟「版」→ 不当白名单
+            }
+        }
+        return hits > 0; // 至少出现 1 处且全部跟「版」
     }
 
     /** 数字状态码词表（走独立判定，不参与纯 contains） */
