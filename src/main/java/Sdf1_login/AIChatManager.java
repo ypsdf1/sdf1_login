@@ -2338,6 +2338,13 @@ public class AIChatManager {
                     // ★ ≤2 字游戏实体答案：断言句含答案词 + 题目上下文词（同一题机制名词）才拦
                     if (sn.contains(a) && hasQuestionContext(sn, question)) return a;
                 } else if (!shortNegation && sn.contains(a)) {
+                    // ★ 第121批续16-遗留11（用户「拦截必须结合上下文：基岩方块/屏障→拦，
+                    //   基岩版/袭击事件/基础知识→跳过」）：旧逻辑答案词（>2字非否定）只要
+                    //   断言句 contains 就拦，完全没有上下文——玩家问「袭击事件」（正常游戏话题）
+                    //   时模型回复提到「基岩」就被硬套题库答案词[基岩]误杀。
+                    //   改：游戏高频词白名单（基岩/屏障/袭击/末影/黑曜石等玩家正常会提到的词）
+                    //   必须有「题目上下文」才拦（真的在答那道题）；非白名单答案词保持原无上下文拦。
+                    if (isHighFreqGameWord(a) && !hasQuestionContext(sn, question)) continue; // 白名单词无上下文 → 跳过
                     return a;
                 }
             }
@@ -2356,6 +2363,28 @@ public class AIChatManager {
      * @param question 题库题目原文（如「末影龙被击败后掉落（12000）经验」）
      * @return true = 断言句含题目上下文词（可认定在答该题）
      */
+    /**
+     * ★ 第121批续16-遗留11（用户「拦截必须结合上下文：基岩方块/屏障→拦，基岩版/袭击事件/基础知识→跳过」）：
+     * 游戏高频词白名单——玩家正常讨论袭击事件/建筑/基础机制时会自然提到这些词，
+     * 不能当成「直接给答案」误杀。答案词命中白名单时，必须断言句同时含题目上下文
+     * （hasQuestionContext 为 true，即真的在答那道题）才拦；否则跳过。
+     * 这些词作「答案」时是具体考点（基岩/屏障/末影/黑曜石），但作正常话题时极常见。
+     */
+    private static boolean isHighFreqGameWord(String answer) {
+        if (answer == null) return false;
+        String a = answer.trim();
+        switch (a) {
+            case "基岩": case "屏障": case "末影": case "黑曜石": case "烈焰": case "潜影":
+            case "袭击": case "袭击事件": case "刷怪箱": case "苦力怕": case "末影龙":
+            case "下界": case "末地": case "红石": case "音符盒": case "附魔": case "药水":
+            case "林地府邸": case "雪屋": case "沙漠神殿": case "废弃矿井":
+            case "僵尸": case "骷髅": case "蜘蛛": case "蜜蜂": case "海豚": case "乌龟":
+                return true;
+            default:
+                return false;
+        }
+    }
+
     private boolean hasQuestionContext(String sentence, String question) {
         if (sentence == null || question == null) return false;
         String qs = normalizeQuizText(question);
