@@ -177,7 +177,10 @@
       ]
     },
     "OpenRouter": "https://openrouter.ai/api/v1",
-    "numes": "https://api.numes.ai/api/v1"
+    "numes": {
+      "url": "https://api.numes.ai/api/v1",
+      "说明": "需要纯净的科学上网环境，VPN不行"
+    }
   },
   "芯片厂商": {
     "nvidia": "https://integrate.api.nvidia.com/v1",
