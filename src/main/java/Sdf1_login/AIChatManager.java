@@ -962,8 +962,13 @@ public class AIChatManager {
         String systemPrompt = buildSystemPrompt();
         // ★ 第74批：agent 工具说明追加到 systemPrompt
         String agentPrompt = buildAgentPrompt();
-        // ★ 第108批：检测到题目 → 追加禁答提示词（不拦截请求，模型当老师拆思路但禁直接给答案）
-        String quizGuard = (quizHit != null) ? QUIZ_ANSWER_GUARD_PROMPT : "";
+        // ★ 第121批续16-遗留11延伸3（用户「本机两段、生产一段→直接出答案」）：
+        //   旧 bug：QUIZ_ANSWER_GUARD_PROMPT 只在 quizHit!=null（识别成题）时注入——
+        //   转述题漏判（生产服旧 jar 无二选判断检测）→ quizHit=null → 这段强教师身份约束丢失，
+        //   只剩人设里的软提示，模型不遵守直接答「尸壳」。
+        //   修法：教师身份段【常驻】system prompt，无论是否识别成题都生效（用户原话
+        //   「不管这题是不是题库里的，都遵守教师身份拆思路」）。
+        String quizGuard = QUIZ_ANSWER_GUARD_PROMPT;
         String jsonBody = buildChatRequest(modelFull, systemPrompt + "\n" + agentPrompt + quizGuard, prompt, endpoint.maxToken);
         String requestUrl = buildRequestUrl(endpoint);
 
