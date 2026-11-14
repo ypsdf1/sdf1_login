@@ -1814,7 +1814,15 @@ public class AIChatManager {
         String lower = text.toLowerCase(java.util.Locale.ROOT);
         for (String kw : OFF_TOPIC_KEYWORDS) {
             if (isNumericCode(kw)) continue;   // 数字词单独判定，防「500块」误伤
-            if (lower.contains(kw.toLowerCase(java.util.Locale.ROOT))) return kw;
+            String lk = kw.toLowerCase(java.util.Locale.ROOT);
+            if (lower.contains(lk)) {
+                // ★ 第121批续16-遗留9扩展（用户「咱服务器Java玩家进来应放行」）：
+                //   提问侧 java 命中后先做游戏语境白名单——「Java玩家进来/Java版/Java客户端进服」
+                //   是 Minecraft 游戏语境（Java 版玩家）→ 放行；「这段代码是Java写的/用Java编程」
+                //   是编程语言语境 → 拦。与黑名单门控①、输出侧 matchOffTopicOut 共用 isGameVersionWhitelisted。
+                if (isGameVersionWhitelisted(lower, lk)) continue;
+                return kw;
+            }
         }
         for (String code : NUMERIC_CODE_KEYWORDS) {
             if (isStandaloneCode(lower, code)) return code;
