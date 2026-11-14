@@ -452,6 +452,11 @@ public class StackConfigManager implements Listener {
             if (key.matches(":?-+:?") || valStr.matches(":?-+:?")) continue;
             // 跳过空键
             if (key.isEmpty()) continue;
+            // ★ 续16-遗留7：跳过模板占位符键（示范-*/(独立)玩法开关），它们不是真实物品配置，
+            //   不能当有效行 → 纯示范表不产生 tableParsed=true，触发坏配置清空。
+            String keyNorm = key.replace(" ", "");
+            if (keyNorm.startsWith("示范") || keyNorm.startsWith("(示范")
+                    || keyNorm.contains("玩法开关")) continue;
 
             // 解析数字（支持非标准写法）
             int stackSize = NumberParser.parse(valStr);
@@ -494,14 +499,16 @@ public class StackConfigManager implements Listener {
      * 这些键的值是字符串说明或嵌套对象，不应被当作物品名解析。
      */
     private boolean isMetadataKey(String key) {
+        // ★ 续16-遗留7：「示范」前缀键（示范-苹果/示范-xxx）也是模板占位符，不当物品配置
         return key.equals("配置示范")
+                || key.startsWith("示范")
                 || key.equals("示例内容")
                 || key.equals("物品堆叠映射")
                 || key.equals("食用方法")
                 || key.equals("规范格式")
                 || key.equals("example")
                 || key.equals("玩家消息记录复盘")
-                || key.equals("玩法开关"); // ★ 续16-遗留7
+                || key.equals("玩法开关");
     }
 
     // ===================== 键名解析 =====================
@@ -649,7 +656,13 @@ public class StackConfigManager implements Listener {
             return false;
         }
         int max = getMaxStackSize(item.getType());
-        if (max <= 0) return false;
+        if (max <= 0) {
+            // ★ 续16-遗留7（主动还原，2026-11-14）：映射未配置该物品（清映射/删除/未设）但物品
+            //   已被写入过自定义 max 组件 → 主动还原为类型默认值（强制拆散、无法再堆叠）。
+            //   不再依赖一次性 rescan，玩家后续任何操作（开背包/点击/创造拖入）都会触发还原。
+            if (restoreDefaultStackSize(item)) return true;
+            return false;
+        }
         int target = Math.max(1, Math.min(99, max));
         // 第70批：防御性 clamp 已并入 target
         Integer current = null;
