@@ -657,10 +657,11 @@ public class StackConfigManager implements Listener {
         }
         int max = getMaxStackSize(item.getType());
         if (max <= 0) {
-            // ★ 续16-遗留7（主动还原，2026-11-14）：映射未配置该物品（清映射/删除/未设）但物品
-            //   已被写入过自定义 max 组件 → 主动还原为类型默认值（强制拆散、无法再堆叠）。
-            //   不再依赖一次性 rescan，玩家后续任何操作（开背包/点击/创造拖入）都会触发还原。
-            if (restoreDefaultStackSize(item)) return true;
+            // ★ 续16-遗留7（修 bug 物品，2026-11-14 二次）：映射未配置该物品 → 只不写新值，
+            //   **不主动还原**（旧逻辑调 restoreDefaultStackSize 把旧组件值写回 → 异常 max
+            //   → 客户端渲染成「未知物品」）。还原只在「清映射(clearAll)」触发的 rescan 路径发生，
+            //   由 clearAll 统一把 def=64 写回。玩家清映射后的常规操作（开背包/点击/创造拖入）
+            //   不再逐物品还原，避免反复写组件造成渲染异常。
             return false;
         }
         int target = Math.max(1, Math.min(99, max));
@@ -712,7 +713,12 @@ public class StackConfigManager implements Listener {
             }
         }
         if (!hasComponent) return false;
-        int def = item.getMaxStackSize(); // 类型默认（未写组件时即 64 等）
+        // ★ 续16-遗留7（修 bug 物品，2026-11-14）：def 不能用 item.getMaxStackSize()——
+        //   该物品若已带 16/1/99 等异常组件，getMaxStackSize() 读到的就是旧值，
+        //   写回会保留异常 max → 数量超 max → 客户端渲染成「未知物品」（紫色问号）。
+        //   固定 64（Paper 26.x 绝大多数物品 vanilla 默认）：还原后物品 max=64，
+        //   数量超 64 的会被后续 applyStackSize 钳到 64，杜绝未知物品。
+        int def = 64;
         try {
             item.setData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE, def);
         } catch (Exception e) {
@@ -808,14 +814,21 @@ public class StackConfigManager implements Listener {
         ItemStack[] contents = inv.getContents();
         for (int i = 0; i < contents.length; i++) {
             ItemStack item = contents[i];
-            if (item != null && item.getType() != Material.AIR && applyStackSize(item)) {
+            if (item == null || item.getType() == Material.AIR) continue;
+            int cfgMax = getMaxStackSize(item.getType());
+            if (cfgMax > 0) {
+                // 映射有配置 → 正常写目标 max
+                if (applyStackSize(item)) { inv.setItem(i, item); changed++; }
+            } else if (restoreDefaultStackSize(item)) {
+                // ★ 续16-遗留7（修 bug 物品，2026-11-14 二次）：映射未配置但已带自定义组件
+                //   → 还原为 64（玩家主动开背包的安全时点），杜绝残留 16/1 等异常组件渲染成未知物品。
                 inv.setItem(i, item);
                 changed++;
             }
         }
 
         if (changed > 0) {
-            plugin.getLogger().info("[物品堆叠] 打开背包时预写入 " + changed + " 个物品的 maxStackSize");
+            plugin.getLogger().info("[物品堆叠] 打开背包时预写入/还原 " + changed + " 个物品的 maxStackSize");
         }
     }
 
