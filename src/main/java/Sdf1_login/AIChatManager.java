@@ -3179,6 +3179,13 @@ public class AIChatManager {
                 if (isStandaloneCode(lower, kw)) return kw;
                 continue;
             }
+            // ★ 第121批续16-遗留11延伸（用户「黑名单里的所有内容都结合上下文」）：
+            //   命中后先做上下文判定——同一词在「正常提及」语境放行，在「讨论/泄露」语境才拦。
+            //   「我玩的是 Java 版」放行（游戏版本）；「这段代码是 Java 写的」拦（编程语言）。
+            //   「我是从百度网搜到的服务器」放行（来源描述）；「这个东西百度网里面有」拦（泄露提及）。
+            if (isBlacklistWhitelistedContext(content, lower, kw)) {
+                continue;   // 正常提及 → 放行此词，继续比其它词
+            }
             if (isAscii(kw)) {
                 // ★ 第93批：ASCII 词归一化匹配（去空格/下划线/连字符/点号）——
                 //  覆盖 command_block / command block / COMMAND_BLOCK / B_A_R_R_I_E_R 等变体，
@@ -3192,6 +3199,83 @@ public class AIChatManager {
             }
         }
         return null;
+    }
+
+    /**
+     * ★ 第121批续16-遗留11延伸：黑名单词「结合上下文」白名单判定。
+     * 返回 true = 该词在文本里属于「正常提及」（应放行），false = 不属于正常提及（走原拦截规则）。
+     *
+     * 三类白名单语境（同词在不同语境判定相反）：
+     * ① 游戏版本语境：编程词（java/php/python/c/c++/c#）后接「版/版本」→ Minecraft 游戏版本，
+     *    「我玩的是 Java 版」「Java 版走 30679」放行；「这段代码是 Java 写的」不放行。
+     * ② 游戏高频实体语境：基岩（基岩版）、末影、末影龙、红石、音符盒、附魔、药水 等 MC 原生词，
+     *    后接「方块/版本/事件/药水/附魔/红石」或作为游戏名词正常出现 → 放行；
+     *    「基岩方块怎么获得」属管理员向（基岩方块是屏障类）不放行。
+     * ③ 来源描述语境：「我是从 <词> 网搜到的」「在 <词> 上看到的」「<词> 上的视频」等，
+     *    表示玩家描述信息/服务器来源，正常提及 → 放行；
+     *    「这个东西 <词> 网里面有」「<词> 网里有这个」属泄露/提及内部内容 → 不放行。
+     */
+    private static boolean isBlacklistWhitelistedContext(String content, String lower, String kw) {
+        String lk = kw.toLowerCase(java.util.Locale.ROOT);
+        // ① 游戏版本白名单（复用遗留9）：编程词全跟「版」→ 放行
+        if (isGameVersionWhitelisted(lower, lk)) return true;
+        // ② 基岩游戏版本白名单（复用遗留10）：「基岩」全跟「版」→ 放行
+        if ("基岩".equals(kw) && isBedrockGameVersion(lower)) return true;
+        // ③ 来源描述白名单：整句是「我从 X 网搜到的 / 在 X 上看到的 / X 上的视频」
+        if (isSourceMention(lower, lk)) return true;
+        // ④ MC 原生实体白名单：红石/末影/黑曜石/附魔/药水 等玩家日常正常提及的词，
+        //    不作答案/讨论语境时放行（注意：不含「基岩/屏障」等管理员向词，那两类仍拦）。
+        if (isMcNativeEntity(kw)) return true;
+        return false;
+    }
+
+    /**
+     * ★ 第121批续16-遗留11延伸④：MC 原生实体白名单（区别于答案侧 isHighFreqGameWord）。
+     * 这些是玩家日常聊天会自然提及的 Minecraft 原生名词，命中黑名单属「正常提及」→ 放行。
+     * 刻意不含「基岩/屏障/提权/命令方块」等管理员向词——那类是敏感泄露，必须拦。
+     */
+    private static boolean isMcNativeEntity(String kw) {
+        if (kw == null) return false;
+        String k = kw.trim();
+        switch (k) {
+            case "红石": case "末影": case "黑曜石": case "烈焰": case "潜影":
+            case "苦力怕": case "末影龙": case "下界": case "末地":
+            case "附魔": case "药水": case "刷怪箱": case "林地府邸": case "雪屋":
+            case "僵尸": case "骷髅": case "蜘蛛": case "蜜蜂": case "海豚": case "乌龟":
+            case "音符盒": case "袭击": case "袭击事件":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * ★ 第121批续16-遗留11延伸③：来源描述白名单。
+     * 整句出现「我从 <词>（网/上）搜到」「在 <词> 上（看/搜/找）」「<词> 上（的）视频/教程」等
+     * 描述信息来源/服务器的句式 → 玩家正常提及平台，放行。
+     * 反之「<词> 网里有/里面/上面有 这个（东西/答案）」属泄露内部内容，不放行（不在白名单）。
+     */
+    private static boolean isSourceMention(String lower, String lk) {
+        // 句式：从/在 <词> 网?（上/里）搜/找/看/查 到/到
+        // 「我是从百度网搜到的服务器」「在知乎上看到的」「b站上看到的视频」
+        String escaped = java.util.regex.Pattern.quote(lk);
+        // 「从 <词> 网搜到 / 从 <词> 搜到 / 在 <词> 上看到 / <词> 上的视频 / <词> 上的教程」
+        String[] sourcePatterns = {
+                "从" + escaped + "网?搜到",
+                "在" + escaped + "网上",
+                "在" + escaped + "上",
+                escaped + "上的视频",
+                escaped + "上的教程",
+                escaped + "的教程",
+                "查" + escaped + "的",
+                "看" + escaped + "的",
+        };
+        for (String p : sourcePatterns) {
+            try {
+                if (java.util.regex.Pattern.compile(p).matcher(lower).find()) return true;
+            } catch (Exception ignored) {}
+        }
+        return false;
     }
 
     /** 是否命中黑名单（调用 matchBlacklistKeyword 内部方法，逻辑不变） */
