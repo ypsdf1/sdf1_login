@@ -94,7 +94,7 @@ public class WebSearchTool {
         if (apiKey != null && !apiKey.isEmpty()) {
             attempted++;
             String dsResult = deepseekSearch(query, apiKey);
-            if (dsResult != null && isValidResult(dsResult)) return new SearchOutcome(dsResult, attempted);
+            if (dsResult != null && isValidResult(dsResult, query)) return new SearchOutcome(dsResult, attempted);
             System.out.println("[WebSearchTool] DeepSeek Search 结果无效，换通道重试, query=" + query);
         }
 
@@ -106,7 +106,7 @@ public class WebSearchTool {
             }
             attempted++;
             String result = publicSearch(backend, query);
-            if (result != null && isValidResult(result)) return new SearchOutcome(result, attempted);
+            if (result != null && isValidResult(result, query)) return new SearchOutcome(result, attempted);
             System.out.println("[WebSearchTool] " + backend + " 结果无效，换下一通道, query=" + query);
         }
         System.out.println("[WebSearchTool] 搜索无有效结果: 已试 " + attempted + " 通道("
@@ -115,13 +115,51 @@ public class WebSearchTool {
     }
 
     /**
-     * ★ 第121批续16-遗留5：结果有效性判定。
-     * 好搜/必应等后端即使没匹配到内容也会拼出「搜索结果（共0条，来源:XX）：」头，
-     * 旧逻辑把这种空壳当成功返回 → 模型拿到手只能说「没查到」。
-     * 判定：去掉头尾空白后长度 > 20 字（真正 5 条结果至少上百字）才算有效。
+     * ★ 第121批续16-遗留5 + 续16-遗留8（好搜结果完全无关，2026-11-14 用户反馈）：结果有效性判定。
+     * <p>
+     * 旧逻辑只判「长度 > 20 字」，好搜对冷门/精确 query 会返回 1 条**完全无关的抖音短视频**
+     * （如问「旋风人」→ 给「Cyclo Chambers 循环房间 烟花模拟器」），长度远超 20 → 误判有效
+     * → 模型照抄这无关结果回答玩家（用户截图实证：模型把抖音视频摘要当「查到的资料」回给玩家）。
+     * <p>
+     * 新判定三层：
+     * <ol>
+     *   <li>长度 > 20（防 0 条空壳）；</li>
+     *   <li>不含垃圾特征（「烟花模拟器」「减压」「#游戏视频」「抖音」等娱乐/短视频词）；</li>
+     *   <li>相关性闸：结果文本必须命中 query 的核心词（query 各词至少 1 个出现在结果里），
+     *       纯无关结果（如「Cyclo Chambers」对「旋风人/Breeze」）判无效 → 换下一通道。</li>
+     * </ol>
+     *
+     * @param query  本次搜索关键词（用于相关性判定）
+     * @param result 后端返回的结果文本
      */
+    private static boolean isValidResult(String result, String query) {
+        if (result == null || result.trim().length() <= 20) return false;
+        String low = result.toLowerCase();
+        // 垃圾特征过滤：娱乐/短视频/无关视频摘要
+        String[] junk = {"烟花模拟器", "减压游戏", "#游戏视频", "循环房间", "抖音号"};
+        for (String j : junk) if (low.contains(j.toLowerCase())) {
+            System.out.println("[WebSearchTool] 结果命中垃圾特征「" + j + "」，判无效");
+            return false;
+        }
+        // 相关性闸：query 各非停用词，至少 1 个出现在结果里
+        if (query != null && !query.isEmpty()) {
+            boolean anyHit = false;
+            String[] words = query.toLowerCase().split("[\\s,，、;；!！?？]+");
+            for (String w : words) {
+                if (w.length() < 2) continue; // 跳过单字/标点
+                if (low.contains(w)) { anyHit = true; break; }
+            }
+            if (!anyHit) {
+                System.out.println("[WebSearchTool] 结果与 query「" + query + "」无词交集，判无关无效");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 兼容旧签名（不传 query 时只做长度+垃圾特征判定） */
     private static boolean isValidResult(String result) {
-        return result != null && result.trim().length() > 20;
+        return isValidResult(result, null);
     }
 
     /** searchEx 的返回载体：有效结果文本 + 尝试过的通道数 */

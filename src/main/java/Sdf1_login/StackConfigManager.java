@@ -177,11 +177,18 @@ public class StackConfigManager implements Listener {
             //   用户口径「json 损坏就停用堆叠」——坏 json 时 MD 表（模板占位行如 gold/示范-苹果）
             //   不应当有效配置，否则 gold 行被解析 → tableParsed=true → 不清空 → 堆叠照常。
             //   仅「无 json 块」（首次安装 extractAndLoad 提取后）才回退 MD 表。
+            // ★ 续16-遗留7（交还原版，2026-11-14 用户口径）：坏 json 时强制 stackEnabled=false。
+            //   旧逻辑坏 json 不清 stackEnabled（保持 true）→ 热重载下 7 个事件处理器仍跑，
+            //   onInventoryOpen/click 走 cfgMax<=0 → restoreDefaultStackSize 仍写组件 → 告示牌
+            //   max 被抬到 64（旧 def=64 写死）→ 「交还原版」交还失败、堆叠仍生效（必须冷启动才还原）。
+            //   改：坏 json 直接 stackEnabled=false → 处理器入口 if(!stackEnabled)return 全 return，
+            //   不写任何组件、不还原、不干预 → 真正交还 MC 原版堆叠逻辑，插件完全不管。
             boolean tableParsed = false;
             if (!jsonHasValidConfig) {
                 if (lastJsonParseFailed) {
-                    // json 块解析失败（用户删坏花括号）→ 直接清空映射
-                    plugin.getLogger().warning("[物品堆叠] ★ JSON 块解析失败（坏配置），已清空全部堆叠映射（停用本功能）");
+                    // json 块解析失败（用户删坏花括号）→ 直接清空映射 + 强制停用
+                    stackEnabled = false; // ★ 交还原版：坏配置下处理器全 return
+                    plugin.getLogger().warning("[物品堆叠] ★ JSON 块解析失败（坏配置），已清空全部堆叠映射并强制停用（交还MC原版堆叠逻辑）");
                     newMap.clear();
                     newRaw.clear();
                 } else {
@@ -256,10 +263,11 @@ public class StackConfigManager implements Listener {
     private void clearAll(String reason) {
         stackMap.clear();
         rawConfig.clear();
+        stackEnabled = false; // ★ 续16-遗留8（交还原版）：坏配置下强制停用，处理器全 return 不写组件
         // ★ 续16-遗留7：置 null 而非设当前指纹 → 下次任何 checkAndReload 必因 hash 不等触发 reload+rescan，
         //   保证坏配置下在线玩家「已堆叠物品」被强制拆散还原，不依赖文件再次变更。
         lastFileHash = null;
-        plugin.getLogger().warning("[物品堆叠] ★ 配置无效，已清空全部堆叠映射并停用本功能: " + reason);
+        plugin.getLogger().warning("[物品堆叠] ★ 配置无效，已清空全部堆叠映射并强制停用（交还MC原版堆叠逻辑）: " + reason);
         // 映射已清空 → applyStackSize 不再写新组件；已写入组件的物品需还原（强制拆散）
         rescanOnlinePlayers();
     }
@@ -738,25 +746,26 @@ public class StackConfigManager implements Listener {
             }
         }
         if (!hasComponent) return false;
-        // ★ 续16-遗留7（修 bug 物品，2026-11-14）：def 不能用 item.getMaxStackSize()——
-        //   该物品若已带 16/1/99 等异常组件，getMaxStackSize() 读到的就是旧值，
-        //   写回会保留异常 max → 数量超 max → 客户端渲染成「未知物品」（紫色问号）。
-        //   固定 64（Paper 26.x 绝大多数物品 vanilla 默认）：还原后物品 max=64，
-        //   数量超 64 的会被后续 applyStackSize 钳到 64，杜绝未知物品。
-        int def = 64;
+        // ★ 续16-遗留7（交还原版，2026-11-14 用户口径「配置损坏就交还MC原版堆叠逻辑，插件不管」）：
+        //   旧逻辑把 def 写死 64（setData(MAX_STACK_SIZE, 64)）——但告示牌/旗帜 vanilla 默认上限
+        //   其实是 16（不是 64），鸡蛋/不死图腾才是 64。写死 64 会让告示牌 max 从 16 被抬到 64，
+        //   「交还原版」交还失败（仍能堆到 64 而非原版 16）。
+        //   改为 resetData(MAX_STACK_SIZE)：Paper 26.x 官方「重置为类型默认值」API，
+        //   把物品 max_stack_size 组件重置回该 Material 的 vanilla 默认（告示牌→16，鸡蛋→64）。
+        //   等价于 unsetData 但更明确表达「还原为原生默认」语义。
         try {
-            item.setData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE, def);
+            item.resetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE);
+            return true;
         } catch (Exception e) {
+            // 兜底：无 resetData 能力（旧 Paper）→ unsetData 删组件回退类型默认
             try {
-                ItemMeta meta = item.getItemMeta();
-                if (meta != null) {
-                    meta.setMaxStackSize(def);
-                    item.setItemMeta(meta);
-                }
+                item.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE);
+                return true;
             } catch (Exception ignored) {
+                // 两条路都失败（物品无该组件能力）→ 视为未还原
             }
         }
-        return true;
+        return false;
     }
 
     // ===================== 事件监听 =====================
