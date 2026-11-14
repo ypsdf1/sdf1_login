@@ -12,7 +12,8 @@
       "BazaarLink(来自中国台湾)",
       "API.airforce",
       "Kilo Gateway",
-      "魔搭社区"
+      "魔搭社区",
+      "Numes"
     ],
     "混合类型": [
       "opencode",
@@ -175,7 +176,8 @@
         "因此如果你确实想用，你只能通过一些其他中转站(比如openrouter)或自己搭建openai通用chat/completions协议的网关进行中转"
       ]
     },
-    "OpenRouter": "https://openrouter.ai/api/v1"
+    "OpenRouter": "https://openrouter.ai/api/v1",
+    "numes": "https://api.numes.ai/api/v1"
   },
   "芯片厂商": {
     "nvidia": "https://integrate.api.nvidia.com/v1",
