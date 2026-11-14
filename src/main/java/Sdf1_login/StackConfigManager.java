@@ -65,6 +65,11 @@ public class StackConfigManager implements Listener {
     /** ★ 第83批：JSON 语法错误仅首条警告，JSON 恢复正常后重置 */
     private boolean jsonErrorWarned = false;
 
+    /** ★ 续16-遗留7（四次修复，2026-11-14）：标记本次 parseConfigJson 是否因「json 块解析失败」返回 null。
+     *  区分「无 json 块」（首次安装，可回退 MD 表）vs「json 块解析失败」（用户改坏，应直接清空映射）。
+     *  每次 reload 前重置为 false，parseConfigJson 解析失败时置 true。 */
+    private boolean lastJsonParseFailed = false;
+
     /**
      * ★ 续16-遗留7（2026-11-14）：玩法开关。
      * 读取「玩法开关」配置（JSON 优先，MD 表格「(独立)玩法开关」行回退；键缺失默认 true 保持向后兼容）。
@@ -158,6 +163,7 @@ public class StackConfigManager implements Listener {
         try {
             // ★ 续16-遗留7：玩法开关（JSON 优先读布尔；读不到再回退 MD 表格「(独立)玩法开关」行；均缺省 → true）
             applySwitch(content, newMap, newRaw);
+            lastJsonParseFailed = false; // ★ 续16-遗留7：每次 reload 重置标记
 
             // ★ 第68批：先尝试 JSON 代码块，无有效顶层键值时回退解析 MD 表格
             JsonObject rootObj = parseConfigJson(content);
@@ -167,17 +173,27 @@ public class StackConfigManager implements Listener {
                 jsonHasValidConfig = loadFromJson(rootObj, newMap, newRaw);
             }
 
-            // ★ 续16-遗留7：坏配置（JSON 花括号被删导致解析失败）且 MD 表格也无有效物品行时，
-            //   必须清空映射并大声告警——旧逻辑保留旧 stackMap 导致「删了键值依然能堆叠」。
+            // ★ 续16-遗留7（四次修复）：坏 json 块（解析失败）→ 直接清空映射，不回退 MD 表。
+            //   用户口径「json 损坏就停用堆叠」——坏 json 时 MD 表（模板占位行如 gold/示范-苹果）
+            //   不应当有效配置，否则 gold 行被解析 → tableParsed=true → 不清空 → 堆叠照常。
+            //   仅「无 json 块」（首次安装 extractAndLoad 提取后）才回退 MD 表。
             boolean tableParsed = false;
             if (!jsonHasValidConfig) {
-                tableParsed = loadFromMdTable(content, newMap, newRaw);
-                if (tableParsed) {
-                    plugin.getLogger().info("[物品堆叠] JSON 无有效配置，已回退解析 MD 表格");
-                } else {
-                    plugin.getLogger().warning("[物品堆叠] ★ 配置无效：JSON 解析失败且 MD 表格无有效物品行，已清空全部堆叠映射（停用本功能）");
+                if (lastJsonParseFailed) {
+                    // json 块解析失败（用户删坏花括号）→ 直接清空映射
+                    plugin.getLogger().warning("[物品堆叠] ★ JSON 块解析失败（坏配置），已清空全部堆叠映射（停用本功能）");
                     newMap.clear();
                     newRaw.clear();
+                } else {
+                    // 无 json 块（首次安装/纯表格配置）→ 回退解析 MD 表格
+                    tableParsed = loadFromMdTable(content, newMap, newRaw);
+                    if (tableParsed) {
+                        plugin.getLogger().info("[物品堆叠] 无 JSON 块，已回退解析 MD 表格");
+                    } else {
+                        plugin.getLogger().warning("[物品堆叠] ★ 无有效配置（既无 JSON 块也无 MD 表物品行），已清空全部堆叠映射");
+                        newMap.clear();
+                        newRaw.clear();
+                    }
                 }
             }
 
@@ -411,9 +427,11 @@ public class StackConfigManager implements Listener {
                 if (stackSize < 0) continue;  // 无法解析则跳过
             }
 
-            hasValid = true;
-            newRaw.put(key, stackSize);
-            resolveAndAdd(key, stackSize, newMap);
+            if (resolveAndAdd(key, stackSize, newMap)) {
+                // ★ 续16-遗留7（五次修复）：只有解析出真实物品才算有效配置。
+                hasValid = true;
+                newRaw.put(key, stackSize);
+            }
         }
         return hasValid;
     }
@@ -462,9 +480,12 @@ public class StackConfigManager implements Listener {
             int stackSize = NumberParser.parse(valStr);
             if (stackSize < 0) continue;
 
-            hasValid = true;
-            newRaw.put(key, stackSize);
-            resolveAndAdd(key, stackSize, newMap);
+            if (resolveAndAdd(key, stackSize, newMap)) {
+                // ★ 续16-遗留7（五次修复）：只有解析出真实物品才算有效配置。
+                //   裸 gold（非有效 Material）等无效键不置 hasValid → 触发清空。
+                hasValid = true;
+                newRaw.put(key, stackSize);
+            }
         }
         return hasValid;
     }
@@ -487,9 +508,10 @@ public class StackConfigManager implements Listener {
         } catch (Exception e) {
             // ★ 第83批：JSON 语法错误不持续报错，仅首条警告
             if (!jsonErrorWarned) {
-                plugin.getLogger().warning("[物品堆叠] JSON 解析失败，降级解析 MD 表格: " + e.getMessage());
+                plugin.getLogger().warning("[物品堆叠] JSON 解析失败（坏 json 块）: " + e.getMessage());
                 jsonErrorWarned = true;
             }
+            lastJsonParseFailed = true; // ★ 续16-遗留7：标记 json 块解析失败（reload 据此直接清空映射）
             return null;
         }
     }
@@ -517,7 +539,8 @@ public class StackConfigManager implements Listener {
      * 解析配置键名并添加到映射表。
      * 支持：英文直接匹配、中文翻译、通配符 *、中文通配符「所有」。
      */
-    private void resolveAndAdd(String key, int stackSize, Map<Material, Integer> out) {
+    /** 解析配置键名并添加到映射表。@return true=至少解析出 1 个 Material；false=键名无效（如裸 gold） */
+    private boolean resolveAndAdd(String key, int stackSize, Map<Material, Integer> out) {
         // ★ 第70批：Paper 26.3 强制 maxStackSize ∈ [1,99]，配置值 clamp
         // ★ 第77批-问题3：clamp 时打警告日志，让用户知道配置值被自动修正
         if (stackSize < 1 || stackSize > 99) {
@@ -525,6 +548,7 @@ public class StackConfigManager implements Listener {
                     + " 超出 Paper 26.x 限制 [1,99]，已自动修正为 " + Math.max(1, Math.min(99, stackSize)));
         }
         stackSize = Math.max(1, Math.min(99, stackSize));
+        int sizeBefore = out.size();
         // 1. 通配符 * （如 oak_* 或 *_wool）
         if (key.contains("*")) {
             String[] parts = key.split("\\*", -1);
@@ -537,7 +561,7 @@ public class StackConfigManager implements Listener {
                     out.put(m, stackSize);
                 }
             }
-            return;
+            return out.size() > sizeBefore;
         }
 
         // 2. 中文通配符「所有」+ 名称
@@ -545,7 +569,7 @@ public class StackConfigManager implements Listener {
             String zhPart = key.substring(2); // 去掉"所有"，如 羊毛
             if (zhPart.isEmpty()) {
                 plugin.getLogger().warning("[物品堆叠] 无法解析中文通配符: " + key);
-                return;
+                return false;
             }
             // ★ 第89批修复（2026-11-06）：原逻辑把中文先翻译成单个英文键（如 羊毛 → white_wool），
             //   再 name.contains("white_wool") → 只匹配白色羊毛，「所有羊毛」实际只匹配一种。
@@ -569,7 +593,7 @@ public class StackConfigManager implements Listener {
                 plugin.getLogger().warning("[物品堆叠] 中文通配符「所有" + zhPart
                         + "」未匹配任何物品（翻译库可能为空或未加载）");
             }
-            return;
+            return out.size() > sizeBefore;
         }
 
 
@@ -577,7 +601,7 @@ public class StackConfigManager implements Listener {
         Material direct = Material.matchMaterial(key);
         if (direct != null) {
             out.put(direct, stackSize);
-            return;
+            return out.size() > sizeBefore;
         }
 
         // 4. 中文精确名 → 英文（通过 OfficialTranslations 反向索引）
@@ -589,11 +613,12 @@ public class StackConfigManager implements Listener {
                     Material m = Material.matchMaterial(en);
                     if (m != null) out.put(m, stackSize);
                 }
-                return;
+                return out.size() > sizeBefore;
             }
         }
 
         plugin.getLogger().warning("[物品堆叠] 无法解析配置键: " + key);
+        return false;
     }
 
     /** 中文→英文翻译（利用 OfficialTranslations 反向索引） */

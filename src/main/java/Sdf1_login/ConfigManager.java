@@ -1401,24 +1401,12 @@ public class ConfigManager {
             try {
                 oldEl = com.google.gson.JsonParser.parseString(stripTrailingCommas(have.json));
             } catch (Exception e) {
-                // ★ 续16-遗留7（坏json兜底，2026-11-14）：原 json 块解析失败（用户删坏花括号）
-                //   → 不再跳过，改走「整块替换为模板 json」：保留 MD 表格与围栏，用模板完整 json
-                //   覆盖原坏块，补齐缺失键（如「玩法开关」）。坏配置本就不该生效，已有值丢弃合理。
-                logger.warning("[" + label + "] 原文件 json 数据块解析失败（可能被改坏），整块替换为模板 json");
-                com.google.gson.JsonObject tplWhole = tplEl.getAsJsonObject();
-                com.google.gson.Gson gWhole = new com.google.gson.GsonBuilder()
-                        .setPrettyPrinting().disableHtmlEscaping().create();
-                String prettyWhole = gWhole.toJson(tplWhole);
-                String[] plWhole = prettyWhole.split("\n", -1);
-                List<String> outWhole = new ArrayList<>(orig.subList(0, have.contentStart));
-                for (String pw : plWhole) outWhole.add(pw);
-                outWhole.addAll(orig.subList(have.contentEndExclusive, orig.size()));
-                if (!writeLines(file, outWhole)) {
-                    logger.warning("[" + label + "] 整块替换写入失败，原文件未改动");
-                    return false;
-                }
-                logger.info("[" + label + "] json 数据块已整块替换为模板（坏块兜底，补齐缺失键）");
-                return true;
+                // ★ 续16-遗留7（回退坏json策略，2026-11-14 用户口径）：原 json 块解析失败（用户删坏花括号）
+                //   → 跳过块合并（保持 json 坏状态），让 StackConfigManager.reload 因「json 坏+MD 表无真实物品行」
+                //   触发「配置无效已清空映射」→ 堆叠停用。不整块替换为模板（会塞回配置示范键让 json 变合法，
+                //   真实物品键又生效 → 坏配置仍正常堆叠，与用户诉求相反）。
+                logger.warning("[" + label + "] 原文件 json 数据块解析失败（可能被改坏），跳过块合并（保持坏状态由堆叠管理器清空映射）");
+                return false;
             }
             if (!tplEl.isJsonObject() || !oldEl.isJsonObject()) return false;
             // ④ 只补缺失键（已有值 / 自定义键 / 数组一律不碰）
