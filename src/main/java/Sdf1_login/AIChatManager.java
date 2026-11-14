@@ -1880,24 +1880,35 @@ public class AIChatManager {
             default:
                 return false;
         }
-        // 找出 kw 每一处出现位置，全部必须紧跟「版」才算游戏版本
+        // 找出 kw 每一处出现位置，全部必须处于「Minecraft 游戏语境」才算白名单。
+        // 游戏语境特征（后跟词，MC 常用搭配）：版 / 玩家 / 进来 / 进服 / 客户端 / 服。
+        // 编程语言语境特征（后跟词，必须拦）：代码 / 写的 / 编程 / 语言 / 开发 / 类 / 函数 / 对象。
+        // 原则：只要有一处是编程语言语境 → 不白名单（拦）；全部是游戏语境 → 放行。
+        String[] gameSuffix = {"版", "玩家", "进来", "进服", "客户端", "服", "端"};
+        String[] codeSuffix = {"代码", "写的", "编程", "语言", "开发", "类", "函数", "对象", "程序", "脚本", "编译", "语法"};
         int idx = 0;
         int hits = 0;
         while ((idx = lowerText.indexOf(kw, idx)) >= 0) {
             hits++;
             int after = idx + kw.length();
-            if (after >= lowerText.length()) return false; // 句尾无字 → 不是「java 版」
-            char next = lowerText.charAt(after);
-            // 跳过可能空格（"java 版" / "java版"）
+            if (after >= lowerText.length()) return false; // 句尾无字 → 不算游戏语境
             int p = after;
             while (p < lowerText.length() && lowerText.charAt(p) == ' ') p++;
-            if (p < lowerText.length() && lowerText.charAt(p) == '版') {
-                idx = p + 1;
-            } else {
-                return false; // 有一处没跟「版」→ 不当白名单
+            // 1) 编程语言语境优先判定（命中即拦）
+            boolean isCode = false;
+            for (String cs : codeSuffix) {
+                if (lowerText.substring(p).startsWith(cs)) { isCode = true; break; }
             }
+            if (isCode) return false; // 有「java 代码/java 写的」→ 拦
+            // 2) 游戏语境判定（全部命中才放行）
+            boolean isGame = false;
+            for (String gs : gameSuffix) {
+                if (lowerText.substring(p).startsWith(gs)) { isGame = true; break; }
+            }
+            if (!isGame) return false; // 既不游戏语境也不编程语言 → 不当白名单
+            idx = p + 1;
         }
-        return hits > 0; // 至少出现 1 处且全部跟「版」
+        return hits > 0; // 至少出现 1 处且全部为游戏语境
     }
 
     /**
