@@ -4595,12 +4595,26 @@ public class PVPArenaManager implements Listener {
         String worldName = PRIVATE_WORLD_PREFIX + name;
         String m = (cfg == null) ? "default" : "custom";
         // 自定义配置：写入 customCfg（私人房世界内生效）+ 认定开局房主（拥有选装权限）
+        // ★ 第123批再续2：default 模型（cfg=null）也必须写——否则后来者开 GUI 时
+        //   customModeOwner==null → isFirst=true 把后来者当成房主拿到永久选装权
+        //   （截图 bug：房主 ps 直接加入默认模式应锁装备，后来者仍能自由选装）。
+        //   与 joinArena 无参分支同口径：默认 forceEquip=true/附魔开/盾 FREE。
         if (cfg != null) {
             customCfg.put(name, cfg);
             if (customModeOwner == null) {
                 customModeOwner = name;
             }
             plugin.getLogger().info("[PVP私人陪练] " + name + " 自定义配置: " + cfg.describe());
+        } else {
+            PVPCustomModeManager.CustomConfig def = new PVPCustomModeManager.CustomConfig();
+            def.forceEquip = true;
+            def.shieldMode = PVPCustomModeManager.ShieldMode.FREE;
+            customCfg.put(name, def);
+            if (customModeOwner == null) {
+                customModeOwner = name;
+            }
+            plugin.getLogger().info("[PVP私人陪练] " + name + " 默认模式开局房主(密码房): "
+                    + "配置=" + def.describe());
         }
         // 生成3位数字房码（避免与既有房码冲突）
         String code;

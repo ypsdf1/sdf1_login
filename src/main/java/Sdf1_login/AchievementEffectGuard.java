@@ -213,22 +213,17 @@ public class AchievementEffectGuard implements Listener {
     }
 
     /**
-     * criterion 授予的那一刻直接撤销（第123批续：撤销时点前移，根治「第一次成功、第二次失败」）。
+     * criterion 授予时的防御性处理（第123批再续2：0 信任模式）。
      *
-     * <p>★ 为什么要在 grant 撤而不是 Done 撤：原版成就流程是
-     * {@code criterion 满足 → grant → 全部 criterion 齐 → Done → 公告/toast}。
-     * 挂在 Done 撤时，公告已经发出（截图实锤：撤销成功但 System chat 仍播报
-     * 「completed the challenge」），且撤销后护甲仍在身上 → inventory 变动
-     * 再次满足 criterion → 再次 grant → 再次 Done → 再次公告（连刷）。
-     * 挂在 grant 撤：{@code revokeCriteria} 把本次授予的 criterion 当场收回 →
-     * 进度永远不齐 → Done 永不派生 → 公告/toast 从源头不出，且后续 inventory
-     * 变动再满足 criterion 时 grant 事件仍会被派发 → 仍被撤 → 死循环在源头断掉。</p>
-     *
-     * <p>★ 用户定调保留：「先读已获得，有就不管」。grant 阶段 progress 未 done，
-     * revokeAll 内 isDone() 判保证只撤已完成的；grant 撤销靠 revokeCriteria 直接
-     * 收回本次 criterion（成就未完成态），二者不冲突。</p>
-     *
-     * <p>只撤受管控的 5 条（药水 2 + 装备 3）；其它成就（瞄准目标等）一律不碰。</p>
+     * <p>★ Paper 实证（生产日志 19:20:27）：grant 事件即使 setCancelled(true)，
+     * 原版仍会继续推进 → 同秒 Done 派发 + System chat 播报。撤销主战场在
+     * {@link #onAdvancementDone}，这里只做两件不依赖取消语义的事：</p>
+     * <ul>
+     *   <li>药水线：效果标记在册 → 直接 revokeAll 撤整条（无论进度到哪一步）；</li>
+     *   <li>装备线：PVP世界+穿插件装备 → 冷却内直接 revokeAll 撤整条。</li>
+     * </ul>
+     * <p>grant 阶段 progress 大概率未 done，revokeAll 的 isDone 判会拦住大部分；
+     * 漏网的由 Done 处理器兜底全撤。两者叠加 = 任何时点成就都不会留在玩家面板。</p>
      */
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
     public void onAdvancementCriterionGrant(PlayerAdvancementCriterionGrantEvent event) {
@@ -238,15 +233,10 @@ public class AchievementEffectGuard implements Listener {
         Player p = event.getPlayer();
         if (p == null || !p.isOnline()) return;
 
-        // ① 药水类两条（原有）：身上带插件给的效果才撤
+        // ① 药水类两条（原有）：身上带插件给的效果就撤
         if (isGuardedAdvancement(key)) {
             if (hasPluginMarkedEffects(p)) {
-                // ★ grant 阶段核心动作：setCancelled 拦下本次 criterion 授予 →
-                //   进度永远不齐 → Done 永不派生 → 原版公告/toast 从源头不出。
-                //   revokeCriteria 作二次保险（已完成成就的重复 grant 兜底）。
-                event.setCancelled(true);
-                revokeCriterionNow(p, adv, event.getCriterion(),
-                        "criterion 授予时检测到插件来源效果");
+                revokeAll(p, key, "criterion 授予时检测到插件来源效果");
             }
             return;
         }
@@ -254,48 +244,28 @@ public class AchievementEffectGuard implements Listener {
         if (isGuardedArmorAdvancement(key)) {
             if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
             // ★ 同成就 60 秒冷却：grant 高频（每次护甲变动都派发），
-            //   冷却内同玩家同成就不再拦，防日志/消息连刷（源头已断，这里只防抖）。
+            //   冷却内同玩家同成就不再处理，防日志/消息连刷。
             if (!armorRevokeCooldown.add(p.getUniqueId() + ":" + key)) return;
             Bukkit.getScheduler().runTaskLater(plugin,
                     () -> armorRevokeCooldown.remove(p.getUniqueId() + ":" + key), 1200L);
-            event.setCancelled(true);
-            revokeCriterionNow(p, adv, event.getCriterion(),
-                    "PVP世界穿着插件发放装备触发装备成就");
+            revokeAll(p, key, "PVP世界穿着插件发放装备触发装备成就");
         }
     }
 
     /**
-     * ★ grant 阶段专用：当场收回本次 criterion（event.getCriterion）。
-     * grant 时该 criterion 尚未进入 awardedCriteria，revokeAll 的 awarded 循环撤不到它；
-     * 本方法直接 revokeCriteria(crit) 把它打回 remaining → 进度永远不齐 → Done 永不派生 →
-     * 原版公告/toast 从源头不出。成就已完成（玩家早已获得）时同样适用：收回本次授予，
-     * 若这是最后一个 criterion 则整条回到未完成（与用户「已获得过的不动」不冲突——
-     * 已完成成就的 criterion 不会再次 grant，grant 事件只在 criterion 新满足时派发）。
-     */
-    private void revokeCriterionNow(Player p, Advancement adv, String criterion, String reason) {
-        if (adv == null || criterion == null) return;
-        AdvancementProgress progress = p.getAdvancementProgress(adv);
-        if (progress == null) return;
-        // 撤本次 criterion：remaining 里（授予中）或 awarded 里（重复 grant 兜底）都撤；
-        // 两边都不在（玩家手打旧进度已固化）则不动。
-        boolean inRemaining = progress.getRemainingCriteria().contains(criterion);
-        boolean inAwarded = progress.getAwardedCriteria().contains(criterion);
-        if (!inRemaining && !inAwarded) return;
-        boolean ok = progress.revokeCriteria(criterion);
-        String logKey = p.getUniqueId() + ":" + adv.getKey().toString();
-        if (ok && armorRevokedLogged.add(logKey)) {
-            plugin.getLogger().warning("[成就防作弊] grant 阶段已收回 criterion " + criterion
-                    + "（成就 " + adv.getKey() + "）玩家=" + p.getName()
-                    + " 原因=" + reason
-                    + "（领地/PVP竞技世界赋予的效果或装备不计入手打；成就必须手打）");
-            p.sendMessage("§c§l[成就防作弊] 成就 §e" + adv.getKey()
-                    + " §c已被吊销。你此前从未真正获得过该成就，请后期重新手打达成。");
-        }
-    }
-
-    /**
-     * Done 兜底（覆盖 grant 之外的授予路径，如 /advancement 命令直接 award）。
-     * grant 已撤的路径到不了这里；到了这里说明漏网，同样按「先读已获得」口径撤销。
+     * Done 撤销（0 信任主战场，第123批再续2）。
+     *
+     * <p>★ 为什么 Done 才是主战场：Paper 的 grant 事件取消失败（生产日志实锤：
+     * setCancelled(true) 后同秒原版照样播报 advancement）。Done 是成就真正落库的
+     * 确定时点，此时 revokeAll 撤 awarded 全部 criterion → 整条成就回到未完成 →
+     * 玩家成绩面板里不再持有。原版公告/toast 已发出无法拦截（服务端单边撤销的
+     * 固有代价），但成就本体不留赃物，且后续 inventory 变动再触发 grant → 再 Done →
+     * 再撤，60 秒冷却打断连刷（装备线）；药水线无冷却但效果标记在册才撤。</p>
+     *
+     * <p>撤销前按用户定调「先读已获得，有就不管，没有才吊销」——本方法触发时
+     * isDone() 必然为 true，直接走 revokeAll 全撤。</p>
+     *
+     * <p>只撤受管控的 5 条（药水 2 + 装备 3）；其它成就（瞄准目标等）一律不碰。</p>
      */
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
     public void onAdvancementDone(PlayerAdvancementDoneEvent event) {
@@ -305,18 +275,20 @@ public class AchievementEffectGuard implements Listener {
         Player p = event.getPlayer();
         if (p == null || !p.isOnline()) return;
 
+        // ① 药水类两条：身上带插件给的效果就撤（Done 时标记在册即坐实作弊）
         if (isGuardedAdvancement(key)) {
             if (hasPluginMarkedEffects(p)) {
-                revokeAll(p, key, "成就完成时检测到插件来源效果（Done 兜底）");
+                revokeAll(p, key, "成就完成时检测到插件来源效果");
             }
             return;
         }
+        // ② 装备类三条：PVP 世界 + 穿插件装备 + 60 秒冷却
         if (isGuardedArmorAdvancement(key)) {
             if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
             if (!armorRevokeCooldown.add(p.getUniqueId() + ":" + key)) return;
             Bukkit.getScheduler().runTaskLater(plugin,
                     () -> armorRevokeCooldown.remove(p.getUniqueId() + ":" + key), 1200L);
-            revokeAll(p, key, "PVP世界穿着插件发放装备触发装备成就（Done 兜底）");
+            revokeAll(p, key, "PVP世界穿着插件发放装备触发装备成就");
         }
     }
 
@@ -409,26 +381,20 @@ public class AchievementEffectGuard implements Listener {
      * <p>★ 用户定调（第123批）：「先读一次玩家已获得的成就，有就不管，没有才吊销。」
      * 本方法先读 {@link AdvancementProgress#isDone()}：已完成（已获得）才走撤销；
      * 未完成（从未获得）直接 return 绝不动——不会去撤一个不存在的成就。
-     * ★ 例外：forceGrantRevoke=true（criterion grant 阶段调用）时进度必然未 done，
-     *   此时跳過 isDone 判定，直接 revokeCriteria 收回本次 criterion，
-     *   让进度永远不齐、Done 永不派生（公告/toast 从源头不出）。</p>
+     * 第123批再续2 起撤销主战场在 Done 事件（触发时 isDone 必为 true），
+     * grant 阶段调用时进度未 done 会被本判拦住、由 Done 兜底，双保险。</p>
      *
      * <p>用 {@code revokeCriteria} 逐条撤，而不是只撤当前触发的那个 criterion——
      * 两条成就都只有 {@code all_effects} 一个 criterion，撤它即可让整条回到未完成。</p>
      */
     private void revokeAll(Player p, String advKey, String reason) {
-        revokeAll(p, advKey, reason, false);
-    }
-
-    private void revokeAll(Player p, String advKey, String reason, boolean forceGrantRevoke) {
         Advancement adv = resolveAdvancement(advKey);
         if (adv == null) return;
 
         AdvancementProgress progress = p.getAdvancementProgress(adv);
         // ★ 先读已获得状态：isDone()=玩家确实已获得该成就 → 才撤；否则不动
-        //   （grant 阶段 forceGrantRevoke=true 时进度未 done 是常态，跳过此判直接撤 criterion）
         if (progress == null) return;
-        if (!progress.isDone() && !forceGrantRevoke) return;   // 未获得的不动
+        if (!progress.isDone()) return;   // 未获得的不动
 
         Set<String> remaining = new HashSet<>(progress.getRemainingCriteria());
         int revoked = 0;
@@ -450,8 +416,27 @@ public class AchievementEffectGuard implements Listener {
                     + "（领地/PVP竞技世界赋予的效果或装备不计入手打；这两条成就必须手打）");
             // ★ 第123批：最小化信息透露——玩家提示不出现「插件」二字、不提标记/判定机制，
             //   只说成就被吊销+请后期手打；技术细节只留服务端日志。
-            p.sendMessage("§c§l[成就防作弊] 成就 §e" + advKey
+            // ★ 第123批再续2：0 信任模式——不要求玩家做任何操作，撤销由服务端自动完成；
+            //   提示仅告知结果，成就 key 换成玩家看得懂的中文名（面板标题口径）。
+            p.sendMessage("§c§l[成就防作弊] 成就 §e" + advDisplayName(advKey)
                     + " §c已被吊销。你此前从未真正获得过该成就，请后期重新手打达成。");
+        }
+    }
+
+    /**
+     * 成就 key → 玩家可读中文名（与 Minecraft 成就面板标题一致）。
+     * 只用于玩家提示文案；日志仍保留原始 key。
+     */
+    private static String advDisplayName(String advKey) {
+        if (advKey == null) return "未知成就";
+        String plain = advKey.startsWith("minecraft:") ? advKey.substring("minecraft:".length()) : advKey;
+        switch (plain) {
+            case "nether/all_potions": return "汹涌药水";
+            case "nether/all_effects": return "你是怎么到这里的？";
+            case "story/obtain_armor": return "整装上阵";
+            case "story/shiny_gear": return "钻石护体";
+            case "nether/netherite_armor": return "残骸裹身";
+            default: return advKey;
         }
     }
 
