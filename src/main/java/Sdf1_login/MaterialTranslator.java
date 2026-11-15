@@ -30,12 +30,13 @@ public class MaterialTranslator {
             .connectTimeout(Duration.ofSeconds(3))
             .build();
 
-    // 翻译源优先级：国内接口优先，必应殿后（HTML 接口，仅兜底）
+    // 翻译源优先级：国内接口优先（必应 HTML 接口服务端取不到 SPA 译文，
+    // 不在 fallback 链里——必应只在 translateChatText 的 isLowQualityTranslation
+    // 兜底路径调用，材料名单字路径用不上）
     private static final List<TranslationSource> SOURCES = Arrays.asList(
             TranslationSource.YOUDAO,
             TranslationSource.JIANXIN,
-            TranslationSource.GOOGLE,
-            TranslationSource.BING
+            TranslationSource.GOOGLE
     );
 
     /**
@@ -147,9 +148,6 @@ public class MaterialTranslator {
                         break;
                     case GOOGLE:
                         result = translateViaGoogle(text);
-                        break;
-                    case BING:
-                        result = translateViaBing(text);
                         break;
                 }
                 if (result != null && !result.isEmpty()) {
@@ -454,6 +452,9 @@ public class MaterialTranslator {
             if (bing != null && !bing.isEmpty() && !bing.equals(key)
                     && containsCjk(bing)) {
                 zh = bing;   // 必应译文更可信，以其为准
+            } else {
+                // 必应也没取到 → 质量差时不展示（避免英文回显污染聊天）
+                return null;
             }
         }
         if (zh != null && !zh.isEmpty() && !zh.equals(key)) {
@@ -464,15 +465,31 @@ public class MaterialTranslator {
         return null;
     }
 
-    /** 译文质量判定：乱码/回显/极端长度比 → 质量差 */
+    /** 译文质量判定：乱码/回显/极端长度比/英文回显 → 质量差 */
     private static boolean isLowQualityTranslation(String original, String translated) {
         if (translated == null || translated.isEmpty()) return true;
         if (translated.equals(original)) return true;                 // ① 没翻出来
-        if (!containsCjk(translated)) return true;                    // ② 非中文回显
+        if (!containsCjk(translated)) {
+            // ② 译文不含 CJK：若原文含拉丁字母（英/德/法等），译文也是纯拉丁 → 英文回显，质量差
+            if (containsLatin(original) && containsLatin(translated)) return true;
+            // 译文不含 CJK 但原文也不含拉丁（日文假名等）：可能是源语言本身没有中文对应，也算质量差
+            if (!containsLatin(original)) return true;
+            return true;
+        }
         int olen = original.codePointCount(0, original.length());
         int tlen = translated.codePointCount(0, translated.length());
         if (olen > 0 && (tlen > olen * 3 || tlen < olen * 0.2)) {
             return true;                                              // ③ 极端异常
+        }
+        return false;
+    }
+
+    /** 是否含拉丁字母（a-z / A-Z） */
+    private static boolean containsLatin(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) return true;
         }
         return false;
     }

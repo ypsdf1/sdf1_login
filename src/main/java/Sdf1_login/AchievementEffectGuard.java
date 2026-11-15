@@ -95,8 +95,8 @@ public class AchievementEffectGuard implements Listener {
             ADV_OBTAIN_ARMOR, ADV_SHINY_GEAR, ADV_NETHERITE);
     /** 插件发放装备的 lore 标记（与 PVPArenaManager.PVP_ITEM_MARKER 同值） */
     private static final String PVP_ITEM_MARKER = "§8§o[PVP竞技场专属]";
-    /** 已撤销过的 (玩家UUID+成就key)，避免同玩家同成就重复刷日志/刷提示 */
-    private final Set<String> armorRevokedLogged = new HashSet<>();
+    /** 已撤销过的 (玩家UUID:成就key)，避免同玩家同成就重复刷日志/刷提示（不同成就不互拦） */
+    private final Set<String> revokedLogged = new HashSet<>();
     /** 装备成就撤销冷却（玩家UUID:成就key → 10 秒内同成就不再重复处理，扼制连刷） */
     private final Set<String> armorRevokeCooldown = new HashSet<>();
 
@@ -104,9 +104,6 @@ public class AchievementEffectGuard implements Listener {
 
     /** 插件给出去的效果标记：玩家 UUID → 本插件施加过的效果类型名（小写英文 ID） */
     private final Map<UUID, Set<String>> pluginMarked = new HashMap<>();
-
-    /** 已完成撤销的玩家，避免每次事件都重复刷日志 */
-    private final Set<UUID> revokedLogged = new HashSet<>();
 
     /** 每个玩家的判定冷却：同一玩家 1 秒内最多判一次，防抖 */
     private final Map<UUID, Long> lastCheckTs = new HashMap<>();
@@ -156,9 +153,11 @@ public class AchievementEffectGuard implements Listener {
     public void forgetPlayer(UUID uid) {
         if (uid == null) return;
         pluginMarked.remove(uid);
-        revokedLogged.remove(uid);
+        // revokedLogged 是 Set<String>（UUID:advKey），前缀清理
+        for (java.util.Iterator<String> it = revokedLogged.iterator(); it.hasNext(); ) {
+            if (it.next().startsWith(uid + ":")) it.remove();
+        }
         lastCheckTs.remove(uid);
-        // ★ 第123批续：清装备成就撤销冷却（前缀匹配，玩家名无关）
         for (java.util.Iterator<String> it = armorRevokeCooldown.iterator(); it.hasNext(); ) {
             if (it.next().startsWith(uid + ":")) it.remove();
         }
@@ -432,7 +431,7 @@ public class AchievementEffectGuard implements Listener {
             }
         }
 
-        if (revokedLogged.add(p.getUniqueId())) {
+        if (revokedLogged.add(p.getUniqueId() + ":" + advKey)) {
             plugin.getLogger().warning("[成就防作弊] 已撤销 " + advKey
                     + " 玩家=" + p.getName()
                     + " 原因=" + reason
