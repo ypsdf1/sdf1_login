@@ -95,6 +95,11 @@ public class PVPCustomModeManager {
 
     private final Map<String, CustomConfig> configs = new HashMap<>();
 
+    // ===== 第123批问题2：password 房挂接模式 =====
+    /** 玩家名 → 该玩家 custom 菜单配置完成后应创建的 password 房密码；
+     *  null/不含 = 普通 /pvp join custom（菜单 start 走 joinArena 通用链）。 */
+    private final Map<String, String> passwordPendingPwd = new HashMap<>();
+
     public PVPCustomModeManager(Main plugin) {
         this.plugin = plugin;
     }
@@ -104,6 +109,23 @@ public class PVPCustomModeManager {
         String name = p.getName();
         configs.put(name, new CustomConfig());
         renderMenu(p);
+    }
+
+    /**
+     * 第123批问题2：password 房挂接模式入口。
+     * 房主 `/pvp join password <pwd> custom` 时调用：挂起 password 密码，
+     * 开 custom 菜单强制房间类型=私人；配置完成点 [开始游戏] 后由 start()
+     * 转出 createPasswordRoom 真正开房（此时才把配置应用到私人房世界）。
+     */
+    public void openCustomMenuForPassword(Player p, String pwd) {
+        String name = p.getName();
+        passwordPendingPwd.put(name, pwd == null ? "" : pwd);
+        CustomConfig cfg = new CustomConfig();
+        cfg.roomType = RoomType.PRIVATE; // password 房强制私人
+        configs.put(name, cfg);
+        renderMenu(p);
+        p.sendMessage(Component.text("§7提示: 此菜单为私人陪练(password)房配置，"
+                + "房间类型已锁定为§b私人§7，配置完成点[开始游戏]将创建带密码的私人房间。"));
     }
 
     /** 渲染整个 CLI 菜单（领地 showConfigPage 风格：一页全列 + 底部俩按钮） */
@@ -214,6 +236,7 @@ public class PVPCustomModeManager {
     /** 取消整个流程（不进入PVP） */
     public void cancel(Player p) {
         configs.remove(p.getName());
+        passwordPendingPwd.remove(p.getName()); // ★ 第123批：清掉 password 挂接，避免残留
         p.sendMessage(Component.text("§c已取消自定义模式配置，未进入PVP"));
     }
 
@@ -323,7 +346,8 @@ public class PVPCustomModeManager {
 
     /** 开始游戏：校验+收尾（徒手与强制装备必须全开）+ 进入竞技场 */
     public void start(Player p) {
-        CustomConfig cfg = configs.remove(p.getName());
+        String name = p.getName();
+        CustomConfig cfg = configs.remove(name);
         if (cfg == null) {
             p.sendMessage(Component.text("§c当前没有进行中的自定义配置（先 /pvp join custom）"));
             return;
@@ -334,6 +358,13 @@ public class PVPCustomModeManager {
             cfg.forceEquip = true;
         }
         p.sendMessage(Component.text("§a§l配置完成: " + cfg.describe()));
+        // ★ 第123批问题2：password 挂接模式 → 配置完成后创建带密码的私人房
+        //   （强制私人：password 房语义就是私人陪练，忽略菜单里被改回公开的情况）
+        String pwd = passwordPendingPwd.remove(name);
+        if (pwd != null) {
+            plugin.getPVPArenaManager().createPasswordRoom(p, pwd, cfg);
+            return;
+        }
         plugin.getPVPArenaManager().joinArena(p, cfg);
     }
 
@@ -372,5 +403,6 @@ public class PVPCustomModeManager {
     /** 清空某玩家流程（掉线/离场兜底） */
     public void drop(String playerName) {
         configs.remove(playerName);
+        passwordPendingPwd.remove(playerName); // ★ 第123批：同步清 password 挂接
     }
 }

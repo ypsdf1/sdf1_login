@@ -1236,10 +1236,15 @@ public class PVPManager implements Listener {
                 //   「同时支持public和private参数，/pvp join [model] [type]」）。
                 //   不穿 type 时默认公开；进菜单后仍可点 [私人] 按钮切换。
                 if (args.length >= 2 && args[1].equalsIgnoreCase("custom")) {
+                    // ★ 第123批问题3：传参即定初始房间类型（pre/private→私人），不传默认公开；
+                    //   即便一开始传了 private，也能通过菜单 [公开] 按钮改回公开（setOption 单值切换天然可逆）。
+                    //   仅 private/pre 设为私人，其余（含 public/公开）与不传都让 openCustomMenu 的默认公开生效。
+                    boolean wantPrivate = args.length >= 3
+                            && (args[2].equalsIgnoreCase("private")
+                                || args[2].equalsIgnoreCase("pre")
+                                || args[2].equals("私人"));
                     plugin.getCustomModeManager().openCustomMenu(p);
-                    // 把命令行穿的房间类型写进刚创建的配置（openCustomMenu 会覆盖默认值，故放后面）
-                    if (args.length >= 3 && (args[2].equalsIgnoreCase("private")
-                            || args[2].equalsIgnoreCase("pre"))) {
+                    if (wantPrivate) {
                         plugin.getCustomModeManager().setOption(p, "room", "私人");
                     }
                     return true;
@@ -1251,6 +1256,29 @@ public class PVPManager implements Listener {
                     return true;
                 }
                 plugin.getPVPArenaManager().joinArena(p);
+                return true;
+            // ★ 第123批问题1：/pvp custom <set|reset|start> 顶层分发。
+            //   CLI 菜单按钮（ClickEvent.runCommand("/pvp custom set/reset/start")）全靠这里落；
+            //   原先顶层 switch 无 custom case → 按钮全落 default 帮助页 = 点了没反应。
+            //   无参 /pvp custom 直接开菜单（与 /pvp join custom 同口径；配置全走 CLI 菜单）。
+            case "custom":
+                if (args.length >= 2 && args[1].equalsIgnoreCase("set")) {
+                    if (args.length < 4) {
+                        p.sendMessage("§c用法: /pvp custom set <项> <值>（项: force/items/kills/build/shield/bare/room）");
+                        return true;
+                    }
+                    plugin.getCustomModeManager().setOption(p, args[2], args[3]);
+                    return true;
+                }
+                if (args.length >= 2 && args[1].equalsIgnoreCase("reset")) {
+                    plugin.getCustomModeManager().reset(p);
+                    return true;
+                }
+                if (args.length >= 2 && args[1].equalsIgnoreCase("start")) {
+                    plugin.getCustomModeManager().start(p);
+                    return true;
+                }
+                plugin.getCustomModeManager().openCustomMenu(p);
                 return true;
             case "equip":
             case "adjust":

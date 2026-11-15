@@ -4552,7 +4552,8 @@ public class PVPArenaManager implements Listener {
     /**
      * 第122批：房主 `/pvp join password [password] (model)` —— 创建 password 私人陪练房间。
      * 复用私人房体系（独立世界 + 5分钟清场 + /tpahere 邀请），额外生成3位数字房码。
-     * model 不填默认 default；填 custom 走自定义 CLI 菜单（第一板块）。
+     * model 不填默认 default；★ 第123批问题2：填 custom 先开自定义 CLI 菜单，
+     *   配置完成点[开始游戏]后由 createPasswordRoom 真正开房（配置应用到私人房世界）。
      */
     public void joinPasswordArena(Player owner, String pwd, String model) {
         String name = owner.getName();
@@ -4560,11 +4561,41 @@ public class PVPArenaManager implements Listener {
             owner.sendMessage("§c你已创建私人房间，请勿重复创建");
             return;
         }
-        String worldName = PRIVATE_WORLD_PREFIX + name;
         // 模型参数归一：不填/model=default → default；custom → 走自定义菜单
-        String m = (model == null || model.trim().isEmpty()
+        boolean isDefault = (model == null || model.trim().isEmpty()
                 || model.equalsIgnoreCase("default")
-                || model.equalsIgnoreCase("d")) ? "default" : "custom";
+                || model.equalsIgnoreCase("d"));
+        if (!isDefault) {
+            // ★ 第123批问题2：model=custom → 先开 CLI 菜单（挂起 password），
+            //   配置完成由 PVPCustomModeManager.start() 回调 createPasswordRoom。
+            plugin.getCustomModeManager().openCustomMenuForPassword(owner, pwd);
+            return;
+        }
+        createPasswordRoom(owner, pwd, null);
+    }
+
+    /**
+     * 第123批问题2：真正创建 password 私人陪练房间。
+     * default 模式由 joinPasswordArena 直接调用（cfg=null）；
+     * custom 模式由 PVPCustomModeManager.start() 在菜单配置完成后回调（cfg 非空，应用到私人房）。
+     */
+    public void createPasswordRoom(Player owner, String pwd,
+                                   PVPCustomModeManager.CustomConfig cfg) {
+        String name = owner.getName();
+        if (privateRooms.containsKey(name)) {
+            owner.sendMessage("§c你已创建私人房间，请勿重复创建");
+            return;
+        }
+        String worldName = PRIVATE_WORLD_PREFIX + name;
+        String m = (cfg == null) ? "default" : "custom";
+        // 自定义配置：写入 customCfg（私人房世界内生效）+ 认定开局房主（拥有选装权限）
+        if (cfg != null) {
+            customCfg.put(name, cfg);
+            if (customModeOwner == null) {
+                customModeOwner = name;
+            }
+            plugin.getLogger().info("[PVP私人陪练] " + name + " 自定义配置: " + cfg.describe());
+        }
         // 生成3位数字房码（避免与既有房码冲突）
         String code;
         do {

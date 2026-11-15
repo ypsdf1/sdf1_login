@@ -11772,7 +11772,7 @@ public class Main extends JavaPlugin
         if (cmd.getName().equalsIgnoreCase("pvp")) {
             if (args.length == 1) {
                 return filterTab(Arrays.asList(
-                        "join", "arena", "j", "custom", "c",
+                        "join", "arena", "j", "custom", "c", "password", "ps",
                         "create", "stats", "list", "delete",
                         "tool", "on", "off", "tempban",
                         "leave", "exit", "test", "equip",
@@ -11783,16 +11783,45 @@ public class Main extends JavaPlugin
                     || sub0.equals("j"))) {
                 return filterTab(Arrays.asList(
                         "custom", "c", "default", "d", "private", "pre",
-                        "public", "pub"), args[1]);
+                        "public", "pub", "password", "ps"), args[1]);
+            }
+            // ★ 第123批问题1：/pvp join custom <房间类型>（传参即定初始类型，默认公开）
+            if (args.length == 3 && (sub0.equals("join") || sub0.equals("arena")
+                    || sub0.equals("j"))
+                    && (args[1].equalsIgnoreCase("custom") || args[1].equalsIgnoreCase("c"))) {
+                return filterTab(Arrays.asList("public", "pub", "private", "pre"), args[2]);
+            }
+            // ★ 第123批问题1：/pvp join password <密码> [model]
+            if ((sub0.equals("join") || sub0.equals("arena") || sub0.equals("j"))
+                    && (args[1].equalsIgnoreCase("password") || args[1].equalsIgnoreCase("ps"))) {
+                if (args.length == 3) {
+                    // 密码为自由文本，空串时给个占位提示即可（非空前缀不匹配时自然无补全）
+                    return args[2].isEmpty()
+                            ? Arrays.asList("<密码>") : list;
+                }
+                if (args.length == 4) {
+                    return filterTab(Arrays.asList("default", "d", "custom", "c"), args[3]);
+                }
             }
             // /pvp custom <子命令>：菜单按钮命令的补全
-            if (sub0.equals("custom")) {
+            if (sub0.equals("custom") || sub0.equals("c")) {
                 if (args.length == 2) {
                     return filterTab(Arrays.asList("set", "reset", "start"), args[1]);
                 }
                 if (args.length == 3 && args[1].equalsIgnoreCase("set")) {
+                    // ★ 第123批问题1：补上 room（房间类型）选项
                     return filterTab(Arrays.asList(
-                            "force", "items", "kills", "build", "shield", "bare"), args[2]);
+                            "force", "items", "kills", "build", "shield", "bare", "room"), args[2]);
+                }
+                // ★ 第123批问题1：shield 三态专用值
+                if (args.length == 4 && args[1].equalsIgnoreCase("set")
+                        && args[2].equalsIgnoreCase("shield")) {
+                    return filterTab(Arrays.asList("关", "自由", "开"), args[3]);
+                }
+                // ★ 第123批问题1：room 房间类型专用值
+                if (args.length == 4 && args[1].equalsIgnoreCase("set")
+                        && args[2].equalsIgnoreCase("room")) {
+                    return filterTab(Arrays.asList("公开", "私人"), args[3]);
                 }
                 if (args.length == 4 && args[1].equalsIgnoreCase("set")
                         && !args[2].equalsIgnoreCase("kills")) {
