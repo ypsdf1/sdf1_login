@@ -1206,6 +1206,11 @@ public class PVPArenaManager implements Listener {
      *   硬性条件只有一个：世界里没有 1 个玩家了就删。"
      *   旧实现只查公共世界 {@code pvpWorldName}，私人房世界（pvp_private_*）永远删不掉；
      *   现改为遍历所有 PVP 世界（公共 pvp_arena_* + 全部 pvp_private_*）逐个判定。
+     * ★ 第123批再续4（2026-11-15 用户要求）：私人房间成员下线≠送客。私人房只有
+     *   ① 房主离场（见 forceLeaveArena）② 空场超 5 分钟无人加入（joinPrivateArena
+     *   的 PRIVATE_ROOM_TIMEOUT_MS 计时）才解散。本方法的「完全空场立即删」只对
+     *   公共竞技场生效；私人房完全空场时若 5 分钟计时还没到，继续保留（房主可能
+     *   短暂掉线重连、成员可能马上回来），计时到点由 joinPrivateArena 的计时器清场。
      */
     private void checkWorldEmptyAndDelete() {
         for (World w : new ArrayList<>(Bukkit.getWorlds())) {
@@ -1219,11 +1224,17 @@ public class PVPArenaManager implements Listener {
                 continue;
             }
             if (isPrivateRoomWorld(w.getName())) {
-                // 私人房空场 → 走统一解散口径（清登记 + 取消 5 分钟清场计时 + 删图）
+                // ★ 私人房完全空场：不立即删（成员下线≠送客）。房主在线（断线重连中）
+                //   或 5 分钟计时未到 → 保留；房主已离线 → 房主离场路径已解散，这里只是兜底。
                 String owner = privateRoomOwners.get(w.getName());
+                if (owner != null && Bukkit.getPlayerExact(owner) != null) {
+                    plugin.getLogger().info("[PVP] 私人房间 " + w.getName()
+                            + " 已无玩家，但房主 " + owner + " 仍在线，保留房间（5分钟无人加入才送客）");
+                    continue;
+                }
                 if (owner != null) {
                     plugin.getLogger().info("[PVP] 私人房间 " + w.getName()
-                            + " 已无玩家，执行解散删图（房主: " + owner + "）");
+                            + " 已无玩家且房主离线，执行解散删图（房主: " + owner + "）");
                     dissolvePrivateRoom(owner, null);
                 } else {
                     plugin.getLogger().info("[PVP] 私人房间 " + w.getName()
@@ -1725,10 +1736,13 @@ public class PVPArenaManager implements Listener {
         if (!inPVPArena.contains(playerName)) return;
 
         // ★ 私人房间（pvp.md 第一关）：私人竞技场也算竞技场，受 /pvp leave 管辖。
-        //   若离开者是房主 → 解散整个私人房间（清客+删图）。
+        //   ★ 第123批再续4（2026-11-15 用户要求）：私人房间其他成员下线不代表可以送客。
+        //     只有满足以下任一条件才解散：① 房主本人离开/断线（房主在才房在）；
+        //     ② 空场超 5 分钟无人加入（joinPrivateArena 的 5 分钟计时兜底）。
+        //     普通成员离场（包括 /pvp leave 和断线）绝不触发解散。
         if (isPrivateRoomWorld(player.getWorld().getName())) {
             String owner = privateRoomOwners.get(player.getWorld().getName());
-            if (owner != null) {
+            if (owner != null && owner.equals(playerName)) {
                 dissolvePrivateRoom(owner, playerName);
             }
         }

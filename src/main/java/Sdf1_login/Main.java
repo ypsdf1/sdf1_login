@@ -7082,22 +7082,18 @@ public class Main extends JavaPlugin
             if (p == null || msg == null) return;
             String text = msg.trim();
             if (text.isEmpty()) return;
-            // 触发口径：整条消息必须「不含任何中文字符」才机翻（含中文=原样输出）
+            // 触发口径（第123批再续4 用户定调「非简中→自动机翻，句子不限长短」）：
+            //   整条消息「不含任何简体中文字符」才机翻（含简中=原样输出）；
+            //   不再要求 ≥3 个英文字母——德语（ä/ö/ü/ß）、日语（假名）、法语等
+            //   非拉丁字母文本此前被字母数门槛漏掉（用户截图实锤：德语/日语整句不翻）。
+            //   "a"、"hi" 这类 1~2 字母短串交给 translateChatText 的「译文==原文判 null」
+            //   兜底（翻出来没意义就不展示），不在这里浪费判断。
             boolean hasChinese = false;
             for (int i = 0; i < text.length(); i++) {
                 char c = text.charAt(i);
                 if (c >= '一' && c <= '鿿') { hasChinese = true; break; }
             }
             if (hasChinese) return;
-            // 触发口径（35批修订2）：整条消息必须包含 ≥3 个英文字母才机翻 ——
-            // "a"→「一个」、「hi」这类单字母/超短串毫无翻译意义，翻译出来纯属乱翻，
-            // 不浪费 API 请求次数。
-            int letterCount = 0;
-            for (int i = 0; i < text.length(); i++) {
-                char c = text.charAt(i);
-                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) letterCount++;
-            }
-            if (letterCount < 3) return;
             // 触发口径（35批修订2）：消息内含域名 / IPv4 / IPv6 地址的一律不发机翻 ——
             // 这类内容由过滤体系管辖（域名按 illegal_domains.txt 后缀、IP 按加白名单），
             // 对地址做机翻毫无意义（2408:8352::1 翻出来还是原样），纯浪费 API 次数。

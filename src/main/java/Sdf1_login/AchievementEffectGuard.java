@@ -213,17 +213,19 @@ public class AchievementEffectGuard implements Listener {
     }
 
     /**
-     * criterion 授予时的防御性处理（第123批再续2：0 信任模式）。
+     * criterion 授予时的防御性处理（第123批再续2：尽力撤销，不依赖取消语义）。
      *
      * <p>★ Paper 实证（生产日志 19:20:27）：grant 事件即使 setCancelled(true)，
-     * 原版仍会继续推进 → 同秒 Done 派发 + System chat 播报。撤销主战场在
-     * {@link #onAdvancementDone}，这里只做两件不依赖取消语义的事：</p>
+     * 原版仍会继续推进 → 同秒 Done 派发 + System chat 播报。刷屏压制主战场在
+     * {@link #onAdvancementDone}（清空 event.message）；这里只做不依赖取消语义的
+     * 防御性撤销尝试：</p>
      * <ul>
-     *   <li>药水线：效果标记在册 → 直接 revokeAll 撤整条（无论进度到哪一步）；</li>
-     *   <li>装备线：PVP世界+穿插件装备 → 冷却内直接 revokeAll 撤整条。</li>
+     *   <li>药水线：效果标记在册 → revokeAll 尝试撤整条；</li>
+     *   <li>装备线：PVP世界+穿插件装备 → 冷却内 revokeAll 尝试撤整条。</li>
      * </ul>
      * <p>grant 阶段 progress 大概率未 done，revokeAll 的 isDone 判会拦住大部分；
-     * 漏网的由 Done 处理器兜底全撤。两者叠加 = 任何时点成就都不会留在玩家面板。</p>
+     * 漏网的由 Done 处理器压制播报+尽力撤销。双保险但不保证面板即时刷新——
+     * 玩家眼前的刷屏由 Done 压制兜底解决（第123批再续4 定调）。</p>
      */
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
     public void onAdvancementCriterionGrant(PlayerAdvancementCriterionGrantEvent event) {
@@ -253,17 +255,18 @@ public class AchievementEffectGuard implements Listener {
     }
 
     /**
-     * Done 撤销（0 信任主战场，第123批再续2）。
+     * Done 事件：压制左下角「完成了挑战 [残骸裹身]」类刷屏（第123批再续4 用户定调）。
      *
-     * <p>★ 为什么 Done 才是主战场：Paper 的 grant 事件取消失败（生产日志实锤：
-     * setCancelled(true) 后同秒原版照样播报 advancement）。Done 是成就真正落库的
-     * 确定时点，此时 revokeAll 撤 awarded 全部 criterion → 整条成就回到未完成 →
-     * 玩家成绩面板里不再持有。原版公告/toast 已发出无法拦截（服务端单边撤销的
-     * 固有代价），但成就本体不留赃物，且后续 inventory 变动再触发 grant → 再 Done →
-     * 再撤，60 秒冷却打断连刷（装备线）；药水线无冷却但效果标记在册才撤。</p>
-     *
-     * <p>撤销前按用户定调「先读已获得，有就不管，没有才吊销」——本方法触发时
-     * isDone() 必然为 true，直接走 revokeAll 全撤。</p>
+     * <p>★ 为什么以压制为主线：撤销链在 Paper 上不可靠——grant 事件 setCancelled
+     * 不生效（生产日志实锤）、revokeCriteria 后玩家成绩面板仍显示已完成（用户截图
+     * 实锤）。用户定调「回滚最开始刷屏的那个办法：通过插件压制住左下角的
+     * 完成了挑战[残骸裹身]这类刷屏的信息」。本处理器做两件事：</p>
+     * <ul>
+     *   <li>受管控 5 条命中作弊条件时：清空 message（System chat 与 toast 文本
+     *     同源，清空即压制左下角播报），并尽力 revokeAll 撤销（成功更好，
+     *     不成功也不刷屏）；</li>
+     *   <li>未命中条件（玩家手打）时：message 原样放行，不压制正常成就播报。</li>
+     * </ul>
      *
      * <p>只撤受管控的 5 条（药水 2 + 装备 3）；其它成就（瞄准目标等）一律不碰。</p>
      */
@@ -275,21 +278,42 @@ public class AchievementEffectGuard implements Listener {
         Player p = event.getPlayer();
         if (p == null || !p.isOnline()) return;
 
-        // ① 药水类两条：身上带插件给的效果就撤（Done 时标记在册即坐实作弊）
+        // ① 药水类两条：身上带插件给的效果 → 压制播报 + 尽力撤销
         if (isGuardedAdvancement(key)) {
             if (hasPluginMarkedEffects(p)) {
-                revokeAll(p, key, "成就完成时检测到插件来源效果");
+                suppressAndRevoke(event, p, key, "成就完成时检测到插件来源效果");
             }
             return;
         }
-        // ② 装备类三条：PVP 世界 + 穿插件装备 + 60 秒冷却
+        // ② 装备类三条：PVP 世界 + 穿插件装备 → 压制播报 + 尽力撤销（60秒冷却防抖）
         if (isGuardedArmorAdvancement(key)) {
             if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
-            if (!armorRevokeCooldown.add(p.getUniqueId() + ":" + key)) return;
+            if (!armorRevokeCooldown.add(p.getUniqueId() + ":" + key)) {
+                // 冷却内连公告文本也压制（冷却期间同一成就的 Done 不再重复尝试撤销，
+                // 但播报仍要压住，否则冷却内每条 criterion 满足都会刷一次屏）
+                event.message(net.kyori.adventure.text.Component.empty());
+                return;
+            }
             Bukkit.getScheduler().runTaskLater(plugin,
                     () -> armorRevokeCooldown.remove(p.getUniqueId() + ":" + key), 1200L);
-            revokeAll(p, key, "PVP世界穿着插件发放装备触发装备成就");
+            suppressAndRevoke(event, p, key, "PVP世界穿着插件发放装备触发装备成就");
         }
+    }
+
+    /**
+     * 压制 Done 播报 + 尽力撤销（0 信任模式的执行体）。
+     *
+     * <p>顺序：先清空 event.message（System chat 播报与 toast 文本同源，清空即压制左下角
+     * 「完成了挑战」播报），再 revokeAll 撤 awarded criterion（尽力而为——Paper 对
+     * 已完成成就的 revoke 不保证面板即时刷新，但压制已保证玩家眼前不再被刷屏）。
+     * 撤销按「先读已获得，有就不管」：revokeAll 内 isDone 判保证只撤已完成的。</p>
+     */
+    private void suppressAndRevoke(PlayerAdvancementDoneEvent event, Player p,
+                                   String key, String reason) {
+        // ① 压制播报（System chat + toast 文本同源，清空即不刷屏）
+        event.message(net.kyori.adventure.text.Component.empty());
+        // ② 尽力撤销（成功更好；不成功也有压制兜底）
+        revokeAll(p, key, reason + "（压制播报+尽力撤销）");
     }
 
     /** 玩家进服立刻复核一次（防止插件重启期间拿到成就、或上次下线前漏撤） */
