@@ -241,48 +241,15 @@ public class AchievementEffectGuard implements Listener {
         // ② 装备类三条（第123批新增）：PVP 世界 + 穿插件装备才撤
         if (isGuardedArmorAdvancement(key)) {
             if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
-            // ★ 第123批续：同成就 10 秒冷却——撤销后玩家护甲被脱下、criterion 不再满足，
-            //   但同 tick / 连续 inventory 变动可能再次派发 Done（连刷 toast+聊天），
-            //   冷却内同玩家同成就不再处理，扼制刷屏。
+            // ★ 第123批续：同成就 60 秒冷却——撤销后护甲仍在身上（玩家要打 PVP 不能脱），
+            //   inventory 变动会再次满足 criterion → 再次 Done → 再次 revoke → 原版公告连发。
+            //   冷却内同玩家同成就不再处理（不回装备、不脱护甲、不重复 revoke），
+            //   循环在事件层断掉，公告不再连刷。第一条原版公告 unavoidable（toast 拦不住），
+            //   但后续重复公告被彻底扼制。
             if (!armorRevokeCooldown.add(p.getUniqueId() + ":" + key)) return;
             Bukkit.getScheduler().runTaskLater(plugin,
-                    () -> armorRevokeCooldown.remove(p.getUniqueId() + ":" + key), 200L);
+                    () -> armorRevokeCooldown.remove(p.getUniqueId() + ":" + key), 1200L);
             revokeAll(p, key, "PVP世界穿着插件发放装备触发装备成就");
-            // ★ 根治刷屏：撤销后立刻脱下插件护甲（清盔甲栏），criterion 不再满足，
-            //   原版不再重复派发 Done → 不再连发「完成了挑战[残骸裹身]」公告。
-            stripPluginArmor(p);
-        }
-    }
-
-    /**
-     * ★ 第123批续：脱下玩家身上所有带 [PVP竞技场专属] 标记的护甲（打断成就重触发循环）。
-     * 只清插件发的护甲，玩家自备护甲不动；清的件回背包（避免删物）。
-     */
-    private void stripPluginArmor(Player p) {
-        ItemStack[] armor = p.getInventory().getArmorContents();
-        if (armor == null) return;
-        boolean stripped = false;
-        for (int i = 0; i < armor.length; i++) {
-            ItemStack piece = armor[i];
-            if (piece == null || piece.getItemMeta() == null) continue;
-            List<String> lore = piece.getItemMeta().getLore();
-            if (lore == null) continue;
-            boolean marked = false;
-            for (String line : lore) {
-                if (line != null && line.contains(PVP_ITEM_MARKER)) { marked = true; break; }
-            }
-            if (!marked) continue;
-            // 标记件脱下：尝试回背包（满则掉落脚下），盔甲栏置空
-            armor[i] = null;
-            stripped = true;
-            java.util.HashMap<Integer, ItemStack> leftover = p.getInventory().addItem(piece);
-            for (ItemStack drop : leftover.values()) {
-                p.getWorld().dropItemNaturally(p.getLocation(), drop);
-            }
-        }
-        if (stripped) {
-            p.getInventory().setArmorContents(armor);
-            p.sendMessage("§e[PVP] 已脱下插件发放的护甲（成就防作弊：请穿自己的装备手打该成就）");
         }
     }
 
@@ -422,10 +389,10 @@ public class AchievementEffectGuard implements Listener {
                     + " 原因=" + reason
                     + " 撤销条件数=" + revoked
                     + "（领地/PVP竞技世界赋予的效果或装备不计入手打；这两条成就必须手打）");
-            // ★ 第123批：最小化信息透露——玩家提示不出现「插件」二字，
-            //   只说领地/PVP竞技世界赋予，玩家无法据此反作弊/绕过；日志侧才留技术细节。
-            p.sendMessage("§c§l[成就防作弊] 你因领地/PVP竞技世界赋予你的效果/装备触发了成就，§e"
-                    + advKey + " §c已被吊销。该成就你此前从未真正获得过，请后期脱离该效果/装备后重新手打达成。");
+            // ★ 第123批：最小化信息透露——玩家提示不出现「插件」二字、不提标记/判定机制，
+            //   只说成就被吊销+请后期手打；技术细节只留服务端日志。
+            p.sendMessage("§c§l[成就防作弊] 成就 §e" + advKey
+                    + " §c已被吊销。你此前从未真正获得过该成就，请后期重新手打达成。");
         }
     }
 
