@@ -97,6 +97,8 @@ public class AchievementEffectGuard implements Listener {
     private static final String PVP_ITEM_MARKER = "§8§o[PVP竞技场专属]";
     /** 已撤销过的 (玩家UUID+成就key)，避免同玩家同成就重复刷日志/刷提示 */
     private final Set<String> armorRevokedLogged = new HashSet<>();
+    /** 装备成就撤销冷却（玩家UUID:成就key → 10 秒内同成就不再重复处理，扼制连刷） */
+    private final Set<String> armorRevokeCooldown = new HashSet<>();
 
     private final Main plugin;
 
@@ -156,6 +158,10 @@ public class AchievementEffectGuard implements Listener {
         pluginMarked.remove(uid);
         revokedLogged.remove(uid);
         lastCheckTs.remove(uid);
+        // ★ 第123批续：清装备成就撤销冷却（前缀匹配，玩家名无关）
+        for (java.util.Iterator<String> it = armorRevokeCooldown.iterator(); it.hasNext(); ) {
+            if (it.next().startsWith(uid + ":")) it.remove();
+        }
     }
 
     /** 该玩家当前是否还带着插件给的效果（诊断用） */
@@ -235,7 +241,48 @@ public class AchievementEffectGuard implements Listener {
         // ② 装备类三条（第123批新增）：PVP 世界 + 穿插件装备才撤
         if (isGuardedArmorAdvancement(key)) {
             if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
+            // ★ 第123批续：同成就 10 秒冷却——撤销后玩家护甲被脱下、criterion 不再满足，
+            //   但同 tick / 连续 inventory 变动可能再次派发 Done（连刷 toast+聊天），
+            //   冷却内同玩家同成就不再处理，扼制刷屏。
+            if (!armorRevokeCooldown.add(p.getUniqueId() + ":" + key)) return;
+            Bukkit.getScheduler().runTaskLater(plugin,
+                    () -> armorRevokeCooldown.remove(p.getUniqueId() + ":" + key), 200L);
             revokeAll(p, key, "PVP世界穿着插件发放装备触发装备成就");
+            // ★ 根治刷屏：撤销后立刻脱下插件护甲（清盔甲栏），criterion 不再满足，
+            //   原版不再重复派发 Done → 不再连发「完成了挑战[残骸裹身]」公告。
+            stripPluginArmor(p);
+        }
+    }
+
+    /**
+     * ★ 第123批续：脱下玩家身上所有带 [PVP竞技场专属] 标记的护甲（打断成就重触发循环）。
+     * 只清插件发的护甲，玩家自备护甲不动；清的件回背包（避免删物）。
+     */
+    private void stripPluginArmor(Player p) {
+        ItemStack[] armor = p.getInventory().getArmorContents();
+        if (armor == null) return;
+        boolean stripped = false;
+        for (int i = 0; i < armor.length; i++) {
+            ItemStack piece = armor[i];
+            if (piece == null || piece.getItemMeta() == null) continue;
+            List<String> lore = piece.getItemMeta().getLore();
+            if (lore == null) continue;
+            boolean marked = false;
+            for (String line : lore) {
+                if (line != null && line.contains(PVP_ITEM_MARKER)) { marked = true; break; }
+            }
+            if (!marked) continue;
+            // 标记件脱下：尝试回背包（满则掉落脚下），盔甲栏置空
+            armor[i] = null;
+            stripped = true;
+            java.util.HashMap<Integer, ItemStack> leftover = p.getInventory().addItem(piece);
+            for (ItemStack drop : leftover.values()) {
+                p.getWorld().dropItemNaturally(p.getLocation(), drop);
+            }
+        }
+        if (stripped) {
+            p.getInventory().setArmorContents(armor);
+            p.sendMessage("§e[PVP] 已脱下插件发放的护甲（成就防作弊：请穿自己的装备手打该成就）");
         }
     }
 
