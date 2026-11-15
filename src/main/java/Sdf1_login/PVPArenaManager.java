@@ -1737,13 +1737,40 @@ public class PVPArenaManager implements Listener {
 
         // ★ 私人房间（pvp.md 第一关）：私人竞技场也算竞技场，受 /pvp leave 管辖。
         //   ★ 第123批再续4（2026-11-15 用户要求）：私人房间其他成员下线不代表可以送客。
-        //     只有满足以下任一条件才解散：① 房主本人离开/断线（房主在才房在）；
-        //     ② 空场超 5 分钟无人加入（joinPrivateArena 的 5 分钟计时兜底）。
-        //     普通成员离场（包括 /pvp leave 和断线）绝不触发解散。
+        //     只有满足以下任一条件才解散：① 空场超 5 分钟无人加入（joinPrivateArena
+        //     的 5 分钟计时兜底）。
+        //   ★ 第123批再续5（2026-11-15 用户定调）：房主离线分两路——
+        //     房内还有其他玩家 → 抽签抽 1 名继任房主，房间继承（不送客）；
+        //     房内只剩房主一人 → 解散。普通成员离场绝不触发解散/继任。
         if (isPrivateRoomWorld(player.getWorld().getName())) {
             String owner = privateRoomOwners.get(player.getWorld().getName());
             if (owner != null && owner.equals(playerName)) {
-                dissolvePrivateRoom(owner, playerName);
+                // 房主离场：先看房内还有没有别的玩家
+                List<String> others = new ArrayList<>();
+                for (Player pl : player.getWorld().getPlayers()) {
+                    if (!pl.getName().equals(playerName)) others.add(pl.getName());
+                }
+                if (others.isEmpty()) {
+                    // 只剩房主一人 → 解散（excludeName=离场房主本人，不对其发遣返消息）
+                    dissolvePrivateRoom(owner, playerName);
+                } else {
+                    // 房内有人 → 抽签抽 1 名继任房主，房间继承
+                    String successor = others.get(new java.util.Random().nextInt(others.size()));
+                    privateRooms.remove(owner);
+                    privateRooms.put(successor, player.getWorld().getName());
+                    privateRoomOwners.put(player.getWorld().getName(), successor);
+                    plugin.getLogger().info("[PVP私人房间] 房主 " + owner
+                            + " 离场，房内还有 " + others.size() + " 名玩家，抽签继任房主: "
+                            + successor + "（房间 " + player.getWorld().getName() + " 继承）");
+                    for (String nm : others) {
+                        Player pl = Bukkit.getPlayerExact(nm);
+                        if (pl != null && pl.isOnline()) {
+                            pl.sendMessage("§e§l[PVP] §f原房主 " + owner
+                                    + " 已离开，房主已移交给 " + successor
+                                    + "，房间继续保留");
+                        }
+                    }
+                }
             }
         }
 
