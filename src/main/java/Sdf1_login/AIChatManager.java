@@ -35,7 +35,9 @@ public class AIChatManager {
     private final Map<String, String> aliasToFullModel = new HashMap<>();  // 简称 → 模型全名
     private final Map<String, ModelEndpoint> modelEndpoints = new HashMap<>();  // 模型全名 → 端点
     private final Map<String, String> providerToModel = new HashMap<>();  // 厂家名 → 默认模型全名（@//厂家名/）
-    private final List<String> blacklist = new ArrayList<>();
+    // ★ 第123批：ArrayList 迭代被黑名单热重载线程并发修改 → CME（玩家聊天恰好撞窗报错）。
+    //   改 CopyOnWriteArrayList：迭代走数组快照，写时复制，与 quizQuestions 同口径。
+    private final List<String> blacklist = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     // ★ 第108批：快问快答题目拦截（防 AI 辅助作弊）——跨目录读 Sdf1_game 题目文件
     //   玩家把题目发给 AI 答题 → 直接婉拒，不请求 API；输出侧也兜底拦题目原文。
