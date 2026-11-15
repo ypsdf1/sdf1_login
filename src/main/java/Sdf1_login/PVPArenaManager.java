@@ -1558,6 +1558,30 @@ public class PVPArenaManager implements Listener {
             return; // 已经在流程中，防止重复触发
         }
 
+        // ★ 第122批：私人陪练 password 房间——非 `/pvp join [code] [password]` 入口落地的玩家，
+        //   先输密码（聊天框监听）再走后续选装流程；输密码期间无敌（见 onEntityDamage），
+        //   错5次弹回出生点。命令入口（passwordVerified）已校验过密码，不再拦。
+        //   提前 return：不登记 inPVPArena、不清背包、不开选装 GUI、不启动 60 秒踢人计时，
+        //   输对后由 handlePasswordInput 放行重走本流程。
+        String worldName = player.getWorld().getName();
+        if (isPrivateRoomWorld(worldName)
+                && passwordRoomPwd.containsKey(worldName)
+                && !passwordRoomPwd.get(worldName).isEmpty()
+                && !passwordVerified.contains(playerName)) {
+            passwordPending.put(playerName, worldName);
+            passwordInvulnerable.add(playerName);
+            passwordWrongCount.put(playerName, 0);
+            // ★ 同步登记 ChatInputManager 状态：Main.onChat 只拦 isInFlow 的玩家，
+            //   不登记则密码消息会被当普通聊天发出去（本流程靠聊天框监听输密码）。
+            plugin.getChatInput().getState(player).type =
+                    ChatInputManager.InputType.PVP_PASSWORD;
+            player.sendMessage("§6§l[PVP] 这是私人陪练房间，请在聊天框输入密码后开始练习");
+            player.sendMessage("§7（输密码期间无敌；输错5次将弹回出生点；输入 取消 可离开）");
+            return;
+        }
+        // 已通过命令校验的玩家落地放行，标记用后即清（下次进房若再非命令入口仍会被拦）
+        passwordVerified.remove(playerName);
+
         // 标记进入PVP世界
         inPVPArena.add(playerName);
         registerPlayerStats(player);
@@ -1736,6 +1760,9 @@ public class PVPArenaManager implements Listener {
 
         // 清理所有状态（含取消超时定时器）
         inPVPArena.remove(playerName);
+        passwordPending.remove(playerName);
+        passwordInvulnerable.remove(playerName);
+        passwordWrongCount.remove(playerName);
         equipmentConfirmed.remove(playerName);
         inventoryBackups.remove(playerName);
         guiReopening.remove(playerName);
@@ -2038,6 +2065,12 @@ public class PVPArenaManager implements Listener {
         // 在PVP世界中但未确认装备 → 取消所有伤害
         if (inPVPArena.contains(name) && !equipmentConfirmed.contains(name)) {
             event.setCancelled(true);
+        }
+
+        // ★ 第122批：输密码期间无敌（落地后先输密码的玩家，输对之前不受任何伤害）
+        if (passwordInvulnerable.contains(name)) {
+            event.setCancelled(true);
+            return;
         }
 
         // ★ 第114批：原"最后伤害者留痕"已删除——归因改为读取原版 kill credit（见 onPlayerDeath），
@@ -4493,14 +4526,151 @@ public class PVPArenaManager implements Listener {
     /** 私人房间超时时间（毫秒）：5 分钟 */
     private static final long PRIVATE_ROOM_TIMEOUT_MS = 5 * 60 * 1000L;
 
+    // ===== 第122批：私人陪练 password 模式（pvp.md 第二板块）=====
+    /** 房码(3位数字) → 世界名 */
+    private final Map<String, String> passwordRoomCodes = new ConcurrentHashMap<>();
+    /** 世界名 → 房主设定的密码（空串=无密码） */
+    private final Map<String, String> passwordRoomPwd = new ConcurrentHashMap<>();
+    /** 世界名 → 房主命令里指定的模型（default/custom，未指定=default） */
+    private final Map<String, String> passwordRoomModel = new ConcurrentHashMap<>();
+    /** 玩家名 → 落地后待输密码的世界名（非命令入口进入时先输密码） */
+    private final Map<String, String> passwordPending = new ConcurrentHashMap<>();
+    /** 玩家名 → 密码错误次数（错5次弹回出生点） */
+    private final Map<String, Integer> passwordWrongCount = new ConcurrentHashMap<>();
+    /** 输密码期间无敌的玩家名集合（输密码期间不受伤害） */
+    private final Set<String> passwordInvulnerable = ConcurrentHashMap.newKeySet();
+    /** 已通过 `/pvp join [code] [password]` 命令校验的玩家（落地不再二次拦输密码） */
+    private final Set<String> passwordVerified = ConcurrentHashMap.newKeySet();
+    /** 密码错误次数上限：错5次弹回出生点 */
+    private static final int PASSWORD_MAX_WRONG = 5;
+
     /** 是否私人房间世界名 */
     public boolean isPrivateRoomWorld(String worldName) {
         return worldName != null && worldName.startsWith(PRIVATE_WORLD_PREFIX);
     }
 
+    /**
+     * 第122批：房主 `/pvp join password [password] (model)` —— 创建 password 私人陪练房间。
+     * 复用私人房体系（独立世界 + 5分钟清场 + /tpahere 邀请），额外生成3位数字房码。
+     * model 不填默认 default；填 custom 走自定义 CLI 菜单（第一板块）。
+     */
+    public void joinPasswordArena(Player owner, String pwd, String model) {
+        String name = owner.getName();
+        if (privateRooms.containsKey(name)) {
+            owner.sendMessage("§c你已创建私人房间，请勿重复创建");
+            return;
+        }
+        String worldName = PRIVATE_WORLD_PREFIX + name;
+        // 模型参数归一：不填/model=default → default；custom → 走自定义菜单
+        String m = (model == null || model.trim().isEmpty()
+                || model.equalsIgnoreCase("default")
+                || model.equalsIgnoreCase("d")) ? "default" : "custom";
+        // 生成3位数字房码（避免与既有房码冲突）
+        String code;
+        do {
+            code = String.valueOf(100 + new java.util.Random().nextInt(900));
+        } while (passwordRoomCodes.containsKey(code));
+        passwordRoomCodes.put(code, worldName);
+        passwordRoomPwd.put(worldName, pwd == null ? "" : pwd);
+        passwordRoomModel.put(worldName, m);
+        passwordVerified.add(name); // ★ 房主开房者落地不被自己密码拦
+        owner.sendMessage("§a§l[PVP] 私人陪练房间已创建: 房码 §e" + code
+                + " §7模型=" + m + " §7（队员用 /pvp join " + code + " <密码> 加入）");
+        // 复用既有私人房创建链路（独立世界+5分钟清场+tpahere邀请）
+        joinPrivateArena(owner);
+    }
+
+    /**
+     * 第122批：队员 `/pvp join [code] [password]` —— 凭3位房码+密码加入私人陪练房间。
+     */
+    public void joinPasswordArenaByCode(Player player, String code, String pwd) {
+        String worldName = passwordRoomCodes.get(code);
+        if (worldName == null) {
+            player.sendMessage("§c房码不存在: " + code);
+            return;
+        }
+        String realPwd = passwordRoomPwd.get(worldName);
+        if (realPwd == null) realPwd = "";
+        if (!realPwd.equals(pwd == null ? "" : pwd)) {
+            player.sendMessage("§c密码错误，无法加入房间 " + code);
+            return;
+        }
+        World w = Bukkit.getWorld(worldName);
+        if (w == null) {
+            player.sendMessage("§c房间已解散（世界不存在）");
+            return;
+        }
+        // 直接送入私人房世界（走标准进入流程：选装/清背包由 onPlayerEnterPVPWorld 处理）
+        passwordVerified.add(player.getName()); // ★ 命令入口已校验密码，落地不二次拦
+        player.teleport(w.getSpawnLocation());
+        player.sendMessage("§a§l[PVP] 已加入私人陪练房间 " + code);
+        plugin.getLogger().info("[PVP私人陪练] " + player.getName()
+                + " 凭房码 " + code + " 加入 " + worldName);
+    }
+
     /** 是否该玩家是某私人房间的房主 */
     public boolean isPrivateRoomOwner(String playerName) {
         return privateRooms.containsKey(playerName);
+    }
+
+    // ===== 第122批：password 房间落地输密码消费（由 ChatInputManager 聊天框调用）=====
+
+    /** 该玩家是否正等待输入私人陪练房间密码 */
+    public boolean isPasswordPending(Player p) {
+        return p != null && passwordPending.containsKey(p.getName());
+    }
+
+    /**
+     * 消费玩家在聊天框输入的内容（第122批：输密码流程）。
+     * 对 → 清状态并放行进标准选装流程；错 → 计次，错满5次弹回出生点并清状态。
+     * @return true=已消费（聊天框不外发）；false=该玩家不在输密码流程中
+     */
+    public boolean handlePasswordInput(Player p, String msg) {
+        if (p == null) return false;
+        String name = p.getName();
+        String wName = passwordPending.get(name);
+        if (wName == null) return false;
+
+        // 取消：弹回出生点
+        if (msg.trim().equalsIgnoreCase("取消")
+                || msg.trim().equals("0")) {
+            passwordPending.remove(name);
+            passwordInvulnerable.remove(name);
+            passwordWrongCount.remove(name);
+            p.sendMessage("§c已取消进入私人陪练房间");
+            p.teleport(getBedOrSpawnLocation(p));
+            return true;
+        }
+
+        String realPwd = passwordRoomPwd.get(wName);
+        if (realPwd != null && realPwd.equals(msg.trim())) {
+            // ★ 输对：清状态，先给短暂无敌缓冲（选装 GUI 由后续 onPlayerEnterPVPWorld 重开），
+            //   再重走标准进入流程（登记 inPVPArena/清背包/选装 GUI/超时计时）
+            passwordPending.remove(name);
+            passwordInvulnerable.remove(name);
+            passwordWrongCount.remove(name);
+            p.sendMessage("§a§l[PVP] 密码正确，欢迎加入私人陪练练习");
+            onPlayerEnterPVPWorld(p);
+            return true;
+        }
+
+        // 输错：计次，满5次弹回出生点
+        int wrong = passwordWrongCount.getOrDefault(name, 0) + 1;
+        passwordWrongCount.put(name, wrong);
+        if (wrong >= PASSWORD_MAX_WRONG) {
+            passwordPending.remove(name);
+            passwordInvulnerable.remove(name);
+            passwordWrongCount.remove(name);
+            p.sendMessage("§c§l[PVP] 密码错误已达 " + PASSWORD_MAX_WRONG
+                    + " 次，已弹回出生点");
+            p.teleport(getBedOrSpawnLocation(p));
+            plugin.getLogger().info("[PVP私人陪练] " + name
+                    + " 输密码错满5次，已弹回出生点（房间 " + wName + "）");
+        } else {
+            p.sendMessage("§c密码错误（" + wrong + "/" + PASSWORD_MAX_WRONG
+                    + "），请重试；输入 取消 可离开");
+        }
+        return true;
     }
 
     /**
@@ -4579,6 +4749,18 @@ public class PVPArenaManager implements Listener {
         if (wName == null) return;
         privateRoomOwners.remove(wName);
         privateRoomCreatedAt.remove(wName);
+        // ★ 第122批：解散时清掉房码/密码/模型登记 + 所有待输密码状态
+        passwordRoomPwd.remove(wName);
+        passwordRoomModel.remove(wName);
+        String codeToRemove = null;
+        for (java.util.Map.Entry<String, String> en : passwordRoomCodes.entrySet()) {
+            if (en.getValue().equals(wName)) { codeToRemove = en.getKey(); break; }
+        }
+        if (codeToRemove != null) passwordRoomCodes.remove(codeToRemove);
+        for (java.util.Iterator<java.util.Map.Entry<String, String>> it =
+                passwordPending.entrySet().iterator(); it.hasNext(); ) {
+            if (wName.equals(it.next().getValue())) it.remove();
+        }
         BukkitTask task = privateRoomTasks.remove(wName);
         if (task != null && !task.isCancelled()) task.cancel();
         World w = Bukkit.getWorld(wName);

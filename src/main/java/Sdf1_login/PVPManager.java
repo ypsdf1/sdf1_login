@@ -1114,6 +1114,48 @@ public class PVPManager implements Listener {
 
     // ===== 指令 =====
 
+    // ===== 第122批：命令简拼/前缀兼容归一化（pvp.md 第二板块 + 命令行兼容模式）=====
+
+    /**
+     * 简拼表（pvp.md「参数简写/中文语义」）：全称与简写都有效。
+     * room/give 无简写；all 简写 *；join→j、leave→le、model→m、remove→rm、
+     * password→ps、custom→c、default→d、version→v、test→t、start→s、forge→f、
+     * public→pub、private→pre。
+     */
+    private static final java.util.Map<String, String> PVP_ALIAS =
+            new java.util.HashMap<String, String>() {{
+                put("c", "custom");
+                put("d", "default");
+                put("ps", "password");
+                put("j", "join");
+                put("le", "leave");
+                put("m", "model");
+                put("rm", "remove");
+                put("v", "version");
+                put("t", "test");
+                put("*", "all");
+                put("s", "start");
+                put("f", "forge");
+                put("pub", "public");
+                put("pre", "private");
+            }};
+
+    /**
+     * 归一化一个命令 token：去掉 --/- 前缀（命令行兼容模式），再做简拼→全称映射。
+     * 数字（房码）原样返回不归一。
+     */
+    private String normalizeToken(String tok) {
+        if (tok == null) return null;
+        String t = tok.toLowerCase();
+        // ★ 命令行兼容模式：--version / -v / version 都支持（pvp.md 第五板块）
+        while (t.startsWith("--")) t = t.substring(2);
+        while (t.startsWith("-")) t = t.substring(1);
+        if (t.isEmpty()) return t;
+        if (t.matches("\\d+")) return t; // 房码/数字参数不归一
+        String full = PVP_ALIAS.get(t);
+        return full != null ? full : t;
+    }
+
     public boolean onCommand(Player p,
                              String[] args) {
         if (args.length == 0) {
@@ -1122,6 +1164,10 @@ public class PVPManager implements Listener {
             showArenaTotalStats(p, p.getName());
             return true;
         }
+        // ★ 第122批：入口归一化——简拼与 --/- 前缀一律转全称后再分发
+        String[] na = new String[args.length];
+        for (int i = 0; i < args.length; i++) na[i] = normalizeToken(args[i]);
+        args = na;
         // ★ 数字参数 → 查询指定会话编号的竞技场战绩
         if (args.length == 1 && args[0].matches("\\d+")) {
             showArenaSessionStats(p, p.getName(), Integer.parseInt(args[0]));
@@ -1167,6 +1213,35 @@ public class PVPManager implements Listener {
                 // ★ /pvp join see → 直接进入观赛（默认幽灵形态）
                 if (args.length >= 2 && args[1].equalsIgnoreCase("see")) {
                     plugin.getPVPArenaManager().handleSeeCommand(p, "enter");
+                    return true;
+                }
+                // ★ 第122批 /pvp join password [password] (model) → 私人陪练模式
+                //   生成3位数字房间码，后续玩家 /pvp join [code] [password] 加入（pvp.md 第二板块）
+                if (args.length >= 2 && args[1].equalsIgnoreCase("password")) {
+                    String pwd = args.length >= 3 ? args[2] : "";
+                    String model = args.length >= 4 ? args[3] : "default";
+                    plugin.getPVPArenaManager()
+                            .joinPasswordArena(p, pwd, model);
+                    return true;
+                }
+                // ★ 第122批 /pvp join [code] [password] → 凭3位房码+密码加入私人陪练房间
+                if (args.length >= 3 && args[1].matches("\\d{3}")
+                        && !args[2].matches("\\d+")) {
+                    plugin.getPVPArenaManager()
+                            .joinPasswordArenaByCode(p, args[1], args[2]);
+                    return true;
+                }
+                // ★ 第122批 /pvp join custom [public|private]（简拼 c）→ 自定义模式 CLI 菜单，
+                //   model 与房间类型(公开/私人)可从命令行穿（pvp.md 第一板块：
+                //   「同时支持public和private参数，/pvp join [model] [type]」）。
+                //   不穿 type 时默认公开；进菜单后仍可点 [私人] 按钮切换。
+                if (args.length >= 2 && args[1].equalsIgnoreCase("custom")) {
+                    plugin.getCustomModeManager().openCustomMenu(p);
+                    // 把命令行穿的房间类型写进刚创建的配置（openCustomMenu 会覆盖默认值，故放后面）
+                    if (args.length >= 3 && (args[2].equalsIgnoreCase("private")
+                            || args[2].equalsIgnoreCase("pre"))) {
+                        plugin.getCustomModeManager().setOption(p, "room", "私人");
+                    }
                     return true;
                 }
                 // ★ /pvp join default|d → 公共竞技场（pvp.md 第一关：默认无参进第一个public房间）

@@ -40,6 +40,8 @@ public class ChatInputManager {
         TICKET_ADMIN_PROVIDER,
         BACK_CHECK_ECONOMY_CONFIRM,
         USER_MGMT_SEARCH,
+        // ★ 第122批：PVP 私人陪练 password 房间落地输密码（由 PVPArenaManager.handlePasswordInput 消费）
+        PVP_PASSWORD,
         }
 
     public static class PlayerState {
@@ -935,6 +937,15 @@ public class ChatInputManager {
                         .adminCreateAndAssign(
                                 p, t2, ti2,
                                 d2, prov2, price2);
+                return;
+            }
+
+            case PVP_PASSWORD: {
+                // ★ 第122批：PVP 私人陪练 password 房间落地输密码（聊天框监听）。
+                //   校验/计次/弹回出生点全在 PVPArenaManager.handlePasswordInput；
+                //   无论对错本流程都结束（输对→放行进标准选装流程，输错满5次→弹回出生点），这里 reset。
+                mainPlugin.getPVPArenaManager().handlePasswordInput(p, msg);
+                reset(p);
                 return;
             }
 

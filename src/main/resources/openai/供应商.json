@@ -13,7 +13,8 @@
       "API.airforce",
       "Kilo Gateway",
       "魔搭社区",
-      "Numes"
+      "Numes",
+      "coarena"
     ],
     "混合类型": [
       "opencode",
@@ -179,7 +180,18 @@
     "OpenRouter": "https://openrouter.ai/api/v1",
     "numes": {
       "url": "https://api.numes.ai/api/v1",
-      "说明": "需要纯净的科学上网环境，VPN不行"
+      "说明": [
+        "1. 需要纯净的科学上网环境，VPN不行",
+        "2. 注册不需要VPN"
+      ]
+    },
+    "coarena": {
+      "url": "https://coarena.ai/api/v1",
+      "备注": [
+        "1. 注册需要Google账户",
+        "2. 和numes不同，国内可以直连",
+        "3. 目前免费，5$额度，北京时间早上8:00自动恢复"
+      ]
     }
   },
   "芯片厂商": {
