@@ -1224,11 +1224,16 @@ public class PVPManager implements Listener {
                             .joinPasswordArena(p, pwd, model);
                     return true;
                 }
-                // ★ 第122批 /pvp join [code] [password] → 凭3位房码+密码加入私人陪练房间
-                if (args.length >= 3 && args[1].matches("\\d{3}")
-                        && !args[2].matches("\\d+")) {
+                // ★ 第122批 /pvp join [code] (password) → 凭3位房码加入私人陪练房间。
+                //   ★ 第123批问题2修复：旧实现要求 args.length>=3（房码+密码都要），
+                //     导致 /pvp join 729（无密码房/先问密码）落进 default 无参 join →
+                //     进的是公共竞技场而非私密房间。现房码命中即进 byCode 分支，
+                //     密码由 joinPasswordArenaByCode 内部校验（无密码房 pwd 传 ""）。
+                if (args.length >= 2 && args[1].matches("\\d{3}")) {
+                    String pwdArg = (args.length >= 3 && !args[2].matches("\\d+"))
+                            ? args[2] : "";
                     plugin.getPVPArenaManager()
-                            .joinPasswordArenaByCode(p, args[1], args[2]);
+                            .joinPasswordArenaByCode(p, args[1], pwdArg);
                     return true;
                 }
                 // ★ 第122批 /pvp join custom [public|private]（简拼 c）→ 自定义模式 CLI 菜单，

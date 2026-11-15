@@ -7238,6 +7238,19 @@ public class Main extends JavaPlugin
             pvPArenaManager.leaveArena(p);
         }
     }
+
+    /**
+     * ★ 第123批：玩家是否「在 PVP 竞技体系内」（/pvp leave 管辖判定用）。
+     * 覆盖公共竞技场 + 私人房 + 私人陪练(password)房——
+     * 旧口径只看 inPVPArena，password 房落地走 onPlayerEnterPVPWorld 登记前就被
+     * /pvp leave 判成「你不在PVP竞技场中」，且 password 房不在 leavePVP 管辖内。
+     */
+    public boolean isInPVPScope(Player p) {
+        if (p == null) return false;
+        if (pvpTestManager != null && pvpTestManager.isInTest(p)) return true;
+        return pvPArenaManager.isInPVPArena(p.getName())
+                || pvPArenaManager.isPrivateRoomWorld(p.getWorld().getName());
+    }
     // 在 Main.java 中（与其他 getter 放一起）
     public AreaProtection getAreaProtection() {
         return areaProtection;

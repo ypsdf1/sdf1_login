@@ -10,6 +10,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
 import com.destroystokyo.paper.event.player.PlayerAdvancementCriterionGrantEvent;
+import org.bukkit.event.player.PlayerAdvancementDoneEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
@@ -206,35 +207,52 @@ public class AchievementEffectGuard implements Listener {
     }
 
     /**
-     * 成就授予的那一刻直接撤销（兜底，覆盖 effects_changed 之外的授予路径）。
-     * 第123批起同入口兼管装备成就：PVP 世界穿插件装备触发铁/钻/合金套成就 → 同样撤销。
+     * 成就真正完成（Done）的那一刻直接撤销。
+     *
+     * <p>★ 第123批用户定调：「先读一次玩家已获得的成就，有就不管，没有才吊销。
+     * 不能等到玩家装备上身了再去读取撤销——装备上身的那一刻，成就就解锁了，没有机会了。」
+     * 因此用 {@link PlayerAdvancementDoneEvent}（成就整条完成时派发，晚于 criterion grant），
+     * 在 Done 的同一时刻读玩家已获得成就状态 + 身上装备 + 所在世界，判定后立即撤销，
+     * 玩家在成绩界面看到的就是「未完成」。</p>
+     *
+     * <p>只撤受管控的 5 条（药水 2 + 装备 3）；其它成就（瞄准目标等）一律不碰。</p>
      */
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
-    public void onAdvancementCriterionGrant(PlayerAdvancementCriterionGrantEvent event) {
+    public void onAdvancementDone(PlayerAdvancementDoneEvent event) {
         Advancement adv = event.getAdvancement();
         if (adv == null || adv.getKey() == null) return;
         String key = adv.getKey().toString();   // 形如 nether/all_potions
         Player p = event.getPlayer();
+        if (p == null || !p.isOnline()) return;
 
         // ① 药水类两条（原有）：身上带插件给的效果才撤
         if (isGuardedAdvancement(key)) {
             if (hasPluginMarkedEffects(p)) {
-                event.setCancelled(true);
-                revokeAll(p, key, "成就授予时检测到插件来源效果");
+                revokeAll(p, key, "成就完成时检测到插件来源效果");
             }
             return;
         }
         // ② 装备类三条（第123批新增）：PVP 世界 + 穿插件装备才撤
         if (isGuardedArmorAdvancement(key)) {
             if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
-            // 已获得过的跳过：进度已完成且本次是重复 grant（保险）
-            AdvancementProgress prog = p.getAdvancementProgress(adv);
-            if (prog != null && prog.isDone()
-                    && prog.getAwardedCriteria().contains(event.getCriterion())) {
-                return;
-            }
-            event.setCancelled(true);
             revokeAll(p, key, "PVP世界穿着插件发放装备触发装备成就");
+        }
+    }
+
+    /**
+     * criterion grant 仅作日志留痕（不再在此撤销——Done 事件才是「成就已解锁」的确定时点）。
+     * 第123批用户定调后，撤销统一收口到 onAdvancementDone。
+     */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
+    public void onAdvancementCriterionGrant(PlayerAdvancementCriterionGrantEvent event) {
+        Advancement adv = event.getAdvancement();
+        if (adv == null || adv.getKey() == null) return;
+        String key = adv.getKey().toString();
+        if (!isGuardedAdvancement(key) && !isGuardedArmorAdvancement(key)) return;
+        if (plugin != null && plugin.getLogger() != null) {
+            plugin.getLogger().info("[成就防作弊] 受管控成就 criterion 授予: " + key
+                    + " 玩家=" + (event.getPlayer() != null ? event.getPlayer().getName() : "?")
+                    + " criterion=" + event.getCriterion());
         }
     }
 
@@ -324,6 +342,10 @@ public class AchievementEffectGuard implements Listener {
     /**
      * 撤销一条受管控成就的全部条件。
      *
+     * <p>★ 用户定调（第123批）：「先读一次玩家已获得的成就，有就不管，没有才吊销。」
+     * 本方法先读 {@link AdvancementProgress#isDone()}：已完成（已获得）才走撤销；
+     * 未完成（从未获得）直接 return 绝不动——不会去撤一个不存在的成就。</p>
+     *
      * <p>用 {@code revokeCriteria} 逐条撤，而不是只撤当前触发的那个 criterion——
      * 两条成就都只有 {@code all_effects} 一个 criterion，撤它即可让整条回到未完成。</p>
      */
@@ -332,7 +354,8 @@ public class AchievementEffectGuard implements Listener {
         if (adv == null) return;
 
         AdvancementProgress progress = p.getAdvancementProgress(adv);
-        if (progress == null || !progress.isDone()) return;   // 本来就没完成，不动
+        // ★ 先读已获得状态：isDone()=玩家确实已获得该成就 → 才撤；否则不动
+        if (progress == null || !progress.isDone()) return;   // 未获得的不动
 
         Set<String> remaining = new HashSet<>(progress.getRemainingCriteria());
         int revoked = 0;

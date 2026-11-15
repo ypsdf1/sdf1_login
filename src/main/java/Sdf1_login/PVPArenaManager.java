@@ -3846,7 +3846,13 @@ public class PVPArenaManager implements Listener {
      * 玩家离开PVP竞技场（/pvp leave）
      */
     public void leaveArena(Player player) {
-        if (!inPVPArena.contains(player.getName())) {
+        // ★ 第123批：/pvp leave 管辖扩展到「所有 PVP 世界」（公共竞技场 + 私人房 +
+        //   私人陪练 password 房）。旧口径只看 inPVPArena，password 房落地后
+        //   /pvp leave 报「你不在PVP竞技场中」、且 5 分钟清场也不管 password 房。
+        //   现判定：名字在 inPVPArena，或当前世界是 pvp_* 世界（含 pvp_private_*）。
+        boolean inName = inPVPArena.contains(player.getName());
+        boolean inWorld = isPVPWorld(player.getWorld());
+        if (!inName && !inWorld) {
             player.sendMessage("§e你不在PVP竞技场中");
             return;
         }
@@ -4631,12 +4637,18 @@ public class PVPArenaManager implements Listener {
             player.sendMessage("§c房间已解散（世界不存在）");
             return;
         }
-        // 直接送入私人房世界（走标准进入流程：选装/清背包由 onPlayerEnterPVPWorld 处理）
-        passwordVerified.add(player.getName()); // ★ 命令入口已校验密码，落地不二次拦
+        // ★ 第123批：byCode 密码口径改可选——
+        //   ① 命令里传了密码且正确（走到这里说明已过校验）→ passwordVerified 标记，落地不二次拦；
+        //   ② 命令里没传密码 / 传了但没过校验 → 不标记，落地闸（onPlayerEnterPVPWorld）
+        //     会拦下让他在聊天栏输密码：对→选装GUI；错+1；满5次弹回出生点（getBedOrSpawnLocation 兜底）。
+        boolean pwdGiven = pwd != null && !pwd.isEmpty();
+        if (pwdGiven) passwordVerified.add(player.getName());
         player.teleport(w.getSpawnLocation());
-        player.sendMessage("§a§l[PVP] 已加入私人陪练房间 " + code);
+        player.sendMessage("§a§l[PVP] 已加入私人陪练房间 " + code
+                + (pwdGiven ? "" : " §7（请在聊天栏输入房间密码）"));
         plugin.getLogger().info("[PVP私人陪练] " + player.getName()
-                + " 凭房码 " + code + " 加入 " + worldName);
+                + " 凭房码 " + code + " 加入 " + worldName
+                + (pwdGiven ? "（命令已校验密码）" : "（落地待输密码）"));
     }
 
     /** 是否该玩家是某私人房间的房主 */
