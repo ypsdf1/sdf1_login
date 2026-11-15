@@ -1229,9 +1229,11 @@ public class PVPManager implements Listener {
                 //     导致 /pvp join 729（无密码房/先问密码）落进 default 无参 join →
                 //     进的是公共竞技场而非私密房间。现房码命中即进 byCode 分支，
                 //     密码由 joinPasswordArenaByCode 内部校验（无密码房 pwd 传 ""）。
+                //   ★ 第123批续修：args[2] 无论是否纯数字都当密码传——旧写法
+                //     !args[2].matches("\\d+") 会把纯数字密码（123456）吞成空串 →
+                //     byCode 拿 "" 比对真密码 → 密码错误、加入失败（玩家只见红字、控制台零日志）。
                 if (args.length >= 2 && args[1].matches("\\d{3}")) {
-                    String pwdArg = (args.length >= 3 && !args[2].matches("\\d+"))
-                            ? args[2] : "";
+                    String pwdArg = (args.length >= 3) ? args[2] : "";
                     plugin.getPVPArenaManager()
                             .joinPasswordArenaByCode(p, args[1], pwdArg);
                     return true;
