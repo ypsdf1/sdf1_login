@@ -12,6 +12,8 @@ import org.bukkit.event.entity.EntityPotionEffectEvent;
 import com.destroystokyo.paper.event.player.PlayerAdvancementCriterionGrantEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 
@@ -79,6 +81,21 @@ public class AchievementEffectGuard implements Listener {
     /** 两条成就的 key（延迟解析，插件早期启动时 advancement 尚未加载完） */
     private static final String ADV_KEY_ALL_POTIONS = "minecraft:nether/all_potions";
     private static final String ADV_KEY_ALL_EFFECTS = "nether/all_effects";
+
+    // ===== 第123批：装备类成就防作弊（与药水守卫同文件，撤销逻辑共用 revokeAll）=====
+    /** 整装上阵：穿铁盔甲（story/obtain_armor） */
+    private static final String ADV_OBTAIN_ARMOR = "story/obtain_armor";
+    /** 钻石护体：背包里有钻石盔甲（story/shiny_gear） */
+    private static final String ADV_SHINY_GEAR = "story/shiny_gear";
+    /** 残骸裹身：整套下界合金盔甲（nether/netherite_armor） */
+    private static final String ADV_NETHERITE = "nether/netherite_armor";
+    /** 三条装备成就（只撤销这三条；瞄准目标等其它成就不碰） */
+    private static final List<String> ARMOR_ADV_KEYS = List.of(
+            ADV_OBTAIN_ARMOR, ADV_SHINY_GEAR, ADV_NETHERITE);
+    /** 插件发放装备的 lore 标记（与 PVPArenaManager.PVP_ITEM_MARKER 同值） */
+    private static final String PVP_ITEM_MARKER = "§8§o[PVP竞技场专属]";
+    /** 已撤销过的 (玩家UUID+成就key)，避免同玩家同成就重复刷日志/刷提示 */
+    private final Set<String> armorRevokedLogged = new HashSet<>();
 
     private final Main plugin;
 
@@ -190,19 +207,35 @@ public class AchievementEffectGuard implements Listener {
 
     /**
      * 成就授予的那一刻直接撤销（兜底，覆盖 effects_changed 之外的授予路径）。
+     * 第123批起同入口兼管装备成就：PVP 世界穿插件装备触发铁/钻/合金套成就 → 同样撤销。
      */
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
     public void onAdvancementCriterionGrant(PlayerAdvancementCriterionGrantEvent event) {
         Advancement adv = event.getAdvancement();
         if (adv == null || adv.getKey() == null) return;
         String key = adv.getKey().toString();   // 形如 nether/all_potions
-        if (!isGuardedAdvancement(key)) return;
+        Player p = event.getPlayer();
 
-        // 只有当玩家身上确实带着插件给的效果时才撤，避免误伤纯手打玩家
-        if (!hasPluginMarkedEffects(event.getPlayer())) return;
-
-        event.setCancelled(true);
-        revokeAll(event.getPlayer(), key, "成就授予时检测到插件来源效果");
+        // ① 药水类两条（原有）：身上带插件给的效果才撤
+        if (isGuardedAdvancement(key)) {
+            if (hasPluginMarkedEffects(p)) {
+                event.setCancelled(true);
+                revokeAll(p, key, "成就授予时检测到插件来源效果");
+            }
+            return;
+        }
+        // ② 装备类三条（第123批新增）：PVP 世界 + 穿插件装备才撤
+        if (isGuardedArmorAdvancement(key)) {
+            if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
+            // 已获得过的跳过：进度已完成且本次是重复 grant（保险）
+            AdvancementProgress prog = p.getAdvancementProgress(adv);
+            if (prog != null && prog.isDone()
+                    && prog.getAwardedCriteria().contains(event.getCriterion())) {
+                return;
+            }
+            event.setCancelled(true);
+            revokeAll(p, key, "PVP世界穿着插件发放装备触发装备成就");
+        }
     }
 
     /** 玩家进服立刻复核一次（防止插件重启期间拿到成就、或上次下线前漏撤） */
@@ -213,6 +246,7 @@ public class AchievementEffectGuard implements Listener {
             Player p = event.getPlayer();
             if (p != null && p.isOnline()) {
                 checkAndRevoke(p, false);
+                checkArmorAndRevokeOnJoin(p); // ★ 第123批：装备成就进服复核
             }
         }, 20L);
     }
@@ -318,6 +352,8 @@ public class AchievementEffectGuard implements Listener {
                     + " 原因=" + reason
                     + " 撤销条件数=" + revoked
                     + "（插件提供方便，不提供作弊；这两条成就必须手打）");
+            p.sendMessage("§c§l[成就防作弊] 你因使用插件赋予的效果/装备触发成就，§e"
+                    + advKey + " §c已被吊销。该成就你此前从未真正获得过，请后期脱离插件效果/装备后重新手打达成。");
         }
     }
 
@@ -344,6 +380,54 @@ public class AchievementEffectGuard implements Listener {
         if (key == null) return false;
         String plain = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
         return plain.equals(ADV_KEY_ALL_POTIONS) || plain.equals(ADV_KEY_ALL_EFFECTS);
+    }
+
+    // ==================== 装备类成就防作弊（第123批） ====================
+
+    /**
+     * 进服复核（装备线）：PVP 世界 + 穿插件装备 + 三条装备成就已完成 → 撤销。
+     * 覆盖 grant 事件之外的路径（如插件重启期间发放装备后才进的服）。
+     */
+    private void checkArmorAndRevokeOnJoin(Player p) {
+        if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
+        for (String key : ARMOR_ADV_KEYS) {
+            Advancement adv = resolveAdvancement(key);
+            if (adv == null) continue;
+            AdvancementProgress prog = p.getAdvancementProgress(adv);
+            if (prog == null || !prog.isDone()) continue; // 未获得的不动
+            revokeAll(p, key, "进服复核：PVP世界穿着插件发放装备且装备成就已完成");
+        }
+    }
+
+    /** 是否是本守卫管的三条装备成就 */
+    private boolean isGuardedArmorAdvancement(String key) {
+        if (key == null) return false;
+        String plain = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
+        return ARMOR_ADV_KEYS.contains(plain);
+    }
+
+    /** 身上穿着插件发放的护甲（任意一件 lore 带 [PVP竞技场专属] 标记） */
+    private boolean isWearingPVPEquipment(Player p) {
+        if (p == null) return false;
+        ItemStack[] armor = p.getInventory().getArmorContents();
+        if (armor == null) return false;
+        for (ItemStack piece : armor) {
+            if (piece == null) continue;
+            ItemMeta meta = piece.getItemMeta();
+            if (meta == null) continue;
+            List<String> lore = meta.getLore();
+            if (lore == null) continue;
+            for (String line : lore) {
+                if (line != null && line.contains(PVP_ITEM_MARKER)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** PVP 世界判定（pvp_arena_* / pvp_test / pvp_private_*，与 PVPArenaManager.isPVPWorld 同口径） */
+    private boolean isPVPWorld(Player p) {
+        if (p == null || p.getWorld() == null) return false;
+        return p.getWorld().getName().startsWith("pvp_");
     }
 
     // ==================== 工具 ====================

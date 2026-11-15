@@ -14,7 +14,8 @@
       "Kilo Gateway",
       "魔搭社区",
       "Numes",
-      "coarena"
+      "coarena",
+      "七牛云"
     ],
     "混合类型": [
       "opencode",
@@ -148,7 +149,8 @@
         "混合型平台",
         "如果遇到404，请确认订阅的是天翼AI还是星辰tokenhub"
       ]
-    }
+    },
+    "七牛云": "https://api.qnaigc.com/v1"
   },
   "非国产": {
     "OpenAI": "https://api.openai.com/v1",
@@ -200,6 +202,4 @@
     "amd": "https://developer.amd.com.cn/radeon/api/v1"
   },
   "中国台湾": {
-    "BazaarLink": "https://api.bazaarlink.ai/v1"
-  }
-}
+    "BazaarLink": "https://api.bazaa

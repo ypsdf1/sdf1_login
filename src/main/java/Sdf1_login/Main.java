@@ -198,7 +198,8 @@ public class Main extends JavaPlugin
     public AreaProtection areaProtection;
     public AreaGUIManager areaGUIManager;
     public AreaCLIManager areaCLIManager;
-    /** ★ 药水类成就防作弊（2026-10-04）：插件给的效果一律打标记，靠插件拿到的原版成就立即撤销 */
+    /** ★ 药水类+装备类成就防作弊（2026-10-04 起；11-15 第123批扩到装备成就）：
+     *  插件给的效果/装备一律打标记，靠插件拿到的原版成就立即撤销（药水两条 + 铁/钻/合金套三条） */
     public AchievementEffectGuard achievementEffectGuard;
     public LandRecordManager landRecordManager;
     public InventoryAutoBackup inventoryAutoBackup;
@@ -949,12 +950,16 @@ public class Main extends JavaPlugin
         //   玩家侧表现为「这指令不存在」（不进 /help、不进 Tab、不进相似建议）。
         getCommand("back").setTabCompleter(quickBack);
 
-        // ===== 药水类成就防作弊 =====
-        // 插件给的效果必须打标记；玩家靠插件效果凑齐 nether/all_potions(17种) 或
-        // nether/all_effects(34种) 时，服务端立即撤销该成就——这两条必须手打。
+        // ===== 成就防作弊（药水类 + 装备类，同文件 AchievementEffectGuard）=====
+        // 药水类：插件给的效果必须打标记；玩家靠插件效果凑齐 nether/all_potions(17种) 或
+        //   nether/all_effects(34种) 时，服务端立即撤销该成就——这两条必须手打。
+        // 装备类（第123批）：PVP 世界里穿插件发放的装备（lore 带 [PVP竞技场专属] 标记）触发
+        //   story/obtain_armor(铁套) / story/shiny_gear(钻套) / nether/netherite_armor(合金套)
+        //   时同样撤销；其它成就（瞄准目标等）一律不碰，手穿自备套不受影响。
         achievementEffectGuard = new AchievementEffectGuard(this);
         getServer().getPluginManager().registerEvents(achievementEffectGuard, this);
-        getLogger().info("[成就防作弊] 已启用：受管控成就 nether/all_potions、nether/all_effects");
+        getLogger().info("[成就防作弊] 已启用：药水类 nether/all_potions、nether/all_effects；"
+                + "装备类 story/obtain_armor、story/shiny_gear、nether/netherite_armor");
 
         // ===== 第66批：物品堆叠数量修改 + 玩家消息记录 =====
         stackConfigMgr = new StackConfigManager(this);
