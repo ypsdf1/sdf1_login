@@ -202,4 +202,6 @@
     "amd": "https://developer.amd.com.cn/radeon/api/v1"
   },
   "中国台湾": {
-    "BazaarLink": "https://api.bazaa
+    "BazaarLink": "https://api.bazaarlink.ai/v1"
+  }
+}
