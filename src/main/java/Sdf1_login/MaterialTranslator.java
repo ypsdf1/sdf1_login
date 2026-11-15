@@ -30,12 +30,14 @@ public class MaterialTranslator {
             .connectTimeout(Duration.ofSeconds(3))
             .build();
 
-    // 翻译源优先级：国内接口优先（必应 HTML 接口服务端取不到 SPA 译文，
-    // 不在 fallback 链里——必应只在 translateChatText 的 isLowQualityTranslation
-    // 兜底路径调用，材料名单字路径用不上）
+    // 翻译源优先级（第123批再续8 用户定调）：简心排第一（质量稳），
+    // aa1.cn 有道排简心后面（用户给定的官方接口，准确度没问题但故障率略高），
+    // Google 殿后（对非英语语种质量差，仅兜底）
+    // 必应 HTML 接口服务端取不到 SPA 译文，不在 fallback 链里，
+    // 只在 translateChatText 的 isLowQualityTranslation 兜底路径调用
     private static final List<TranslationSource> SOURCES = Arrays.asList(
-            TranslationSource.YOUDAO,
             TranslationSource.JIANXIN,
+            TranslationSource.YOUDAO,
             TranslationSource.GOOGLE
     );
 
