@@ -348,6 +348,17 @@ public class AchievementEffectGuard implements Listener {
         // ② 装备类三条（第123批新增）：PVP 世界 + 穿插件装备才撤
         if (isGuardedArmorAdvancement(key)) {
             if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
+            // ★ 第124批：grant 路径也必须尊重「进场快照」——老玩家手打过的成就
+            //   （进场时 done=true 已记入 pvpPreExisting）绝不撤。原实现只查
+            //   isPVPWorld+isWearingPVPEquipment，老玩家穿插件装备时 criterion
+            //   被原版重授 → grant 路径 revokeAll → 手打成就被误吊销（用户实锤）。
+            //   快照未建（插件重启/事件先于定时器）→ 现场补建一次，保证手打成就不被误撤。
+            if (!pvpPreExisting.containsKey(p.getUniqueId())) {
+                ensurePvpSnapshot(p);
+            }
+            if (pvpPreExisting.getOrDefault(p.getUniqueId(), java.util.Collections.emptySet()).contains(key)) {
+                return;
+            }
             // ★ 同成就 60 秒冷却：grant 高频（每次护甲变动都派发），
             //   冷却内同玩家同成就不再处理，防日志/消息连刷。
             //   ★ 第123批再续9 修正：冷却只压日志/消息，撤销动作每次都做——
@@ -435,6 +446,16 @@ public class AchievementEffectGuard implements Listener {
         // 装备类三条：PVP 世界 + 穿插件装备 → 压制播报 + 尽力撤销（60秒冷却防抖）
         if (isGuardedArmorAdvancement(key)) {
             if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
+            // ★ 第124批：Done 路径同样尊重「进场快照」——老玩家手打过的成就
+            //   （进场时已记入 pvpPreExisting）绝不撤。原实现漏查快照，
+            //   老玩家穿插件装备触发 Done → suppressAndRevoke 把手打成就误撤。
+            //   快照未建（插件重启/事件先于定时器）→ 现场补建一次。
+            if (!pvpPreExisting.containsKey(p.getUniqueId())) {
+                ensurePvpSnapshot(p);
+            }
+            if (pvpPreExisting.getOrDefault(p.getUniqueId(), java.util.Collections.emptySet()).contains(key)) {
+                return;
+            }
             if (!armorRevokeCooldown.add(p.getUniqueId() + ":" + key)) {
                 // 冷却内连公告文本也压制（冷却期间同一成就的 Done 不再重复尝试撤销，
                 // 但播报仍要压住，否则冷却内每条 criterion 满足都会刷一次屏）

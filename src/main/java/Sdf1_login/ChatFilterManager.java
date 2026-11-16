@@ -1064,11 +1064,28 @@ public class ChatFilterManager {
             String compact = token.replaceAll("[\\s" + UnicodeChars.IDEOGRAPHIC_SPACE + "]+", "").toLowerCase();
             int dot = compact.lastIndexOf('.');
             if (dot < 0) continue;
-            if (!illegalDomainSuffixes.contains(compact.substring(dot + 1))) continue;
+            String tld = compact.substring(dot + 1);
+            // ★ 第124批：normal 英文句「单词. It/was/is...」被本支误当变形域名（myself. It
+            //   → myself.it，it=意大利 ccTLD 在 illegal_domains.txt → 闸3 跳过整句翻译）。
+            //   点后 token 若是常见英文句中词（代词/be动词/介词/短连词），它绝不是 TLD → 跳过。
+            //   真正的变形域名（baidu . com / google . cn）点后是 com/cn 等，不在句中词表。
+            if (COMMON_ENGLISH_SENTENCE_WORDS.contains(tld)) continue;
+            if (!illegalDomainSuffixes.contains(tld)) continue;
             if (!urls.contains(compact)) urls.add(compact);
         }
         return urls;
     }
+
+    /**
+     * ★ 第124批：常见英文句中词（代词/be动词/介词/短连词/短助动词）。
+     *   用于 SPACED_DOT_URL 支排除「单词. It / was not . be」这类正常英文句子
+     *   被误当变形域名。这些词同时是 ccTLD（it/is/...）或非法后缀表成员时才需排除，
+     *   故表只收「长度为 2~4 且会撞非法后缀」的句中词，避免误放真域名。
+     */
+    private static final java.util.Set<String> COMMON_ENGLISH_SENTENCE_WORDS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "it", "is", "was", "are", "be", "am", "me", "my", "we", "he", "she",
+            "us", "an", "as", "at", "by", "do", "go", "if", "in", "of", "on", "or",
+            "so", "to", "up", "us", "no", "ok", "hi", "ok", "im", "ive", "id", "ill"));
 
     public boolean isWhitelisted(String url) {
         String clean = url
