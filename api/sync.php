@@ -5844,14 +5844,26 @@ function syncBans() {
     $stmt = $db->prepare("INSERT OR REPLACE INTO web_player_bans (target, ban_type, reason, source, expire_time, synced_at, created_time) VALUES (:target, :type, :reason, :source, :expire, :now, :created)");
     foreach ($bans as $ban) {
         if (empty($ban['target'])) continue;
+        $fk = $ban['target'] . "\x1f" . ($ban['type'] ?? 'name');
+        // ★ 第114批根治：created_time 缺省(0)时，用 firstSeen(synced_at) 兜底回填。
+        //   老封禁在 Java 推送的 body 里没带 created(历史行/Java侧无 created_time)，
+        //   若不回填，PHP 侧 created_time 恒 0 → Java 下一轮对账「收回」时
+        //   拿不到真实创建时间，把 banned-players.json 的 created 刷成收回当天。
+        //   firstSeen 是这条封禁「首次出现」的时间戳，最接近真实创建时刻，
+        //   用它兜底比 0(被 Java 当成 now) 更稳定，避免 created 每轮对账都漂移。
+        $firstSeenTs = (isset($firstSeen[$fk]) && $firstSeen[$fk] > 0) ? $firstSeen[$fk] : $now;
+        $createdTs = (int)($ban['created'] ?? 0);
+        if ($createdTs <= 0) {
+            // 秒级/毫秒级自适应：firstSeen 是 PHP time() 秒级，统一转毫秒再与 created_time(毫秒) 对齐
+            $createdTs = $firstSeenTs > 10000000000 ? $firstSeenTs : $firstSeenTs * 1000;
+        }
         $stmt->bindValue(':target', $ban['target'], SQLITE3_TEXT);
         $stmt->bindValue(':type', $ban['type'] ?? 'name', SQLITE3_TEXT);
         $stmt->bindValue(':reason', $ban['reason'] ?? '', SQLITE3_TEXT);
         $stmt->bindValue(':source', $ban['source'] ?? '', SQLITE3_TEXT);
         $stmt->bindValue(':expire', (int)($ban['expire'] ?? 0), SQLITE3_INTEGER);
-        $stmt->bindValue(':created', (int)($ban['created'] ?? 0), SQLITE3_INTEGER);
-        $fk = $ban['target'] . "\x1f" . ($ban['type'] ?? 'name');
-        $stmt->bindValue(':now', (isset($firstSeen[$fk]) && $firstSeen[$fk] > 0) ? $firstSeen[$fk] : $now, SQLITE3_INTEGER);
+        $stmt->bindValue(':created', $createdTs, SQLITE3_INTEGER);
+        $stmt->bindValue(':now', $firstSeenTs, SQLITE3_INTEGER);
         $stmt->execute();
     }
 
