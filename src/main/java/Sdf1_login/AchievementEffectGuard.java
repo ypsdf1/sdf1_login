@@ -222,9 +222,13 @@ public class AchievementEffectGuard implements Listener {
      *   <li>药水线：效果标记在册 → revokeAll 尝试撤整条；</li>
      *   <li>装备线：PVP世界+穿插件装备 → 冷却内 revokeAll 尝试撤整条。</li>
      * </ul>
-     * <p>grant 阶段 progress 大概率未 done，revokeAll 的 isDone 判会拦住大部分；
-     * 漏网的由 Done 处理器压制播报+尽力撤销。双保险但不保证面板即时刷新——
-     * 玩家眼前的刷屏由 Done 压制兜底解决（第123批再续4 定调）。</p>
+     *
+     * <p>★ 第123批再续9（生产存档实锤）：revokeAll 的 isDone 判在 grant 阶段会拦住
+     * 撤销（grant 时进度未 done 是常态），导致原版继续推进 → Done 派发 → 撤销后
+     * 玩家身上还穿着插件装备 → 原版 inventory 变更立即重新授予 criterion → done
+     * 重新变 true（存档文件 iron_chestplate 时间戳与撤销同秒即实锤）。修复：grant
+     * 阶段不走 revokeAll（带 isDone 判），直接 revokeCriteria 撤当前 criterion
+     * （不做 isDone 判），并延迟 1 tick 再撤一次覆盖原版异步重授。</p>
      */
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
     public void onAdvancementCriterionGrant(PlayerAdvancementCriterionGrantEvent event) {
@@ -238,6 +242,9 @@ public class AchievementEffectGuard implements Listener {
         if (isGuardedAdvancement(key)) {
             if (hasPluginMarkedEffects(p)) {
                 revokeAll(p, key, "criterion 授予时检测到插件来源效果");
+                // grant 阶段进度未 done 是常态，revokeAll 的 isDone 判会拦住 →
+                // 直接撤当前 criterion + 延迟 1 tick 重撤（覆盖原版异步重授）
+                revokeCriterionNow(p, key, event.getCriterion(), "grant 阶段直接撤当前 criterion");
             }
             return;
         }
@@ -250,7 +257,36 @@ public class AchievementEffectGuard implements Listener {
             Bukkit.getScheduler().runTaskLater(plugin,
                     () -> armorRevokeCooldown.remove(p.getUniqueId() + ":" + key), 1200L);
             revokeAll(p, key, "PVP世界穿着插件发放装备触发装备成就");
+            // grant 阶段进度未 done 是常态，revokeAll 的 isDone 判会拦住 →
+            // 直接撤当前 criterion + 延迟 1 tick 重撤（覆盖原版异步重授）
+            revokeCriterionNow(p, key, event.getCriterion(), "grant 阶段直接撤当前 criterion");
         }
+    }
+
+    /**
+     * grant 阶段直接撤销当前 criterion（不做 isDone 判——grant 时进度未 done 是常态）。
+     * 撤销后延迟 1 tick 再撤一次，覆盖原版 inventory 变更触发的异步重授。
+     */
+    private void revokeCriterionNow(Player p, String advKey, String criterion, String reason) {
+        if (criterion == null || criterion.isEmpty()) return;
+        Advancement adv = resolveAdvancement(advKey);
+        if (adv == null) return;
+        AdvancementProgress progress = p.getAdvancementProgress(adv);
+        if (progress == null) return;
+        // grant 阶段 criterion 可能刚被授予（awarded）或仍是 remaining——
+        // 两种情况都撤：awarded 的 revoke 掉，remaining 的 revoke 也无害（返回 false）
+        boolean revoked = progress.revokeCriteria(criterion);
+        if (revoked) {
+            plugin.getLogger().warning("[成就防作弊] grant 阶段直接撤销 criterion=" + criterion
+                    + " 成就=" + advKey + " 玩家=" + p.getName() + " 原因=" + reason);
+        }
+        // 延迟 1 tick 重撤：原版可能在同一 tick 的 inventory 变更里重新授予
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (p == null || !p.isOnline()) return;
+            AdvancementProgress prog2 = p.getAdvancementProgress(adv);
+            if (prog2 == null) return;
+            prog2.revokeCriteria(criterion);
+        }, 1L);
     }
 
     /**
@@ -313,6 +349,21 @@ public class AchievementEffectGuard implements Listener {
         event.message(net.kyori.adventure.text.Component.empty());
         // ② 尽力撤销（成功更好；不成功也有压制兜底）
         revokeAll(p, key, reason + "（压制播报+尽力撤销）");
+        // ③ ★ 第123批再续9：撤销后延迟 1 tick 再撤一次——生产存档实锤 revoke 后
+        //   原版同 tick 重授（玩家身上还穿插件装备），done 重新变 true。延迟重撤
+        //   覆盖原版异步重授路径，让撤销真正落盘。
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (p == null || !p.isOnline()) return;
+            Advancement adv = resolveAdvancement(key);
+            if (adv == null) return;
+            AdvancementProgress prog = p.getAdvancementProgress(adv);
+            if (prog == null) return;
+            for (String crit : new java.util.ArrayList<>(prog.getAwardedCriteria())) {
+                prog.revokeCriteria(crit);
+            }
+            plugin.getLogger().warning("[成就防作弊] Done 后延迟 1tick 重撤 成就=" + key
+                    + " 玩家=" + p.getName() + " 原因=" + reason);
+        }, 1L);
     }
 
     /** 玩家进服立刻复核一次（防止插件重启期间拿到成就、或上次下线前漏撤） */
