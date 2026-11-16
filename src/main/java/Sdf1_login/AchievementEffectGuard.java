@@ -99,6 +99,9 @@ public class AchievementEffectGuard implements Listener {
     private final Set<String> revokedLogged = new HashSet<>();
     /** 装备成就撤销冷却（玩家UUID:成就key → 10 秒内同成就不再重复处理，扼制连刷） */
     private final Set<String> armorRevokeCooldown = new HashSet<>();
+    /** ★ 第123批再续11：玩家手打完成的成就（uid:advKey）。玩家未穿插件装备且不在 PVP 世界
+     *  时完成过该成就 → 记入此集合，高频定时器不再监管（用户定调：独立完成一次后插件不再管） */
+    private final Set<String> handEarned = new HashSet<>();
 
     private final Main plugin;
 
@@ -112,6 +115,75 @@ public class AchievementEffectGuard implements Listener {
 
     public AchievementEffectGuard(Main plugin) {
         this.plugin = plugin;
+        // ★ 第123批再续11：用户定调——挂高频定时器一直撤销。玩家在 PVP 场地内、
+        //   穿着插件给的服装，只要受管控成就 done，每 tick 扫到就撤一次。
+        //   MC 给一次（穿插件装备触发 criterion 重授），插件就撤销一次。
+        //   直到玩家独立完成一次（未穿插件装备时 done），handEarned 记录后不再监管。
+        startHighFrequencyRevokeTimer();
+    }
+
+    /**
+     * ★ 第123批再续11：高频撤销定时器（每秒 1 次，20 tick）。
+     *
+     * <p>用户定调原文：「玩家穿了装备直接打。成就后台默默撤销。不能脱装备、不能丢弃。
+     * 不然玩家体验就很差。穿了装备因为防作弊插件会给他脱了，不穿装备，PVP 没法打。
+     * 别人都有就你没有。因此我的思路是挂高频定时器一直撤销。玩家在 pvp 场地内、穿着插件
+     * 给的服装，只要没获得成就，高频定时器，MC 给他一次，插件就给他撤销一次。直到玩家
+     * 独立完成一次，获得了这个成就，插件在不监管」。</p>
+     *
+     * <p>为什么需要它：生产存档实锤 revoke() 只改内存不调 save()，且原版同 tick 重授
+     * （玩家身上还穿插件装备 → 库存变更 → criterion 重新 awarded → done 重新 true →
+     * 写盘）。事件路径（grant/done）的三连重撤只能压当场，退出重进后存档里 done 仍是
+     * true。定时器是最终兜底：只要玩家还穿着插件装备站在 PVP 世界，每秒钟都会再撤一次，
+     * 存档里永远写不进 done=true（或写完下一秒又被撤掉重算）。</p>
+     *
+     * <p>监管口径：PVP 世界 + 穿插件装备（lore 带 [PVP竞技场专属]）+ 成就 isDone()
+     * + 该成就不在 handEarned（手打完成集合）→ revokeAll。药水类两条同样受监管
+     * （身上还带插件效果时）。</p>
+     */
+    private void startHighFrequencyRevokeTimer() {
+        Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            for (Player p : Bukkit.getOnlinePlayers()) {
+                if (p == null || !p.isOnline()) continue;
+                try {
+                    tickPlayer(p);
+                } catch (Throwable t) {
+                    // 单个玩家判定异常不影响其他玩家
+                    plugin.getLogger().warning("[成就防作弊] 定时器判定异常 玩家="
+                            + p.getName() + " 异常=" + t);
+                }
+            }
+        }, 20L, 20L);
+    }
+
+    /** 定时器单玩家判定：PVP 世界 + 穿插件装备 → 监管全部受管控成就 */
+    private void tickPlayer(Player p) {
+        UUID uid = p.getUniqueId();
+        // 监管前提：玩家在 PVP 世界 + 穿着插件发放的装备（用户定调：穿了装备直接打）
+        if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
+
+        // 装备类三条
+        for (String key : ARMOR_ADV_KEYS) {
+            if (handEarned.contains(uid + ":" + key)) continue; // 手打完成 → 不再监管
+            revokeAll(p, key, "高频定时器：PVP世界穿着插件发放装备且装备成就已完成");
+        }
+        // 药水类两条（身上还带插件效果时才撤，避免误伤已自然到期）
+        if (hasPluginMarkedEffects(p)) {
+            if (isDone(p, ADV_KEY_ALL_POTIONS) && !handEarned.contains(uid + ":" + ADV_KEY_ALL_POTIONS)) {
+                revokeAll(p, ADV_KEY_ALL_POTIONS, "高频定时器：PVP世界穿着插件发放装备且身上带插件效果");
+            }
+            if (isDone(p, ADV_KEY_ALL_EFFECTS) && !handEarned.contains(uid + ":" + ADV_KEY_ALL_EFFECTS)) {
+                revokeAll(p, ADV_KEY_ALL_EFFECTS, "高频定时器：PVP世界穿着插件发放装备且身上带插件效果");
+            }
+        }
+    }
+
+    /** 成就是否已 done（定时器用，容忍 null） */
+    private boolean isDone(Player p, String advKey) {
+        Advancement adv = resolveAdvancement(advKey);
+        if (adv == null) return false;
+        AdvancementProgress prog = p.getAdvancementProgress(adv);
+        return prog != null && prog.isDone();
     }
 
     // ==================== 标记接口（供 AreaProtection 调用） ====================
@@ -159,6 +231,10 @@ public class AchievementEffectGuard implements Listener {
         }
         lastCheckTs.remove(uid);
         for (java.util.Iterator<String> it = armorRevokeCooldown.iterator(); it.hasNext(); ) {
+            if (it.next().startsWith(uid + ":")) it.remove();
+        }
+        // handEarned 是 Set<String>（uid:advKey），前缀清理
+        for (java.util.Iterator<String> it = handEarned.iterator(); it.hasNext(); ) {
             if (it.next().startsWith(uid + ":")) it.remove();
         }
     }
@@ -323,14 +399,24 @@ public class AchievementEffectGuard implements Listener {
         Player p = event.getPlayer();
         if (p == null || !p.isOnline()) return;
 
-        // ① 药水类两条：身上带插件给的效果 → 压制播报 + 尽力撤销
+        // ① 手打完成标记：玩家未穿插件装备且不在 PVP 世界时完成成就 → 记入手打集合，
+        //   以后高频定时器不再监管该成就（用户定调：直到玩家独立完成一次，插件不再监管）
+        if (isGuardedAdvancement(key) || isGuardedArmorAdvancement(key)) {
+            if (!isWearingPVPEquipment(p) && !isPVPWorld(p)) {
+                handEarned.add(p.getUniqueId() + ":" + key);
+            }
+        }
+        // ② 已手打完成的成就不再撤销（玩家独立达成，监管解除）
+        if (handEarned.contains(p.getUniqueId() + ":" + key)) return;
+
+        // ③ 药水类两条：身上带插件给的效果 → 压制播报 + 尽力撤销
         if (isGuardedAdvancement(key)) {
             if (hasPluginMarkedEffects(p)) {
                 suppressAndRevoke(event, p, key, "成就完成时检测到插件来源效果");
             }
             return;
         }
-        // ② 装备类三条：PVP 世界 + 穿插件装备 → 压制播报 + 尽力撤销（60秒冷却防抖）
+        // ④ 装备类三条：PVP 世界 + 穿插件装备 → 压制播报 + 尽力撤销（60秒冷却防抖）
         if (isGuardedArmorAdvancement(key)) {
             if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
             if (!armorRevokeCooldown.add(p.getUniqueId() + ":" + key)) {
@@ -362,6 +448,8 @@ public class AchievementEffectGuard implements Listener {
         // ③ ★ 第123批再续9：撤销后延迟 1/2/3 tick 三连重撤——生产存档实锤 revoke 后
         //   原版同 tick 重授（玩家身上还穿插件装备），done 重新变 true。单次重撤
         //   仍漏（原版重授可能在 2~3 tick 后），三连覆盖异步重授窗口。
+        //   注：再续11 起撤销主战场已交给高频定时器（见 startHighFrequencyRevokeTimer），
+        //   这里的三连重撤只压 Done 当场的播报+尽力撤销，不再承担断源职责。
         for (long delay : new long[]{1L, 2L, 3L}) {
             Bukkit.getScheduler().runTaskLater(plugin, () -> {
                 if (p == null || !p.isOnline()) return;
