@@ -24,6 +24,12 @@ import java.util.concurrent.*;
  */
 public class MaterialTranslator {
 
+    /** 插件实例（Main.onEnable 注入，用于落盘调试数据到 getDataFolder） */
+    private static Main plugin;
+
+    /** Main.onEnable 调用：注入插件实例（decodeBody 落盘调试用） */
+    public static void setPlugin(Main p) { plugin = p; }
+
     private static final ConcurrentHashMap<String, String> cache = new ConcurrentHashMap<>();
     private static final ExecutorService executor = Executors.newFixedThreadPool(2);
     private static final HttpClient http = HttpClient.newBuilder()
@@ -182,10 +188,10 @@ public class MaterialTranslator {
                     .GET()
                     .build();
 
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<byte[]> resp = http.send(req, HttpResponse.BodyHandlers.ofByteArray());
             if (resp.statusCode() == 200) {
                 // 返回: {"type":"中英互译","desc":"中文翻译英文","text":"翻译结果"}
-                return parseJsonField(resp.body(), "text");
+                return parseJsonField(decodeBody(resp), "text");
             }
         } catch (Exception e) {
             // 静默降级
@@ -210,10 +216,10 @@ public class MaterialTranslator {
                     .GET()
                     .build();
 
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<byte[]> resp = http.send(req, HttpResponse.BodyHandlers.ofByteArray());
             if (resp.statusCode() == 200) {
                 // 返回: {"code":200,"message":"OK","data":{"sourceText":"...","targetText":"翻译结果",...}}
-                return parseNestedJsonField(resp.body(), "data", "targetText");
+                return parseNestedJsonField(decodeBody(resp), "data", "targetText");
             }
         } catch (Exception e) {
             // 静默降级
@@ -237,10 +243,11 @@ public class MaterialTranslator {
                     .GET()
                     .build();
 
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+
+            HttpResponse<byte[]> resp = http.send(req, HttpResponse.BodyHandlers.ofByteArray());
             if (resp.statusCode() == 200) {
                 // 响应格式: [["翻译结果","原文",...],...]
-                String body = resp.body();
+                String body = decodeBody(resp);
                 int firstQuote = body.indexOf("[[\"");
                 if (firstQuote >= 0) {
                     int endQuote = body.indexOf("\"", firstQuote + 3);
@@ -353,6 +360,83 @@ public class MaterialTranslator {
     }
 
     // ==================== JSON解析工具 ====================
+
+    /**
+     * 翻译源响应体解码（第123批再续10 用户实锤：简心对长句返回 GBK 编码，
+     * 插件按 UTF-8 解码得到乱码 → isLowQualityTranslation 判低质 → 必应兜底失败
+     * → null → 长句不翻译。修复：先读 bytes，按 Content-Type charset 解码，
+     * 无 charset 时 UTF-8 优先、GBK 回退）。
+     *
+     * ★ 第123批再续10 用户思路：解码失败/结果可疑时把原始 bytes + Content-Type
+     *   + 各编码尝试结果落盘插件数据目录 _translate_debug/，运维直接读文件就能
+     *   看到插件到底拿到什么、解码各试了什么。落盘不阻断流程（失败也静默）。
+     */
+    private static String decodeBody(HttpResponse<byte[]> resp) {
+        byte[] bytes = resp.body();
+        if (bytes == null) return "";
+        String ctype = resp.headers().firstValue("Content-Type").orElse("");
+        String charset = null;
+        // 从 Content-Type 提取 charset=xxx
+        int idx = ctype.toLowerCase(java.util.Locale.ROOT).indexOf("charset=");
+        if (idx >= 0) {
+            charset = ctype.substring(idx + 8).trim();
+            int semi = charset.indexOf(';');
+            if (semi >= 0) charset = charset.substring(0, semi);
+            charset = charset.replace("\"", "").trim();
+        }
+        if (charset != null && !charset.isEmpty()) {
+            try {
+                return new String(bytes, java.nio.charset.Charset.forName(charset));
+            } catch (Exception ignored) { }
+        }
+        // 无 charset：UTF-8 优先
+        String utf8 = null, gbk = null;
+        try {
+            utf8 = new String(bytes, StandardCharsets.UTF_8);
+        } catch (Exception ignored) { }
+        try {
+            gbk = new String(bytes, java.nio.charset.Charset.forName("GBK"));
+        } catch (Exception ignored) { }
+        // 命中可疑特征（乱码/替换符/控制字符过多）→ 落盘原始数据
+        boolean suspect = false;
+        String pick = (utf8 != null) ? utf8 : (gbk != null ? gbk : "");
+        if (pick.isEmpty() || pick.contains("\uFFFD") || pick.contains("杩") || pick.contains("瑷")
+                || pick.contains("鎴") || pick.contains("閿")) {
+            suspect = true;
+        }
+        if (suspect) {
+            dumpTranslateDebug(bytes, ctype, charset, utf8, gbk);
+        }
+        return pick;
+    }
+
+    /** 解码可疑时落盘原始响应（bytes hex + Content-Type + UTF-8/GBK 解码结果） */
+    private static void dumpTranslateDebug(byte[] bytes, String ctype, String charset,
+                                           String utf8, String gbk) {
+        try {
+            Main pl = plugin;
+            if (pl == null) return;   // 未注入则不落盘（解码仍正常返回）
+            File dir = new File(pl.getDataFolder(), "_translate_debug");
+            if (!dir.isDirectory()) dir.mkdirs();
+            StringBuilder sb = new StringBuilder();
+            sb.append("time=").append(System.currentTimeMillis()).append('\n');
+            sb.append("content-type=").append(ctype).append('\n');
+            sb.append("charset-param=").append(charset == null ? "(none)" : charset).append('\n');
+            sb.append("bytes.len=").append(bytes.length).append('\n');
+            sb.append("bytes.hex(head 512B)=");
+            int n = Math.min(bytes.length, 512);
+            for (int i = 0; i < n; i++) sb.append(String.format("%02x", bytes[i]));
+            sb.append('\n');
+            sb.append("decode.utf8=").append(utf8 == null ? "(fail)" : utf8).append('\n');
+            sb.append("decode.gbk=").append(gbk == null ? "(fail)" : gbk).append('\n');
+            File f = new File(dir, "dump_" + System.currentTimeMillis() + ".txt");
+            try (java.io.FileWriter fw = new java.io.FileWriter(f, StandardCharsets.UTF_8)) {
+                fw.write(sb.toString());
+            }
+            Bukkit.getLogger().warning("[翻译] 响应解码可疑，已落盘 " + f.getName()
+                    + "（Content-Type=" + ctype + " bytes.len=" + bytes.length + "）");
+        } catch (Throwable ignored) { }
+    }
 
     /**
      * 简单JSON字段解析（单层）

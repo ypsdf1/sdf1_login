@@ -546,6 +546,8 @@ public class Main extends JavaPlugin
         chatFilter.loadIllegalDomains(); // 加载非法域名后缀
         // ★ 98批：加载机翻屏蔽关键词（mod 客户端/模组相关，命中不发机翻，省 API）
         MaterialTranslator.loadModKeywords(getDataFolder());
+        // ★ 第123批再续10：注入插件实例（解码可疑时落盘 _translate_debug/ 用）
+        MaterialTranslator.setPlugin(this);
         chatFilter.loadMutes(); // 启动加载持久化禁言（muted_until 字段）
         welcome = new WelcomeManager(this);
         twofa = new TwoFactorManager(this);

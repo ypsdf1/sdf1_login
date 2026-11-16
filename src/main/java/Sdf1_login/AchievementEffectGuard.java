@@ -253,19 +253,25 @@ public class AchievementEffectGuard implements Listener {
             if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
             // ★ 同成就 60 秒冷却：grant 高频（每次护甲变动都派发），
             //   冷却内同玩家同成就不再处理，防日志/消息连刷。
-            if (!armorRevokeCooldown.add(p.getUniqueId() + ":" + key)) return;
-            Bukkit.getScheduler().runTaskLater(plugin,
-                    () -> armorRevokeCooldown.remove(p.getUniqueId() + ":" + key), 1200L);
+            //   ★ 第123批再续9 修正：冷却只压日志/消息，撤销动作每次都做——
+            //     原版会在撤销后同 tick 重授（玩家还穿插件装备），冷却内不撤
+            //     会导致 criterion 重新变 awarded → done 重新 true（假吊销实锤）。
+            boolean inCooldown = !armorRevokeCooldown.add(p.getUniqueId() + ":" + key);
+            if (!inCooldown) {
+                Bukkit.getScheduler().runTaskLater(plugin,
+                        () -> armorRevokeCooldown.remove(p.getUniqueId() + ":" + key), 1200L);
+            }
             revokeAll(p, key, "PVP世界穿着插件发放装备触发装备成就");
             // grant 阶段进度未 done 是常态，revokeAll 的 isDone 判会拦住 →
-            // 直接撤当前 criterion + 延迟 1 tick 重撤（覆盖原版异步重授）
+            // 直接撤当前 criterion + 延迟 1/2/3 tick 三连重撤（覆盖原版异步重授窗口）
             revokeCriterionNow(p, key, event.getCriterion(), "grant 阶段直接撤当前 criterion");
         }
     }
 
     /**
      * grant 阶段直接撤销当前 criterion（不做 isDone 判——grant 时进度未 done 是常态）。
-     * 撤销后延迟 1 tick 再撤一次，覆盖原版 inventory 变更触发的异步重授。
+     * 撤销后延迟 1/2/3 tick 三连重撤，覆盖原版 inventory 变更触发的异步重授窗口
+     *（生产实锤：撤销同 tick 原版即重授，单次延迟 1 tick 仍漏）。
      */
     private void revokeCriterionNow(Player p, String advKey, String criterion, String reason) {
         if (criterion == null || criterion.isEmpty()) return;
@@ -280,13 +286,17 @@ public class AchievementEffectGuard implements Listener {
             plugin.getLogger().warning("[成就防作弊] grant 阶段直接撤销 criterion=" + criterion
                     + " 成就=" + advKey + " 玩家=" + p.getName() + " 原因=" + reason);
         }
-        // 延迟 1 tick 重撤：原版可能在同一 tick 的 inventory 变更里重新授予
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            if (p == null || !p.isOnline()) return;
-            AdvancementProgress prog2 = p.getAdvancementProgress(adv);
-            if (prog2 == null) return;
-            prog2.revokeCriteria(criterion);
-        }, 1L);
+        // 延迟 1/2/3 tick 三连重撤：原版可能在同 tick 或随后几 tick 的 inventory
+        // 变更里重新授予（玩家身上还穿插件装备），单次重撤仍漏
+        for (long delay : new long[]{1L, 2L, 3L}) {
+            final String crit = criterion;
+            Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                if (p == null || !p.isOnline()) return;
+                AdvancementProgress prog2 = p.getAdvancementProgress(adv);
+                if (prog2 == null) return;
+                prog2.revokeCriteria(crit);
+            }, delay);
+        }
     }
 
     /**
@@ -349,21 +359,23 @@ public class AchievementEffectGuard implements Listener {
         event.message(net.kyori.adventure.text.Component.empty());
         // ② 尽力撤销（成功更好；不成功也有压制兜底）
         revokeAll(p, key, reason + "（压制播报+尽力撤销）");
-        // ③ ★ 第123批再续9：撤销后延迟 1 tick 再撤一次——生产存档实锤 revoke 后
-        //   原版同 tick 重授（玩家身上还穿插件装备），done 重新变 true。延迟重撤
-        //   覆盖原版异步重授路径，让撤销真正落盘。
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            if (p == null || !p.isOnline()) return;
-            Advancement adv = resolveAdvancement(key);
-            if (adv == null) return;
-            AdvancementProgress prog = p.getAdvancementProgress(adv);
-            if (prog == null) return;
-            for (String crit : new java.util.ArrayList<>(prog.getAwardedCriteria())) {
-                prog.revokeCriteria(crit);
-            }
-            plugin.getLogger().warning("[成就防作弊] Done 后延迟 1tick 重撤 成就=" + key
-                    + " 玩家=" + p.getName() + " 原因=" + reason);
-        }, 1L);
+        // ③ ★ 第123批再续9：撤销后延迟 1/2/3 tick 三连重撤——生产存档实锤 revoke 后
+        //   原版同 tick 重授（玩家身上还穿插件装备），done 重新变 true。单次重撤
+        //   仍漏（原版重授可能在 2~3 tick 后），三连覆盖异步重授窗口。
+        for (long delay : new long[]{1L, 2L, 3L}) {
+            Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                if (p == null || !p.isOnline()) return;
+                Advancement adv = resolveAdvancement(key);
+                if (adv == null) return;
+                AdvancementProgress prog = p.getAdvancementProgress(adv);
+                if (prog == null) return;
+                for (String crit : new java.util.ArrayList<>(prog.getAwardedCriteria())) {
+                    prog.revokeCriteria(crit);
+                }
+                plugin.getLogger().warning("[成就防作弊] Done 后延迟 " + delay + "tick 重撤 成就=" + key
+                        + " 玩家=" + p.getName() + " 原因=" + reason);
+            }, delay);
+        }
     }
 
     /** 玩家进服立刻复核一次（防止插件重启期间拿到成就、或上次下线前漏撤） */
