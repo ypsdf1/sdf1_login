@@ -725,20 +725,34 @@ public class PVPArenaManager implements Listener {
     ));
 
     /**
+     * ★ 第123批再续11g 问题①：中立生物被玩家命中（转敌对）即时清理。
+     * getTargetEntity(32) 对铁傀儡不可靠（被击倒/锁定延迟）→ 玩家打中立生物命中即标待清，
+     * 下一 tick 清理任务直接 remove，消除「被击杀 4 秒后才清」的懒作为。
+     */
+    private final java.util.Set<Entity> pvpNeutralHitPending =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Entity, Boolean>());
+
+    /**
      * 判定一个实体是否该被 PVP 和平清理：
      * ① 纯敌对生物（类型在 PVP_HOSTILE_TYPES）→ 一律清；
-     * ② 中立生物（类型在 PVP_NEUTRAL_TYPES）且当前处于敌对状态 → 清。
-     * 敌对状态判据：Mob 带仇恨目标（getTargetEntity 非空）或被玩家/实体仇恨
-     * （Paper 26.3：Mob#getTargetEntity 返回 HumanEntity；驯服过的狼 target 为空不动）。
+     * ② 中立生物（类型在 PVP_NEUTRAL_TYPES）且被玩家命中（转敌对）→ 清；
+     *    但 ②a 玩家驯服的狼（Tameable.isTamed）不清——驯服狼只咬对主人不友善的，不威胁 PVP；
+     *    ②b 铁傀儡本就不攻击任何玩家（只主动打敌对生物），玩家召唤的/野生的都不清，
+     *        仅当被玩家攻击转敌对才清（靠 pvpNeutralHitPending 标记）。
      */
     private boolean shouldRemoveForPeaceful(World w, Entity ent) {
         if (ent == null || ent instanceof Player) return false;
         if (PVP_HOSTILE_TYPES.contains(ent.getType().name())) return true;
-        // 中立生物：仅在转敌对时清
         if (PVP_NEUTRAL_TYPES.contains(ent.getType().name())) {
+            // 玩家驯服的狼保留
+            if (ent instanceof org.bukkit.entity.Tameable && ((org.bukkit.entity.Tameable) ent).isTamed()) {
+                return false;
+            }
+            // 被玩家命中过 → 转敌对，清
+            if (pvpNeutralHitPending.contains(ent)) return true;
+            // 兜底：带仇恨目标（其他中立生物咬人后锁定）也清
             if (ent instanceof org.bukkit.entity.Mob) {
                 org.bukkit.entity.Mob mob = (org.bukkit.entity.Mob) ent;
-                // 带仇恨目标（被玩家攻击后锁定目标，32 格内）→ 敌对，剔除
                 if (mob.getTargetEntity(32) != null) return true;
             }
         }
@@ -755,12 +769,19 @@ public class PVPArenaManager implements Listener {
                     for (Entity ent : w.getNearbyEntities(p.getLocation(), RADIUS, RADIUS, RADIUS)) {
                         if (shouldRemoveForPeaceful(w, ent)) {
                             ent.remove();
+                            pvpNeutralHitPending.remove(ent); // 问题①：清掉标记，避免残留
                         }
                     }
                 }
             } catch (Throwable t) {
                 // ★ 静默原则：成功不吭声，失败才张嘴说哪里出了问题
                 plugin.getLogger().severe("[PVP和平] 扫描剔除失败: " + t);
+            }
+            // ★ 再续11g：purge 失效标记（实体死亡后 isDead=true），防止 Set 无限增长
+            Iterator<Entity> it = pvpNeutralHitPending.iterator();
+            while (it.hasNext()) {
+                Entity e2 = it.next();
+                if (e2 == null || e2.isDead()) it.remove();
             }
         }, 1L, 1L);
     }
@@ -2123,6 +2144,23 @@ public class PVPArenaManager implements Listener {
         }
         bridgeEggSkipTicks.remove(eid);
         bridgeLastLoc.remove(eid);
+    }
+
+    /**
+     * ★ 第123批再续11g 问题①：玩家命中中立生物（转敌对）即时标待清。
+     * 修复铁傀儡懒作为：getTargetEntity 对铁傀儡不可靠，玩家打中立生物命中即标记，
+     * 下一 tick 清理任务（startPeacefulMobCleanupTask 每 tick 扫）直接 remove。
+     * 驯服狼（isTamed）不标（它不会威胁 PVP）；纯敌对生物本就被无条件清，无需标。
+     */
+    @EventHandler
+    public void onPlayerHitNeutralPvpMob(org.bukkit.event.entity.EntityDamageByEntityEvent e) {
+        if (!(e.getDamager() instanceof Player)) return;
+        org.bukkit.entity.Entity ent = e.getEntity();
+        if (ent instanceof Player) return;
+        if (!PVP_NEUTRAL_TYPES.contains(ent.getType().name())) return;
+        if (ent instanceof org.bukkit.entity.Tameable && ((org.bukkit.entity.Tameable) ent).isTamed()) return;
+        if (ent.getWorld() != null && pvpWorldName != null && !ent.getWorld().getName().equals(pvpWorldName)) return;
+        pvpNeutralHitPending.add(ent);
     }
 
     /**

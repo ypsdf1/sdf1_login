@@ -7100,14 +7100,36 @@ public class Main extends JavaPlugin
             //   非拉丁字母文本此前被字母数门槛漏掉（用户截图实锤：德语/日语整句不翻）。
             //   "a"、"hi" 这类 1~2 字母短串交给 translateChatText 的「译文==原文判 null」
             //   兜底（翻出来没意义就不展示），不在这里浪费判断。
+            //
+            //   ★ 第123批再续13g（用户实锤「日语被闸1跳过」）：
+            //     旧判据 `c>='一' && c<='鿿'` 把「基本汉字区」当成「简中」，但日语汉字
+            //     （我/作/画/図/書/数…）与简体汉字【共用同一 CJK 统一区】，导致日语句
+            //     「この操作は私が自ら計画した…」（含 我/作/画）被误判「含简中」而跳过，
+            //     可日语属于「非简中」本应自动机翻。修复：判「含简中」时排除「含日文明示特征」
+            //     （平假名 U+3040~309F / 片假名 U+30A0~30FF）的句子——含假名=日语→放行去翻；
+            //     不含假名的纯汉字句才当简中跳过。
             boolean hasChinese = false;
+            boolean hasKana = false; // 日语假名（平/片）→ 日文明示特征
             for (int i = 0; i < text.length(); i++) {
                 char c = text.charAt(i);
-                if (c >= '一' && c <= '鿿') { hasChinese = true; break; }
+                if (c >= '一' && c <= '鿿') { hasChinese = true; }
+                if ((c >= 0x3040 && c <= 0x309F) || (c >= 0x30A0 && c <= 0x30FF)) { hasKana = true; }
             }
-            if (hasChinese) {
-                getLogger().info("[机翻调度] 闸1含简中→跳过 玩家=" + p.getName()
+            if (hasChinese && !hasKana) {
+                getLogger().info("[机翻调度] 闸1含简中(无日语假名)→跳过 玩家=" + p.getName()
                         + " 原文前30字=" + text.substring(0, Math.min(30, text.length())));
+                return;
+            }
+            // ★ 第123批再续13（用户定调「只翻译非中文&非纯数字，≤3字符跳过」）：
+            //   纯数字（24、123.45、1,000）翻出来是「24个」这类无意义结果，纯浪费 API；
+            //   总字符 ≤3（"hi"/"ok"/"24"/"1"）同样无意义。两者都直接跳过不翻。
+            //   判据：去掉所有空白后，若全是数字（可含小数点/千分位逗号/负号）→ 纯数字跳过；
+            //         若去空白后长度 ≤3 → 短串跳过。（"24" 既纯数字又 ≤3，命中第一条即跳）
+            String compact = text.replaceAll("\\s+", "");
+            boolean pureNumber = compact.matches("-?[0-9][0-9.,]*");   // 纯数字（含小数/千分位/负号）
+            if (pureNumber || compact.length() <= 3) {
+                getLogger().info("[机翻调度] 闸0.5无意义短串/纯数字→跳过 玩家=" + p.getName()
+                        + " 原文=" + (text.length() > 20 ? text.substring(0, 20) + "…" : text));
                 return;
             }
             // 触发口径（35批修订2）：消息内含域名 / IPv4 / IPv6 地址的一律不发机翻 ——
