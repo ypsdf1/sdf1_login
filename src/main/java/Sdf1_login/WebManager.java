@@ -4673,13 +4673,18 @@ public class WebManager {
                     org.bukkit.BanEntry<?> pulled = banList.addBan(target, reason,
                             expire > 0 ? new java.util.Date(expire) : null, source);
                     long created = longOf(row.get("created"));
-                    if (pulled != null && created > 0) {
-                        pulled.setCreated(new java.util.Date(created));
-                        // ★ 第57批续22续: setCreated 只改内存对象，Bukkit BanList 无 updateBan API。
-                        //   banned-players.json 里保留的是 addBan 即当前时间，
-                        //   BanBroadcastManager 读文件 → 封禁播报全员时间混乱。
-                        //   直接改写文件持久化真实创建时间。
-                        persistBanCreatedToFile(target, created);
+                    if (pulled != null) {
+                        // ★ 第114批根治：created 必须「始终」持久化，不再 `created > 0` 才写。
+                        //   旧代码 `if (pulled != null && created > 0)` 漏掉 PHP 侧 created_time=0
+                        //   的老玩家（created 从未被回填过的那批）→ 文件 created 停在 addBan 的
+                        //   当前时间（2026-10-27 21:53:31 / 09-27 21:53:31 两个批次戳）→ 封禁播报
+                        //   全员时间错乱。
+                        //   PHP 侧 created_time 缺省(0)时，用 addBan 的真实创建时间兜底
+                        //   （vanilla addBan 默认 created=now，此刻 now 即真实创建时刻），
+                        //   至少保证不再被后续每轮对账再刷成「新的当天」。
+                        long createdMs = created > 0 ? created : System.currentTimeMillis();
+                        pulled.setCreated(new java.util.Date(createdMs));
+                        persistBanCreatedToFile(target, createdMs);
                     }
                     plugin.getLogger().info("[对账] 已收回 Web 端封禁: " + (isIp ? "IP " : "") + target);
                     return true;
@@ -5423,9 +5428,16 @@ public class WebManager {
                 if (el == null || !el.isJsonObject()) continue;
                 com.google.gson.JsonObject o = el.getAsJsonObject();
                 String name = o.has("name") ? o.get("name").getAsString() : "";
-                if (name.equals(target)) {
-                    // Gson JsonPrimitive 无 Date 构造器，用 SimpleDateFormat 格式化为 ISO-8601
-                    String isoTs = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.ROOT)
+                String uuid = o.has("uuid") ? o.get("uuid").getAsString() : "";
+                // ★ 第114批：name 匹配（NAME 封禁）；name 为空时退而用 uuid（IP/离线场景）
+                boolean match = name.equals(target) || (name.isEmpty() && uuid.equals(target));
+                if (match) {
+                    // ★ 第114批根治：格式必须与 vanilla BanListEntry.DATE_FORMAT 逐字一致
+                    //   （"yyyy-MM-dd HH:mm:ss Z"，默认时区，服务端 Asia/Shanghai 渲染成 +0800）。
+                    //   旧实现硬编码 'Z'(UTC) 而默认时区是 +0800，会写成
+                    //   "2026-10-27 21:53:31 Z" —— 与文件里其余条目的 "+0800" 矛盾，
+                    //   且 BanBroadcastManager 按 vanilla 格式解析会读错 8 小时。
+                    String isoTs = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.ROOT)
                             .format(new java.util.Date(createdMs));
                     o.add("created", new com.google.gson.JsonPrimitive(isoTs));
                     changed = true;
