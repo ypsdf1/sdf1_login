@@ -715,6 +715,36 @@ public class PVPArenaManager implements Listener {
             "ENDERMAN", "WITHER"
     ));
 
+    /**
+     * ★ 第123批再续11：PVP 场地中立生物清单（狼/铁傀儡/蜜蜂/狐狸/熊猫/兔子/猫/猪等）。
+     * 这些生物平时中立不清理；一旦被玩家攻击转为敌对（带仇恨目标）就即时剔除，
+     * 避免玩家误打中立生物后它反追玩家（PVP 场地里中立生物本就不该有威胁）。
+     */
+    private static final Set<String> PVP_NEUTRAL_TYPES = new HashSet<>(Arrays.asList(
+            "WOLF", "IRON_GOLEM", "BEE", "FOX", "PANDA", "RABBIT", "CAT", "OCELOT"
+    ));
+
+    /**
+     * 判定一个实体是否该被 PVP 和平清理：
+     * ① 纯敌对生物（类型在 PVP_HOSTILE_TYPES）→ 一律清；
+     * ② 中立生物（类型在 PVP_NEUTRAL_TYPES）且当前处于敌对状态 → 清。
+     * 敌对状态判据：Mob 带仇恨目标（getTargetEntity 非空）或被玩家/实体仇恨
+     * （Paper 26.3：Mob#getTargetEntity 返回 HumanEntity；驯服过的狼 target 为空不动）。
+     */
+    private boolean shouldRemoveForPeaceful(World w, Entity ent) {
+        if (ent == null || ent instanceof Player) return false;
+        if (PVP_HOSTILE_TYPES.contains(ent.getType().name())) return true;
+        // 中立生物：仅在转敌对时清
+        if (PVP_NEUTRAL_TYPES.contains(ent.getType().name())) {
+            if (ent instanceof org.bukkit.entity.Mob) {
+                org.bukkit.entity.Mob mob = (org.bukkit.entity.Mob) ent;
+                // 带仇恨目标（被玩家攻击后锁定目标，32 格内）→ 敌对，剔除
+                if (mob.getTargetEntity(32) != null) return true;
+            }
+        }
+        return false;
+    }
+
     private void startPeacefulMobCleanupTask() {
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             try {
@@ -723,7 +753,7 @@ public class PVPArenaManager implements Listener {
                 final double RADIUS = 32.0;
                 for (Player p : w.getPlayers()) {
                     for (Entity ent : w.getNearbyEntities(p.getLocation(), RADIUS, RADIUS, RADIUS)) {
-                        if (PVP_HOSTILE_TYPES.contains(ent.getType().name())) {
+                        if (shouldRemoveForPeaceful(w, ent)) {
                             ent.remove();
                         }
                     }

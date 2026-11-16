@@ -7119,9 +7119,22 @@ public class Main extends JavaPlugin
                             + " IP=" + chatFilter.extractIpAddresses(text));
                     return;
                 }
-                if (!chatFilter.extractUrls(text).isEmpty()) {
-                    getLogger().info("[机翻调度] 闸3含URL→跳过 玩家=" + p.getName()
-                            + " URL=" + chatFilter.extractUrls(text));
+                // ★ 第123批再续11：URL 闸只拦「真正会被 onChat 拦截的 URL」（显式协议:// 或
+                //   命中非法域名后缀），裸域名 token 误判（如 "myself. It" 被点分隔支匹配成
+                //   "myself.it"，it=意大利 ccTLD 在 illegal_domains.txt 里）不再静默吞掉整句翻译。
+                //   判据：extractUrls 结果里存在 shouldBlockUrl==true 的才拦；
+                //   白名单/合法/纯误判的裸 token 放行机翻。
+                List<String> urlsFound = chatFilter.extractUrls(text);
+                boolean hasBlockingUrl = false;
+                for (String u : urlsFound) {
+                    if (u.contains("://") || chatFilter.shouldBlockUrl(u)) {
+                        hasBlockingUrl = true;
+                        break;
+                    }
+                }
+                if (hasBlockingUrl) {
+                    getLogger().info("[机翻调度] 闸3含真URL→跳过 玩家=" + p.getName()
+                            + " URL=" + urlsFound);
                     return;
                 }
             }
