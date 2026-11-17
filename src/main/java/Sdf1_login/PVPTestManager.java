@@ -812,6 +812,17 @@ public class PVPTestManager implements Listener {
     }
 
     /**
+     * ★ 第124批续21：退场传送目标统一口径——优先玩家床(出生点)，无床则回主世界出生点兜底。
+     *   用户定调：「退场应当优先退玩家出生点，世界出生点兜底」。
+     *   handleBack/leaveTest/onRespawn/onPlayerJoin/选装GUI遣返 全部走这里，避免各自写死世界出生点。
+     */
+    private Location getBedOrSpawnLocation(Player p) {
+        Location bed = p.getBedSpawnLocation();
+        if (bed != null) return bed;
+        return Bukkit.getWorlds().get(0).getSpawnLocation();
+    }
+
+    /**
      * 返回出生点(床)：若在测试场则先清理并还原背包，再传送至床(无床则主世界出生点)。
      * 供可点击超链接 /pvp back 调用。
      */
@@ -830,8 +841,7 @@ public class PVPTestManager implements Listener {
             checkAllLeft();
         }
         Location bed = p.getBedSpawnLocation();
-        World main = Bukkit.getWorlds().get(0);
-        Location dest = (bed != null) ? bed : main.getSpawnLocation();
+        Location dest = getBedOrSpawnLocation(p);
         p.teleport(dest);
         if (bed != null) {
             p.sendMessage("§a§l[PVP测试] 已传送回你的床(出生点)");
@@ -923,8 +933,7 @@ public class PVPTestManager implements Listener {
         chosenEquip.remove(p.getUniqueId());
         pendingRespawn.remove(p.getUniqueId());
         restoreInventory(p);
-        World main = Bukkit.getWorlds().get(0);
-        p.teleport(main.getSpawnLocation());
+        p.teleport(getBedOrSpawnLocation(p)); // ★ 续21：床优先，世界出生点兜底
         p.sendMessage("§a§l[PVP测试] 已离开测试场，背包已还原");
         checkAllLeft();
     }
@@ -1174,8 +1183,7 @@ public class PVPTestManager implements Listener {
         chosenDiff.remove(uid);
         chosenEquip.remove(uid);
         pendingRespawn.remove(uid);
-        World main = Bukkit.getWorlds().get(0);
-        e.setRespawnLocation(main.getSpawnLocation());
+        e.setRespawnLocation(getBedOrSpawnLocation(p)); // ★ 续21：床优先，世界出生点兜底
         // 复活瞬间立即还原原背包，杜绝利用快速重进保留/携带测试场装备
         restoreInventory(p);
         checkAllLeft();
@@ -1222,9 +1230,8 @@ public class PVPTestManager implements Listener {
         pendingRespawn.remove(uid);
 
         if (inTestWorld) {
-            World main = Bukkit.getWorlds().get(0);
-            p.teleport(main.getSpawnLocation());
-            p.sendMessage("§c§l[PVP测试] 检测到你在测试场非正常断线，已送你回主世界并恢复背包");
+            p.teleport(getBedOrSpawnLocation(p)); // ★ 续21：床优先，世界出生点兜底
+            p.sendMessage("§c§l[PVP测试] 检测到你在测试场非正常断线，已送你回出生点并恢复背包");
         }
         checkAllLeft();
     }
@@ -1267,12 +1274,11 @@ public class PVPTestManager implements Listener {
         int count = guiCloseCount.getOrDefault(uid, 0) + 1;
         guiCloseCount.put(uid, count);
         if (count >= 2) {
-            // 遣返主世界
+            // 遣返（★续21：床优先，世界出生点兜底）
             pendingEquipSelect.remove(uid);
             guiCloseCount.remove(uid);
-            World main = Bukkit.getWorlds().get(0);
-            p.teleport(main.getSpawnLocation());
-            p.sendMessage("§c§l[PVP测试] 你多次关闭选装界面，已被遣返主世界。");
+            p.teleport(getBedOrSpawnLocation(p));
+            p.sendMessage("§c§l[PVP测试] 你多次关闭选装界面，已被遣返出生点。");
         } else {
             p.sendMessage("§e§l[PVP测试] 还需选择装备！再关闭 " + (2 - count) + " 次将被遣返。");
         }

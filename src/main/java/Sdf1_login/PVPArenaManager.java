@@ -2218,7 +2218,14 @@ public class PVPArenaManager implements Listener {
         Player player = (Player) event.getEntity();
         String name = player.getName();
         // 在PVP世界中但未确认装备 → 取消所有伤害
-        if (inPVPArena.contains(name) && !equipmentConfirmed.contains(name)) {
+        // ★ 第124批续21：pvp_test（PVPTestManager 固定靶场）排除在外——靶场是「练习生物打玩家」
+        //   的专属场景，伤害完全交给 PVPTestManager 的固定伤害逻辑；若此处也对靶场取消，
+        //   玩家操作的是 PVPTestManager 的练习 GUI（非 PVP 选装 GUI），PVP 侧 equipmentConfirmed
+        //   恒 false，会把练习生物对玩家的伤害也全取消 → 敌对生物打不到玩家、kill 不了。
+        World curWorld = player.getWorld();
+        boolean inTestWorld = curWorld != null
+                && curWorld.getName().equals(PVPTestManager.PVP_TEST_WORLD_NAME);
+        if (inPVPArena.contains(name) && !equipmentConfirmed.contains(name) && !inTestWorld) {
             event.setCancelled(true);
         }
 
