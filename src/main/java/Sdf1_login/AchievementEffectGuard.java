@@ -402,10 +402,17 @@ public class AchievementEffectGuard implements Listener {
                 Bukkit.getScheduler().runTaskLater(plugin,
                         () -> armorRevokeCooldown.remove(p.getUniqueId() + ":" + key), 1200L);
             }
-            revokeAll(p, key, "PVP世界穿着插件发放装备触发装备成就");
-            // grant 阶段进度未 done 是常态，revokeAll 的 isDone 判会拦住 →
-            // 直接撤当前 criterion + 延迟 1/2/3 tick 三连重撤（覆盖原版异步重授窗口）
-            revokeCriterionNow(p, key, event.getCriterion(), "grant 阶段直接撤当前 criterion");
+            // ★ 第124批续3：grant 路径不再走 revokeAll（其 isDone 拦截已失效）——
+            //   生产存档实锤：上一轮撤销链把 obtain_armor 的 criteria 撤空后，
+            //   原版写盘时把 done=false 的空条目整个丢弃，成就从存档消失。
+            //   条目消失 → isDone 永远 false → revokeAll 的 isDone 拦截形同虚设 →
+            //   装备一发放 Done 事件无条件 suppressAndRevoke → 手打成就永远回不来
+            //   （玩家进度面板显示完成、服务端读空 的恶性循环实锤）。
+            //   修复：grant 阶段只撤当前 criterion（与 Done 路径 revokeCriterionNow
+            //   同语义，不做 isDone 判）——插件装备给一次 criterion 就 award 一次、
+            //   撤一次；手打成就的 criterion 早已 awarded 且不在装备触发链上，
+            //   revokeCriteria 对不存在的 criterion 无害返回 false，天然免疫。
+            revokeCriterionNow(p, key, event.getCriterion(), "grant 阶段直接撤当前 criterion（跳过 revokeAll 的 isDone 拦截——存档条目已被上一轮撤销链清空，isDone 恒 false 失效）");
         }
     }
 
@@ -633,6 +640,11 @@ public class AchievementEffectGuard implements Listener {
      *
      * <p>用 {@code revokeCriteria} 逐条撤，而不是只撤当前触发的那个 criterion——
      * 两条成就都只有 {@code all_effects} 一个 criterion，撤它即可让整条回到未完成。</p>
+     *
+     * <p>★ 第124批续3：本方法的 isDone 拦截在「存档条目被清空的成就」上已失效——
+     * 生产实锤 obtain_armor 的条目被上一轮撤销链写丢后，isDone 恒返回 false，
+     * 拦截形同虚设（grant 路径已改为只走 revokeCriterionNow 不再调本方法）。
+     * 药水两条与高频率定时器路径仍用本方法（其条目通常完好，isDone 拦截有效）。</p>
      */
     private void revokeAll(Player p, String advKey, String reason) {
         Advancement adv = resolveAdvancement(advKey);
