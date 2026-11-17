@@ -90,6 +90,10 @@ public class PVPTestManager implements Listener {
     /** ★ GUI关闭次数追踪：玩家关闭选装GUI的次数（≥2次遣返出生点） */
     private final Map<UUID, Integer> guiCloseCount = new HashMap<>();
     private final Map<UUID, InventoryBackup> inventoryBackups = new HashMap<>();
+    /** ★ 第124批续22：背包已被 PVPArenaManager 清空（进场时检测到全空）→ 自身不备份、还原也不动背包，
+     *   交给 PVPArenaManager 的 DB 备份还原真实进场前背包，防止 PVPTestManager 把「PVP 清空后的空背包」
+     *   当成自己的备份还原（用户「又还了个空背包」的根因）。 */
+    private final Set<UUID> inventoryOwnedByPvp = new HashSet<>();
 
     private final Random rand = new Random();
 
@@ -954,6 +958,17 @@ public class PVPTestManager implements Listener {
     // ==================== 背包备份/还原 ====================
 
     private void backupInventory(Player p) {
+        // ★ 第124批续22：进场时背包若全空（已被 PVPArenaManager 清空），说明真实背包已被 PVP 系统
+        //   备份到 DB（按玩家名），PVPTestManager 绝不能再备份这份「空背包」当自己的还原源——
+        //   否则死亡/退出时 PVPTestManager 还原空背包 → 用户「又还了个空背包」。
+        //   改：标记 inventoryOwnedByPvp，自身不备份；还原时交给 PVP 系统（DB 真实备份）。
+        boolean allEmpty = isInventoryEmpty(p);
+        if (allEmpty) {
+            inventoryOwnedByPvp.add(p.getUniqueId());
+            plugin.getLogger().info("[PVP测试] 玩家 " + p.getName() + " 进场背包为空（已被PVP系统备份清空），"
+                    + "背包还原交由 PVP 系统 DB 备份，本系统不重复备份空背包");
+            return;
+        }
         inventoryBackups.put(p.getUniqueId(), new InventoryBackup(
                 p.getInventory().getContents().clone(),
                 p.getInventory().getArmorContents().clone(),
@@ -963,7 +978,54 @@ public class PVPTestManager implements Listener {
         plugin.getLogger().info("[PVP测试] 已备份玩家 " + p.getName() + " 的背包");
     }
 
+    /** 背包是否全空（主背包+盔甲+副手+经验全 0） */
+    private boolean isInventoryEmpty(Player p) {
+        for (ItemStack it : p.getInventory().getContents()) if (it != null) return false;
+        for (ItemStack it : p.getInventory().getArmorContents()) if (it != null) return false;
+        if (p.getInventory().getItemInOffHand() != null) return false;
+        if (p.getLevel() > 0) return false;
+        return true;
+    }
+
     private void restoreInventory(Player p) {
+        // ★ 第124批续22：背包所有权归 PVP 系统（进场时背包全空、由 PVPArenaManager 备份到 DB）
+        //   → PVPTestManager 绝不能用「空备份」覆盖玩家背包；还原交给 PVPArenaManager.restoreInventory
+        //   （它读 DB 真实进场前备份），这里只清练习生物、不动背包。
+        if (inventoryOwnedByPvp.remove(p.getUniqueId())) {
+            // ★ 续22：背包由 PVP 系统在进场时备份到 DB（按玩家名，真实进场前背包）。
+            //   这里直接读 PVP 系统 DB 备份还原，避免用本系统「空备份」覆盖真实背包。
+            //   还原成功后不删 DB（PVP 系统 forceLeaveArena 会兜底 deletePvpInventoryBackup），
+            //   只回收混入的练习装备（显示名含「练习」），防止练习装备带出主世界。
+            String[] pvpDbBackup = plugin.getDb().getPvpInventoryBackup(p.getName());
+            if (pvpDbBackup != null && pvpDbBackup.length >= 5) {
+                try {
+                    ItemStack[] contents = deserializePvpItems(pvpDbBackup[0]);
+                    ItemStack[] armor = deserializePvpItems(pvpDbBackup[1]);
+                    ItemStack off = deserializePvpItem(pvpDbBackup[2]);
+                    int lvl = Integer.parseInt(pvpDbBackup[3]);
+                    float exp = Float.parseFloat(pvpDbBackup[4]);
+                    p.getInventory().setContents(contents);
+                    p.getInventory().setArmorContents(armor);
+                    p.getInventory().setItemInOffHand(off);
+                    p.setLevel(lvl);
+                    p.setExp(exp);
+                    int reclaimed = 回收PVPSpecialEquip(p);
+                    plugin.getLogger().info("[PVP测试] 玩家 " + p.getName()
+                            + " 背包归PVP系统→读DB真实备份还原"
+                            + (reclaimed > 0 ? "（并回收 " + reclaimed + " 件练习/PVP装备）" : ""));
+                } catch (Exception ex) {
+                    plugin.getLogger().warning("[PVP测试] 玩家 " + p.getName()
+                            + " 读PVP系统DB备份还原失败，回退仅回收练习装备: " + ex);
+                    回收PVPSpecialEquip(p);
+                }
+            } else {
+                // PVP 系统已删 DB 备份（forceLeaveArena 先跑）→ 无法还原真实背包，仅回收练习装备
+                int reclaimed = 回收PVPSpecialEquip(p);
+                plugin.getLogger().warning("[PVP测试] 玩家 " + p.getName()
+                        + " 背包归PVP系统但DB备份已缺失，仅回收 " + reclaimed + " 件练习装备（真实背包需手动备份恢复）");
+            }
+            return;
+        }
         InventoryBackup b = inventoryBackups.remove(p.getUniqueId());
         if (b == null) {
             plugin.getLogger().warning("[PVP测试] 未找到玩家 " + p.getName() + " 的背包备份");
@@ -1016,7 +1078,43 @@ public class PVPTestManager implements Listener {
         return count;
     }
 
-    /** 识别 PVP 专属装备（PVPArenaManager lore 口径）或 PVPTestManager 练习装备（显示名含「练习」） */
+
+        /** ★ 续22：解析 PVP 系统 DB 备份的背包/盔甲字符串（BukkitObjectOutputStream+Base64，PVPArenaManager.serializeItems 格式） */
+    private ItemStack[] deserializePvpItems(String data) {
+        if (data == null || data.isEmpty()) return new ItemStack[0];
+        try {
+            java.io.ByteArrayInputStream bais = new java.io.ByteArrayInputStream(java.util.Base64.getDecoder().decode(data));
+            org.bukkit.util.io.BukkitObjectInputStream ois = new org.bukkit.util.io.BukkitObjectInputStream(bais);
+            int len = ois.readInt();
+            ItemStack[] items = new ItemStack[len];
+            for (int i = 0; i < len; i++) {
+                Object obj = ois.readObject();
+                items[i] = (obj instanceof ItemStack) ? (ItemStack) obj : null;
+            }
+            ois.close();
+            return items;
+        } catch (Exception e) {
+            plugin.getLogger().warning("[PVP测试] PVP系统背包反序列化失败: " + e.getMessage());
+            return new ItemStack[0];
+        }
+    }
+
+    /** ★ 续22：解析 PVP 系统 DB 备份的副手字符串 */
+    private ItemStack deserializePvpItem(String data) {
+        if (data == null || data.isEmpty()) return null;
+        try {
+            java.io.ByteArrayInputStream bais = new java.io.ByteArrayInputStream(java.util.Base64.getDecoder().decode(data));
+            org.bukkit.util.io.BukkitObjectInputStream ois = new org.bukkit.util.io.BukkitObjectInputStream(bais);
+            Object obj = ois.readObject();
+            ois.close();
+            return (obj instanceof ItemStack) ? (ItemStack) obj : null;
+        } catch (Exception e) {
+            plugin.getLogger().warning("[PVP测试] PVP系统副手反序列化失败: " + e.getMessage());
+            return null;
+        }
+    }
+
+        /** 识别 PVP 专属装备（PVPArenaManager lore 口径）或 PVPTestManager 练习装备（显示名含「练习」） */
     private boolean isPVPSpecialItem(ItemStack item) {
         if (item == null) return false;
         ItemMeta meta = item.getItemMeta();
