@@ -1688,6 +1688,16 @@ public class PVPArenaManager implements Listener {
         if (!inPVPArena.contains(playerName)) return;
         if (equipmentConfirmed.contains(playerName)) return;
 
+        // ★ 第124批续4：发放装备前强制重建成就进场快照。
+        //   旧实现靠定时器首次 tick 建快照，但定时器 tick 晚于本方法，
+        //   此刻插件铁盔甲已穿身上、obtain_armor 已 done，快照把插件装备
+        //   触发的新 done 误判为「手打已有」（生产 13:46:05 实锤：新玩家
+        //   0a0b 快照含 obtain_armor）。发放前强制重建，此刻玩家还没穿
+        //   插件装备，快照才是「进场前真实状态」。
+        if (plugin.achievementEffectGuard != null) {
+            plugin.achievementEffectGuard.forceSnapshotBeforeEquip(player);
+        }
+
         // 此时背包已在进入时清空，直接发放PVP装备
         equipFullSet(player);
 

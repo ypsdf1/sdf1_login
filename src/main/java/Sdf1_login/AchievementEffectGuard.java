@@ -755,8 +755,23 @@ public class AchievementEffectGuard implements Listener {
 
     /** 建立进场快照（进 PVP 世界时读一次受管控成就状态），幂等 */
     private void ensurePvpSnapshot(Player p) {
+        ensurePvpSnapshot(p, false);
+    }
+
+    /**
+     * 建立进场快照（进 PVP 世界时读一次受管控成就状态）。
+     *
+     * <p>★ 第124批续4：force=true 时跳过 inPvpWorld 幂等标记直接重建——
+     * 用于「发放装备前强制补建」场景。旧实现只靠定时器首次 tick 触发快照，
+     * 而定时器首次 tick 晚于 confirmEquipment 发放装备（插件铁盔甲已穿身上、
+     * obtain_armor 已 done），快照把插件装备触发的新 done 误判为「手打已有」，
+     * 老玩家/新玩家都被误伤（生产 13:46:05 实锤：新玩家 0a0b 快照含 obtain_armor）。
+     * 修复：confirmEquipment 发放装备前 force=true 补建快照，此刻玩家还没穿
+     * 插件装备，obtain_armor 不可能 done，快照才是「进场前真实状态」。</p>
+     */
+    private void ensurePvpSnapshot(Player p, boolean force) {
         UUID uid = p.getUniqueId();
-        if (inPvpWorld.contains(uid)) return;
+        if (!force && inPvpWorld.contains(uid)) return;
         inPvpWorld.add(uid);
         Set<String> snapshot = new HashSet<>();
         for (String key : allGuardedKeys()) {
@@ -764,7 +779,18 @@ public class AchievementEffectGuard implements Listener {
         }
         pvpPreExisting.put(uid, snapshot);
         plugin.getLogger().info("[成就防作弊] 进场快照 玩家=" + p.getName()
-                + " 已有(手打)成就=" + snapshot + " 监管范围=" + allGuardedKeys());
+                + " 已有(手打)成就=" + snapshot + " 监管范围=" + allGuardedKeys()
+                + (force ? " [强制重建:发放装备前]" : ""));
+    }
+
+    /**
+     * 供 PVPArenaManager 在发放装备前调用：强制建立/重建进场快照。
+     * 此刻玩家尚未穿插件装备，obtain_armor 等装备成就不可能 done，
+     * 快照收录的 done=true 才是真正的手打成就。
+     */
+    public void forceSnapshotBeforeEquip(Player p) {
+        if (p == null || !p.isOnline()) return;
+        ensurePvpSnapshot(p, true);
     }
 
     /** 是否是本守卫管的三条装备成就 */
