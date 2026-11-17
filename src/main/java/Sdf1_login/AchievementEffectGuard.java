@@ -13,8 +13,6 @@ import com.destroystokyo.paper.event.player.PlayerAdvancementCriterionGrantEvent
 import org.bukkit.event.player.PlayerAdvancementDoneEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
-import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 
@@ -93,8 +91,6 @@ public class AchievementEffectGuard implements Listener {
     /** 三条装备成就（只撤销这三条；瞄准目标等其它成就不碰） */
     private static final List<String> ARMOR_ADV_KEYS = List.of(
             ADV_OBTAIN_ARMOR, ADV_SHINY_GEAR, ADV_NETHERITE);
-    /** 插件发放装备的 lore 标记（与 PVPArenaManager.PVP_ITEM_MARKER 同值） */
-    private static final String PVP_ITEM_MARKER = "§8§o[PVP竞技场专属]";
     /** 已撤销过的 (玩家UUID:成就key)，避免同玩家同成就重复刷日志/刷提示（不同成就不互拦） */
     private final Set<String> revokedLogged = new HashSet<>();
     /** 装备成就撤销冷却（玩家UUID:成就key → 10 秒内同成就不再重复处理，扼制连刷） */
@@ -145,6 +141,13 @@ public class AchievementEffectGuard implements Listener {
      * 高频无条件清理」）：进 PVP 竞技场时读一次 5 条受管控成就，进场前已 done 的
      * （老玩家手打过）记入进场快照 pvpPreExisting、永久不碰；进场前未 done 的
      * （插件给的）由高频定时器「MC 给一次就撤一次」。离开 PVP 世界清空快照。</p>
+     *
+     * <p>★ 第124批续6 无条件撤销口径（用户定调）：
+     * 「撤销无条件撤销，只要玩家没有达成。不管是插件发的，玩家捡的。
+     * 只要含 pvp 标记，且这名玩家加入竞技场之前（不论公开、私人）没有这个成就，
+     * 就对着他挂高频定时器，每秒撤销成就。」
+     * 监管前提只剩「有进场快照」：快照在就一直每秒撤，不再要求穿插件装备、
+     * 不再区分装备来源（发的/捡的/手穿的都撤）。</p>
      */
     private void startHighFrequencyRevokeTimer() {
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
@@ -162,33 +165,37 @@ public class AchievementEffectGuard implements Listener {
     }
 
     /**
-     * 定时器单玩家判定（★ 第123批再续12 进场快照方案）：
+     * 定时器单玩家判定（★ 第124批续6 无条件撤销）：
      *
-     * <p>用户定调：「玩家加入竞技场时，读一次成就，已有→跳过，若无→保持现状，
-     * 高频无条件清理」。判定基准是<b>进入 PVP 竞技场那一刻</b>的成就状态，不是
-     * 「是否手打过」——老玩家进服前早已手打拿全，进场时成就 done=true → 进快照 →
-     * 永久不碰；新玩家/没成就的进场时 done=false → 不在快照 → 高频无条件清。
-     * 离开 PVP 世界即清空快照，下次再进重新读。</p>
+     * <p>用户定调：「撤销无条件撤销，只要玩家没有达成。不管是插件发的，玩家捡的。
+     * 只要含 pvp 标记，且这名玩家加入竞技场之前（不论公开、私人）没有这个成就，
+     * 就对着他挂高频定时器，每秒撤销成就。」</p>
+     *
+     * <p>判定基准只剩一条：<b>加入竞技场时读一次受管控成就（5 条），done=true 的记入
+     * 进场快照 pvpPreExisting 永久跳过（手打过的）；done=false 的由高频定时器每秒
+     * 无条件撤销</b>——不再要求「穿插件装备」（玩家捡的/手动穿的都覆盖），不再要求
+     * 「当前在 PVP 世界」（快照在就一直监管，直到玩家手打达成或离开竞技场清快照）。
+     * 药水 2 条与装备 3 条同口径：进场前没有的，一律高频清。</p>
      */
     private void tickPlayer(Player p) {
         UUID uid = p.getUniqueId();
-        if (isPVPWorld(p)) {
-            // 首次进入 PVP 世界：读一次 5 条受管控成就，done=true 的记入「进场前已有」快照
-            ensurePvpSnapshot(p);
-            // 监管前提：PVP 世界 + 穿插件装备（用户定调：穿了装备直接打）
-            if (!isWearingPVPEquipment(p)) return;
-            Set<String> preExisting = pvpPreExisting.get(uid);
-            if (preExisting == null) preExisting = java.util.Collections.emptySet();
-            // 高频清理：只清「进场前没有」的受管控成就（插件给的）；进场前已有的跳过
-            for (String key : allGuardedKeys()) {
-                if (preExisting.contains(key)) continue;      // 进场前已有（手打过）→ 不碰
-                if (!isDone(p, key)) continue;                 // 未完成 → 无可撤
-                revokeAll(p, key, "高频定时器：PVP世界穿插件装备，进场前未获得的成就被重授");
-            }
-        } else {
+        // ★ 第124批续7：只监管「已加入竞技场」的玩家（快照存在 = 加入竞技场那一刻
+        //   已建快照）。玩家离开竞技场但还在 pvp_ 世界（如被弹回竞技场边缘世界）时，
+        //   不建快照就不监管，避免误撤。
+        if (!pvpPreExisting.containsKey(uid)) return;
+        if (!isPVPWorld(p)) {
             // 离开 PVP 世界：重置快照与在场所标记，下次再进重新读一次
             inPvpWorld.remove(uid);
             pvpPreExisting.remove(uid);
+            return;
+        }
+        Set<String> preExisting = pvpPreExisting.get(uid);
+        if (preExisting == null) return;
+        // ★ 无条件清理：只清「进场前没有」的受管控成就；不管成就怎么来的
+        //   （插件发的装备、场内捡的、手动穿的、药水效果触发的），只要进场前没手打过就撤
+        for (String key : allGuardedKeys()) {
+            if (preExisting.contains(key)) continue;      // 进场前已有（手打过）→ 不碰
+            revokeAll(p, key, "高频定时器无条件撤销：进场前未获得的成就（插件发的/捡的/手穿的装备或药水触发的都撤）");
         }
     }
 
@@ -374,18 +381,18 @@ public class AchievementEffectGuard implements Listener {
             }
             return;
         }
-        // ② 装备类三条（第123批新增）：PVP 世界 + 穿插件装备才撤
+        // ② 装备类三条（第123批新增）：有进场快照且快照没有该成就 → 撤
+        //   ★ 第124批续6 无条件撤销口径：不再要求「PVP 世界 + 穿插件装备」——
+        //     玩家手动穿脱插件装备一次、或在场内捡一套插件装备穿，只要进场前
+        //     没达成过该成就，grant 阶段照样撤（定时器每秒兜底，grant 只是压当场）。
         if (isGuardedArmorAdvancement(key)) {
-            if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
-            // ★ 第124批：grant 路径也必须尊重「进场快照」——老玩家手打过的成就
-            //   （进场时 done=true 已记入 pvpPreExisting）绝不撤。原实现只查
-            //   isPVPWorld+isWearingPVPEquipment，老玩家穿插件装备时 criterion
-            //   被原版重授 → grant 路径 revokeAll → 手打成就被误吊销（用户实锤）。
+            // ★ grant 路径尊重「进场快照」——老玩家手打过的成就
+            //   （进场时 done=true 已记入 pvpPreExisting）绝不撤。
             //   快照未建（插件重启/事件先于定时器）→ 现场补建一次，保证手打成就不被误撤。
             if (!pvpPreExisting.containsKey(p.getUniqueId())) {
                 ensurePvpSnapshot(p);
             }
-            // ★ 第124批续1：事件 key 带 minecraft: 前缀，快照存短 key，
+            // ★ 事件 key 带 minecraft: 前缀，快照存短 key，
             //   contains 前必须归一化——否则永远不命中，快照检查形同虚设，
             //   老玩家手打成就被误撤（生产 20:51/21:39 实锤）。
             String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
@@ -483,17 +490,17 @@ public class AchievementEffectGuard implements Listener {
             }
             return;
         }
-        // 装备类三条：PVP 世界 + 穿插件装备 → 压制播报 + 尽力撤销（60秒冷却防抖）
+        // 装备类三条：有进场快照且快照没有该成就 → 压制播报 + 尽力撤销（60秒冷却防抖）
+        //   ★ 第124批续6 无条件撤销口径：不再要求「PVP 世界 + 穿插件装备」。
         if (isGuardedArmorAdvancement(key)) {
-            if (!isPVPWorld(p) || !isWearingPVPEquipment(p)) return;
-            // ★ 第124批：Done 路径同样尊重「进场快照」——老玩家手打过的成就
+            // ★ Done 路径同样尊重「进场快照」——老玩家手打过的成就
             //   （进场时已记入 pvpPreExisting）绝不撤。原实现漏查快照，
             //   老玩家穿插件装备触发 Done → suppressAndRevoke 把手打成就误撤。
             //   快照未建（插件重启/事件先于定时器）→ 现场补建一次。
             if (!pvpPreExisting.containsKey(p.getUniqueId())) {
                 ensurePvpSnapshot(p);
             }
-            // ★ 第124批续1：同 grant 路径，事件 key 带前缀，快照存短 key，
+            // ★ 同 grant 路径，事件 key 带前缀，快照存短 key，
             //   contains 前先归一化，否则老玩家手打成就必被误撤。
             String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
             if (pvpPreExisting.getOrDefault(p.getUniqueId(), java.util.Collections.emptySet()).contains(plainKey)) {
@@ -507,7 +514,7 @@ public class AchievementEffectGuard implements Listener {
             }
             Bukkit.getScheduler().runTaskLater(plugin,
                     () -> armorRevokeCooldown.remove(p.getUniqueId() + ":" + key), 1200L);
-            suppressAndRevoke(event, p, key, "PVP世界穿着插件发放装备触发装备成就");
+            suppressAndRevoke(event, p, key, "无条件撤销：进场前未获得的装备成就（插件发的/捡的/手穿的装备触发的都撤）");
         }
     }
 
@@ -630,41 +637,38 @@ public class AchievementEffectGuard implements Listener {
     }
 
     /**
-     * 撤销一条受管控成就的全部条件。
+     * 撤销一条受管控成就的全部条件（★ 第124批续6：无条件撤销）。
      *
-     * <p>★ 用户定调（第123批）：「先读一次玩家已获得的成就，有就不管，没有才吊销。」
-     * 本方法先读 {@link AdvancementProgress#isDone()}：已完成（已获得）才走撤销；
-     * 未完成（从未获得）直接 return 绝不动——不会去撤一个不存在的成就。
-     * 第123批再续2 起撤销主战场在 Done 事件（触发时 isDone 必为 true），
-     * grant 阶段调用时进度未 done 会被本判拦住、由 Done 兜底，双保险。</p>
+     * <p>用户定调：「撤销无条件撤销，只要玩家没有达成。不管是插件发的，玩家捡的。
+     * 只要含 pvp 标记，且这名玩家加入竞技场之前（不论公开、私人）没有这个成就，
+     * 就对着他挂高频定时器，每秒撤销成就。」</p>
      *
-     * <p>用 {@code revokeCriteria} 逐条撤，而不是只撤当前触发的那个 criterion——
-     * 两条成就都只有 {@code all_effects} 一个 criterion，撤它即可让整条回到未完成。</p>
+     * <p>★ 不再做 isDone 拦截：生产实锤 obtain_armor 条目被上一轮撤销链写丢后
+     * isDone 恒 false（第124批续3），拦截形同虚设；且「只要没达成就撤」的语义
+     * 要求未 done 时也撤（防止原版同 tick 重授把 criterion 重新 award 成 done）。
+     * 本方法对 awarded 与 remaining 两类 criterion 都撤——awarded 撤掉回到未完成，
+     * remaining 撤掉无害（返回 false），双保险覆盖「条目被写丢后 isDone 恒 false」
+     * 与「同 tick 重授」两种实锤场景。</p>
      *
-     * <p>★ 第124批续3：本方法的 isDone 拦截在「存档条目被清空的成就」上已失效——
-     * 生产实锤 obtain_armor 的条目被上一轮撤销链写丢后，isDone 恒返回 false，
-     * 拦截形同虚设（grant 路径已改为只走 revokeCriterionNow 不再调本方法）。
-     * 药水两条与高频率定时器路径仍用本方法（其条目通常完好，isDone 拦截有效）。</p>
+     * <p>★ 手打成就不撤的最终防线在调用方：grant/done/tick 三条路径都先查
+     * pvpPreExisting 快照，快照里有（进场前 done=true = 手打过）直接 return，
+     * 根本不进本方法。本方法只负责「快照没有 = 插件可撤」的成就。</p>
      */
     private void revokeAll(Player p, String advKey, String reason) {
         Advancement adv = resolveAdvancement(advKey);
         if (adv == null) return;
 
         AdvancementProgress progress = p.getAdvancementProgress(adv);
-        // ★ 先读已获得状态：isDone()=玩家确实已获得该成就 → 才撤；否则不动
         if (progress == null) return;
-        if (!progress.isDone()) return;   // 未获得的不动
 
-        Set<String> remaining = new HashSet<>(progress.getRemainingCriteria());
         int revoked = 0;
-        for (String crit : progress.getAwardedCriteria()) {
+        // ① 撤已 awarded 的 criterion（让 done 回到 false）
+        for (String crit : new java.util.ArrayList<>(progress.getAwardedCriteria())) {
             if (progress.revokeCriteria(crit)) revoked++;
         }
-        // 少数情况 revokeCriteria 返回 false（条件本来就不成立），补一次兜底
-        if (revoked == 0 && !remaining.isEmpty()) {
-            for (String crit : progress.getRemainingCriteria()) {
-                remaining.remove(crit);
-            }
+        // ② 兜底：remaining 里的 criterion 也撤一次（awarded 读取可能滞后于原版重授）
+        for (String crit : new java.util.ArrayList<>(progress.getRemainingCriteria())) {
+            progress.revokeCriteria(crit);
         }
 
         if (revokedLogged.add(p.getUniqueId() + ":" + advKey)) {
@@ -672,7 +676,7 @@ public class AchievementEffectGuard implements Listener {
                     + " 玩家=" + p.getName()
                     + " 原因=" + reason
                     + " 撤销条件数=" + revoked
-                    + "（领地/PVP竞技世界赋予的效果或装备不计入手打；这两条成就必须手打）");
+                    + "（无条件撤销：进场前未获得的成就，插件发的/捡的/手穿的装备或药水触发的都撤）");
             // ★ 第123批：最小化信息透露——玩家提示不出现「插件」二字、不提标记/判定机制，
             //   只说成就被吊销+请后期手打；技术细节只留服务端日志。
             // ★ 第123批再续2：0 信任模式——不要求玩家做任何操作，撤销由服务端自动完成；
@@ -727,11 +731,13 @@ public class AchievementEffectGuard implements Listener {
     // ==================== 装备类成就防作弊（第123批） ====================
 
     /**
-     * 进服复核（装备线）：PVP 世界 + 穿插件装备 + 三条装备成就已完成 → 撤销。
+     * 进服复核（无条件撤销口径）：有进场快照且快照没有的受管控成就已完成 → 撤销。
      * 覆盖 grant 事件之外的路径（如插件重启期间发放装备后才进的服）。
+     *   ★ 第124批续6：不再要求「穿插件装备」——只要快照没有（进场前没手打过），
+     *     不管成就怎么来的都撤。
      */
     private void checkArmorAndRevokeOnJoin(Player p) {
-        // ★ 第123批再续12：进服复核同样尊重「进场快照」——在 PVP 世界且快照未建则先建
+        // ★ 进服复核同样尊重「进场快照」——在 PVP 世界且快照未建则先建
         //   （读一次进场前成就状态），只清「进场前未获得」的成就，老玩家手打过的不碰。
         UUID uid = p.getUniqueId();
         if (!isPVPWorld(p)) return;
@@ -743,13 +749,11 @@ public class AchievementEffectGuard implements Listener {
             }
             pvpPreExisting.put(uid, snapshot);
         }
-        if (!isWearingPVPEquipment(p)) return;
         Set<String> preExisting = pvpPreExisting.get(uid);
-        if (preExisting == null) preExisting = java.util.Collections.emptySet();
+        if (preExisting == null) return;
         for (String key : allGuardedKeys()) {
             if (preExisting.contains(key)) continue;      // 进场前已有（手打过）→ 不碰
-            if (!isDone(p, key)) continue;                 // 未完成 → 无可撤
-            revokeAll(p, key, "进服复核：PVP世界穿插件装备，进场前未获得的成就被重授");
+            revokeAll(p, key, "进服复核无条件撤销：进场前未获得的成就被重授");
         }
     }
 
@@ -784,13 +788,18 @@ public class AchievementEffectGuard implements Listener {
     }
 
     /**
-     * 供 PVPArenaManager 在发放装备前调用：强制建立/重建进场快照。
-     * 此刻玩家尚未穿插件装备，obtain_armor 等装备成就不可能 done，
-     * 快照收录的 done=true 才是真正的手打成就。
+     * 供 PVPArenaManager 在加入竞技场那一刻调用：建立进场快照（幂等）。
+     *
+     * <p>★ 第124批续7：不再 force=true 强制重建。用户定调「哪怕上一秒刚完成成就，
+     * 下一秒加竞技场，他都不应该被定时器打中」——快照必须保留加入竞技场那一刻
+     * 读取的真实状态。旧实现（续4）在 confirmEquipment 发放装备前强制重建，会抹掉
+     * 「进场后→发放前」这段窗口里玩家自己手打完成的成就（obtain_armor 刚 done 就被
+     * 重建快照记成「手打已有」→ 定时器永不撤 → 作弊漏洞）。现在快照只在
+     * onPlayerEnterPVPWorld 首次进入时建一次，此后不再重建。</p>
      */
     public void forceSnapshotBeforeEquip(Player p) {
         if (p == null || !p.isOnline()) return;
-        ensurePvpSnapshot(p, true);
+        ensurePvpSnapshot(p, false);
     }
 
     /** 是否是本守卫管的三条装备成就 */
@@ -798,24 +807,6 @@ public class AchievementEffectGuard implements Listener {
         if (key == null) return false;
         String plain = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
         return ARMOR_ADV_KEYS.contains(plain);
-    }
-
-    /** 身上穿着插件发放的护甲（任意一件 lore 带 [PVP竞技场专属] 标记） */
-    private boolean isWearingPVPEquipment(Player p) {
-        if (p == null) return false;
-        ItemStack[] armor = p.getInventory().getArmorContents();
-        if (armor == null) return false;
-        for (ItemStack piece : armor) {
-            if (piece == null) continue;
-            ItemMeta meta = piece.getItemMeta();
-            if (meta == null) continue;
-            List<String> lore = meta.getLore();
-            if (lore == null) continue;
-            for (String line : lore) {
-                if (line != null && line.contains(PVP_ITEM_MARKER)) return true;
-            }
-        }
-        return false;
     }
 
     /** PVP 世界判定（pvp_arena_* / pvp_test / pvp_private_*，与 PVPArenaManager.isPVPWorld 同口径） */

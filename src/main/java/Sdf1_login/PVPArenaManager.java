@@ -1646,6 +1646,15 @@ public class PVPArenaManager implements Listener {
 
         // 标记进入PVP世界
         inPVPArena.add(playerName);
+        // ★ 第124批续7：加入竞技场那一刻立即读成就进场快照（公开/私人房都走这里）。
+        //   此刻背包未清、玩家未穿插件装备，obtain_armor 等装备成就不可能 done，
+        //   快照收录的 done=true 才是「加入竞技场之前真正手打过的成就」。
+        //   用户定调：「哪怕上一秒刚完成成就，下一秒加竞技场，他都不应该被定时器打中」
+        //   ——快照必须在此刻读，confirmEquipment 不再强制重建（否则会抹掉进场后
+        //   到发放前这段窗口里玩家自己手打的成就）。
+        if (plugin.achievementEffectGuard != null) {
+            plugin.achievementEffectGuard.forceSnapshotBeforeEquip(player);
+        }
         registerPlayerStats(player);
         equipmentConfirmed.remove(playerName);
 
@@ -1688,15 +1697,10 @@ public class PVPArenaManager implements Listener {
         if (!inPVPArena.contains(playerName)) return;
         if (equipmentConfirmed.contains(playerName)) return;
 
-        // ★ 第124批续4：发放装备前强制重建成就进场快照。
-        //   旧实现靠定时器首次 tick 建快照，但定时器 tick 晚于本方法，
-        //   此刻插件铁盔甲已穿身上、obtain_armor 已 done，快照把插件装备
-        //   触发的新 done 误判为「手打已有」（生产 13:46:05 实锤：新玩家
-        //   0a0b 快照含 obtain_armor）。发放前强制重建，此刻玩家还没穿
-        //   插件装备，快照才是「进场前真实状态」。
-        if (plugin.achievementEffectGuard != null) {
-            plugin.achievementEffectGuard.forceSnapshotBeforeEquip(player);
-        }
+        // ★ 第124批续7：快照已在 onPlayerEnterPVPWorld（加入竞技场那一刻）建好，
+        //   此处不再强制重建。续4 的强制重建会抹掉「进场后→发放装备前」这段窗口里
+        //   玩家自己手打完成的成就（用户定调：上一秒刚完成成就、下一秒加竞技场，
+        //   定时器也不应该打中他）——快照必须保留加入竞技场那一刻的真实状态。
 
         // 此时背包已在进入时清空，直接发放PVP装备
         equipFullSet(player);
