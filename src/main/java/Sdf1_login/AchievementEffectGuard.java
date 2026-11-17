@@ -637,18 +637,20 @@ public class AchievementEffectGuard implements Listener {
     }
 
     /**
-     * 撤销一条受管控成就的全部条件（★ 第124批续6：无条件撤销）。
+     * 撤销一条受管控成就的全部条件（★ 第124批续8：已完成才撤 + 条目写丢修复）。
      *
-     * <p>用户定调：「撤销无条件撤销，只要玩家没有达成。不管是插件发的，玩家捡的。
-     * 只要含 pvp 标记，且这名玩家加入竞技场之前（不论公开、私人）没有这个成就，
-     * 就对着他挂高频定时器，每秒撤销成就。」</p>
+     * <p>用户定调（第124批续7）：「哪个没完成就撤销哪个」——已完成（达成过）的才撤，
+     * 未完成的不碰也不播报。第124批续6 去掉 isDone 拦截后，未完成的成就也被「撤销」
+     * 并播报（生产实锤：905 身上只挂 6 个信标效果、从未凑齐 17 种药水，
+     * 「汹涌药水」「你是怎么到这里的？」两条从未完成的成就也收到吊销提示；
+     * 新玩家测试 5 条全撤）。本版恢复 isDone 拦截。</p>
      *
-     * <p>★ 不再做 isDone 拦截：生产实锤 obtain_armor 条目被上一轮撤销链写丢后
-     * isDone 恒 false（第124批续3），拦截形同虚设；且「只要没达成就撤」的语义
-     * 要求未 done 时也撤（防止原版同 tick 重授把 criterion 重新 award 成 done）。
-     * 本方法对 awarded 与 remaining 两类 criterion 都撤——awarded 撤掉回到未完成，
-     * remaining 撤掉无害（返回 false），双保险覆盖「条目被写丢后 isDone 恒 false」
-     * 与「同 tick 重授」两种实锤场景。</p>
+     * <p>★ isDone 拦截的「条目被写丢」例外（第124批续3 实锤的恶性循环）：
+     * 上一轮撤销链把 criteria 撤空后，原版写盘把 done=false 的空条目整个丢弃，
+     * 成就条目从存档消失 → isDone 恒 false → 拦截挡住真撤销 → 作弊漏洞。
+     * 检测：awarded 空 + remaining 空 + advancement 定义的要求 criterion 非空
+     * = 条目被清丢。修复：强制重授予任一 criterion（重建条目）再撤掉，
+     * 让写盘路径能正确把 done=false 的非空条目写回存档。</p>
      *
      * <p>★ 手打成就不撤的最终防线在调用方：grant/done/tick 三条路径都先查
      * pvpPreExisting 快照，快照里有（进场前 done=true = 手打过）直接 return，
@@ -660,6 +662,36 @@ public class AchievementEffectGuard implements Listener {
 
         AdvancementProgress progress = p.getAdvancementProgress(adv);
         if (progress == null) return;
+
+        // ★ 已完成才撤；未完成的不碰也不播报（续6 去掉本判导致未完成成就被误撤误播报）
+        //   例外：条目被上一轮撤销链写丢（awarded+remaining 双空但 advancement 有要求）
+        //   时 isDone 恒 false，必须强制重建条目再撤，否则作弊漏洞（续3 实锤）。
+        if (!progress.isDone()) {
+            boolean awardedEmpty = progress.getAwardedCriteria() == null
+                    || progress.getAwardedCriteria().isEmpty();
+            boolean remainingEmpty = progress.getRemainingCriteria() == null
+                    || progress.getRemainingCriteria().isEmpty();
+            if (!(awardedEmpty && remainingEmpty)) {
+                return;   // 真未完成（remaining 还有内容）→ 不撤不播报
+            }
+            // awarded+remaining 双空 = 条目被写丢 → 强制重授予任一 criterion 重建条目
+            java.util.Collection<String> defs = adv.getCriteria();
+            if (defs == null || defs.isEmpty()) return;   // 无要求 criterion，无法重建
+            String anyCrit = defs.iterator().next();
+            try {
+                progress.awardCriteria(anyCrit);
+            } catch (Throwable t) {
+                plugin.getLogger().warning("[成就防作弊] 条目写丢修复 awardCriteria 失败 key="
+                        + advKey + " crit=" + anyCrit + " 玩家=" + p.getName() + " 异常=" + t);
+                return;
+            }
+            plugin.getLogger().warning("[成就防作弊][诊断] 条目被写丢检测 key=" + advKey
+                    + " 玩家=" + p.getName() + " awarded+remaining 双空，已强制重授予 ["
+                    + anyCrit + "] 重建条目");
+            // 重建后进度对象应已 awarded，走下方正常撤销
+            progress = p.getAdvancementProgress(adv);
+            if (progress == null) return;
+        }
 
         int revoked = 0;
         // ① 撤已 awarded 的 criterion（让 done 回到 false）
@@ -676,7 +708,7 @@ public class AchievementEffectGuard implements Listener {
                     + " 玩家=" + p.getName()
                     + " 原因=" + reason
                     + " 撤销条件数=" + revoked
-                    + "（无条件撤销：进场前未获得的成就，插件发的/捡的/手穿的装备或药水触发的都撤）");
+                    + "（已完成才撤：进场前未获得且已达成的成就被重授/作弊触发）");
             // ★ 第123批：最小化信息透露——玩家提示不出现「插件」二字、不提标记/判定机制，
             //   只说成就被吊销+请后期手打；技术细节只留服务端日志。
             // ★ 第123批再续2：0 信任模式——不要求玩家做任何操作，撤销由服务端自动完成；
