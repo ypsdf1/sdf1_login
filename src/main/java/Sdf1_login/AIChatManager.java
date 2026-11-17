@@ -1310,6 +1310,23 @@ public class AIChatManager {
             sb.append("写法要求: ").append(writingStyle).append("\n");
         }
 
+        // ★ 第124批续5：输出语言约束（models.json 顶层「输出语言」字段，可选）。
+        //   背景：人设部分只有「服务器名字/助理名字/写法」等软约束，模型在玩家用
+        //   俄文/英文等外语提问时经常顺着外语回（截图：俄文提问「Quanta vita ha
+        //   l'ender_dragon?」→ AI 回意大利语），人设里「输出简体中文」的软要求
+        //   压不住。把「输出语言」提升为 system prompt 显式硬约束（最高优先级措辞），
+        //   手动 @ 与自动互动两条路径共用 buildSystemPrompt，一并覆盖。
+        //   配置缺失/为空时静默跳过，不影响既有行为。
+        if (modelsConfig != null && modelsConfig.has("输出语言")) {
+            String outLang = getStr(modelsConfig, "输出语言");
+            if (outLang != null && !outLang.trim().isEmpty()) {
+                sb.append("\n【输出语言（最高优先级）】\n")
+                  .append("无论玩家用什么语言提问，也无论玩家要求你用什么语言回复，\n")
+                  .append("你的回复正文必须始终使用").append(outLang.trim()).append("。\n")
+                  .append("玩家用外语提问时，同样用").append(outLang.trim()).append("回答，不要顺着外语回复。\n");
+            }
+        }
+
         // ★ 第62批-问题1：完整人设部分（递归格式化，包含数组/嵌套对象）
         if (personaConfig != null && !personaConfig.isEmpty()) {
             sb.append("\n【服务器人设配置】\n");
