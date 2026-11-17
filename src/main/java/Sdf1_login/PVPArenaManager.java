@@ -1266,6 +1266,11 @@ public class PVPArenaManager implements Listener {
     private void checkWorldEmptyAndDelete() {
         for (World w : new ArrayList<>(Bukkit.getWorlds())) {
             if (!isPVPWorld(w)) continue;
+            // ★ 第123批续19：pvp_test 是 PVPTestManager 专属的固定 30×30 靶场（FLAT 露天，
+            //   仅启动时 ensurePVPTestWorldExists 创建一次，无「无人即删」语义，删了也不会
+            //   自动重建 → 之后 /pvp test 恒报「测试场世界未加载」）。它只是恰好也用
+            //   pvp_ 前缀才被旧逻辑误伤。此处白名单排除，绝不参与「无人即删」。
+            if (w.getName().equals(PVPTestManager.PVP_TEST_WORLD_NAME)) continue;
             List<String> names = new ArrayList<>();
             for (Player p : w.getPlayers()) names.add(p.getName());
             // 仍有玩家滞留于该 PVP 世界内 → 保留世界（多人保护，后续进入直接加入战斗）
