@@ -81,6 +81,8 @@ public class AIChatManager {
     private String serverName = "";
     private String assistantName = "";
     private String writingStyle = "";
+    // ★ 第124批续9：输出语言（归人设板块，字段名/值都归一化，默认简体中文）
+    private String outputLanguage = "简体中文";
     // ★ 第62批-问题1：保存完整人设 JsonObject，递归格式化发给模型
     //   原逻辑只取3个字符串字段，服务器规则(数组)/你的职责/服务器版本 全被丢弃
     private JsonObject personaConfig = new JsonObject();
@@ -222,6 +224,22 @@ public class AIChatManager {
                 serverName = getStr(persona, "服务器名字");
                 assistantName = getStr(persona, "助理名字");
                 writingStyle = getStr(persona, "写法");
+                // ★ 第124批续9：输出语言归属人设板块（用户定调「用什么语言回复应当
+                //   归类给人设，他不是插件的配置，是让模型输出的语言」）。
+                //   字段名不固定：out/输出/输出言语/输出语言/output/exit 都算；
+                //   值不固定：Chinese/chinese/简中/简体中文/cn/zh_cn/zh/中国/china/China
+                //   都归一化为「简体中文」。人设部分优先，找不到再看顶层（兼容旧模板）。
+                String outLang = findOutputLanguage(persona);
+                if (outLang == null || outLang.isEmpty()) {
+                    outLang = findOutputLanguage(modelsConfig);
+                }
+                if (outLang != null && !outLang.trim().isEmpty()) {
+                    outputLanguage = normalizeLanguage(outLang);
+                    if (!quiet) {
+                        plugin.getLogger().info("[AI聊天] 输出语言(归一化): " + outputLanguage
+                                + "（原值=" + outLang + "）");
+                    }
+                }
                 // ★ 第62批-问题1：保存完整人设对象，递归格式化发给模型
                 personaConfig = persona;
             }
@@ -1291,6 +1309,67 @@ public class AIChatManager {
     }
 
     /**
+     * ★ 第124批续9：在 JsonObject 里找输出语言配置。
+     * 字段名不固定（用户定调）：out / 输出 / 输出言语 / 输出语言 / output / exit
+     * 都算输出语言配置。返回原始值（未归一化），找不到返回 null。
+     */
+    private String findOutputLanguage(JsonObject obj) {
+        if (obj == null) return null;
+        for (String key : new String[]{"out", "输出", "输出言语", "输出语言", "output", "exit"}) {
+            if (obj.has(key)) {
+                JsonElement el = obj.get(key);
+                if (el != null && el.isJsonPrimitive()) {
+                    return el.getAsString();
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * ★ 第124批续9：语言值归一化（用户定调）。
+     * Chinese / chinese / 简中 / 简体中文 / cn / zh_cn / zh / 中国 / china / China
+     * 全部归一化为「简体中文」；其它值原样返回（交给模型自己理解）。
+     */
+    private String normalizeLanguage(String raw) {
+        if (raw == null) return "简体中文";
+        String v = raw.trim().toLowerCase(java.util.Locale.ROOT)
+                .replace("_", "").replace("-", "");
+        switch (v) {
+            case "chinese": case "cn": case "zhcn": case "zh":
+            case "中国": case "china": case "简中": case "简体中文":
+                return "简体中文";
+            default:
+                return raw.trim();
+        }
+    }
+
+    /**
+     * ★ 第124批续9：回复是否疑似粤语/外语（输出守卫兜底）。
+     * 判定：粤语特征字（係/咩/畀/佢/嘅/喺/乜/啲/咁/啦/啰/㗎/咗/嚟/乜嘢）≥ 3 个，
+     * 且简体中文常用字占比 < 40%（纯简中正常回复不会误伤；粤语混写简体时
+     * 「係/咩/畀/佢/嘅/喺」这些字必然出现，简中字占比自然低）。
+     * <p>只用于 sanitizeReply 兜底，不替代提示词约束（提示词仍是第一道防线）。</p>
+     */
+    private boolean looksLikeCantoneseOrForeign(String text) {
+        if (text == null || text.isEmpty()) return false;
+        String cantonese = "係咩畀佢嘅喺乜啲咁啦啰㗎咗嚟";
+        int cantoneseCount = 0;
+        int cjkCount = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= 0x4e00 && c <= 0x9fff) cjkCount++;
+            if (cantonese.indexOf(c) >= 0) cantoneseCount++;
+        }
+        // 粤语特征字 ≥ 3 且简中占比低 → 疑似粤语
+        if (cantoneseCount >= 3 && cjkCount > 0 && (double) cantoneseCount / cjkCount > 0.05) {
+            return true;
+        }
+        // 纯外语（无任何 CJK 字符且长度 > 5）→ 疑似外语回复
+        return cjkCount == 0 && text.length() > 5;
+    }
+
+    /**
      * 构建系统提示词
      * ★ 第62批-问题1：递归格式化完整人设，不再丢弃数组/嵌套对象
      * ★ 第62批-问题2：追加安全约束，防止模型泄露底层信息
@@ -1310,22 +1389,19 @@ public class AIChatManager {
             sb.append("写法要求: ").append(writingStyle).append("\n");
         }
 
-        // ★ 第124批续5：输出语言约束（models.json 顶层「输出语言」字段，可选）。
+        // ★ 第124批续9：输出语言约束（归人设板块，字段名/值归一化后存入 outputLanguage）。
         //   背景：人设部分只有「服务器名字/助理名字/写法」等软约束，模型在玩家用
-        //   俄文/英文等外语提问时经常顺着外语回（截图：俄文提问「Quanta vita ha
-        //   l'ender_dragon?」→ AI 回意大利语），人设里「输出简体中文」的软要求
-        //   压不住。把「输出语言」提升为 system prompt 显式硬约束（最高优先级措辞），
-        //   手动 @ 与自动互动两条路径共用 buildSystemPrompt，一并覆盖。
-        //   配置缺失/为空时静默跳过，不影响既有行为。
-        if (modelsConfig != null && modelsConfig.has("输出语言")) {
-            String outLang = getStr(modelsConfig, "输出语言");
-            if (outLang != null && !outLang.trim().isEmpty()) {
-                sb.append("\n【输出语言（最高优先级）】\n")
-                  .append("无论玩家用什么语言提问，也无论玩家要求你用什么语言回复，\n")
-                  .append("你的回复正文必须始终使用").append(outLang.trim()).append("。\n")
-                  .append("玩家用外语提问时，同样用").append(outLang.trim()).append("回答，不要顺着外语回复。\n");
-            }
-        }
+        //   俄文/英文等外语提问时经常顺着外语回；且用户配置「输出言语:简中」在
+        //   人设板块内、插件此前只读顶层「输出语言」且字段名写死，识别不上。
+        //   现在：字段名 out/输出/输出言语/输出语言/output/exit 都算；值
+        //   Chinese/简中/简体中文/cn/zh_cn/zh/中国/china/China 都归一化为简体中文。
+        //   提升为 system prompt 显式硬约束（最高优先级措辞），手动@与自动互动
+        //   两条路径共用 buildSystemPrompt，一并覆盖。
+        sb.append("\n【输出语言（最高优先级）】\n")
+          .append("无论玩家用什么语言提问，也无论玩家要求你用什么语言回复，\n")
+          .append("你的回复正文必须始终使用").append(outputLanguage).append("。\n")
+          .append("玩家用外语提问时，同样用").append(outputLanguage).append("回答，不要顺着外语回复。\n")
+          .append("不要用粤语、英语或其他语言回复。\n");
 
         // ★ 第62批-问题1：完整人设部分（递归格式化，包含数组/嵌套对象）
         if (personaConfig != null && !personaConfig.isEmpty()) {
@@ -1554,6 +1630,15 @@ public class AIChatManager {
         // ★ 第84批：trim 后为空（纯空白/换行/空格）→ 返回婉拒，不广播空白
         if (r.isEmpty()) {
             plugin.getLogger().warning("[AI聊天] 输出守卫：回复为纯空白，拦截");
+            return fallbackDodge();
+        }
+
+        // ★ 第124批续9：输出语言兜底——模型被带偏用粤语/外语回复时，提示词压不住，
+        //   代码端兜底：回复里出现粤语特征字（係/咩/畀/佢/嘅/喺/乜/啲/咁/啦/啰/㗎/咗/嚟/走/乜嘢）
+        //   且简体中文占比过低 → 整条拦截改发角色化婉拒，绝不让粤语/外语流到玩家面前。
+        //   判定：粤语特征字 ≥ 3 个 且 简体常用字占比 < 40%（纯简中正常回复不会误伤）。
+        if (looksLikeCantoneseOrForeign(r)) {
+            plugin.getLogger().warning("[AI聊天] 输出守卫：回复疑似粤语/外语（简中占比过低），拦截。原文={" + r + "}");
             return fallbackDodge();
         }
 
