@@ -427,6 +427,11 @@ public class AchievementEffectGuard implements Listener {
      * grant 阶段直接撤销当前 criterion（不做 isDone 判——grant 时进度未 done 是常态）。
      * 撤销后延迟 1/2/3 tick 三连重撤，覆盖原版 inventory 变更触发的异步重授窗口
      *（生产实锤：撤销同 tick 原版即重授，单次延迟 1 tick 仍漏）。
+     *
+     * <p>★ 第124批续10：日志节流——grant 高频触发（穿脱一次装备 4 criterion ×
+     * 每秒多次），旧实现每次 grant 都打日志 → 生产刷屏实锤（Theer305 残骸裹身
+     * 18:22:35-18:22:47 每秒十几条）。日志走 revokedLogged 集合（UUID:advKey
+     * 维度，随玩家退出清理），同一玩家同一成就只打一条；撤销动作不节流。</p>
      */
     private void revokeCriterionNow(Player p, String advKey, String criterion, String reason) {
         if (criterion == null || criterion.isEmpty()) return;
@@ -437,12 +442,17 @@ public class AchievementEffectGuard implements Listener {
         // grant 阶段 criterion 可能刚被授予（awarded）或仍是 remaining——
         // 两种情况都撤：awarded 的 revoke 掉，remaining 的 revoke 也无害（返回 false）
         boolean revoked = progress.revokeCriteria(criterion);
-        if (revoked) {
+        if (revoked && revokedLogged.add(p.getUniqueId() + ":" + advKey)) {
+            // ★ 第124批续10：日志节流——grant 高频触发（穿脱一次装备 4 criterion
+            //   × 每秒多次），旧实现每次 grant 都打日志 → 生产刷屏实锤
+            //   （Theer305 残骸裹身 18:22:35-18:22:47 每秒十几条）。
+            //   同一玩家同一成就只打一条；撤销动作不节流（防同 tick 重授）。
             plugin.getLogger().warning("[成就防作弊] grant 阶段直接撤销 criterion=" + criterion
-                    + " 成就=" + advKey + " 玩家=" + p.getName() + " 原因=" + reason);
+                    + " 成就=" + advKey + " 玩家=" + p.getName() + " 原因=" + reason
+                    + "（同玩家同成就只打一条，撤销动作不节流）");
         }
         // 延迟 1/2/3 tick 三连重撤：原版可能在同 tick 或随后几 tick 的 inventory
-        // 变更里重新授予（玩家身上还穿插件装备），单次重撤仍漏
+        // 变更里重新授予（玩家身上还穿插件装备），单次重撤仍漏。重撤不打日志（防刷屏）。
         for (long delay : new long[]{1L, 2L, 3L}) {
             final String crit = criterion;
             Bukkit.getScheduler().runTaskLater(plugin, () -> {
