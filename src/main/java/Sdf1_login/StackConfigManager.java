@@ -328,8 +328,13 @@ public class StackConfigManager implements Listener {
         while (leftover > 0) {
             int take = Math.min(vanillaMax, leftover);
             ItemStack part = item.clone();
-            part.setAmount(take);
+            // ★ 续26：clone 后【先 unsetData 再写回】，且所有拆分出的堆叠都必须写回目标槽。
+            //   此前 part=item.clone() 在 unsetData 之前克隆，残留原自定义 max_stack_size 组件，
+            //   导致「64蛋炸成4×16」里前3份16蛋仍带自定义组件，无法再按原版合并（只能一格一个）。
+            //   正确语义：炸开=彻底交还原版堆叠，每个拆分堆叠都必须 unsetData 后 setItem 写回，
+            //   玩家可像原版一样把 16+16 合并到 vanillaMax(鸡蛋仍受 16 上限约束但能堆叠满 16/格)。
             try { part.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
+            part.setAmount(take);
             // 找相邻空槽
             int target = -1;
             for (int n = 0; n < inv.getSize(); n++) {
