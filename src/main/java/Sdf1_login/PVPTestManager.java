@@ -986,7 +986,9 @@ public class PVPTestManager implements Listener {
                     + "已从PVP DB快照真实净物品 " + dbCount + " 件，死亡/离场还原后将补回");
             return;
         }
-        // ★ 非全空：玩家带入了非PVP物品，直接快照当前活背包（已回收PVP/练习装备）
+        // ★ 非全空：玩家带入了非PVP物品。先二次回收所有PVP/练习装备（含裸练习武器/盾/弓/肉），
+        //   再快照净物，避免裸练习装备混入快照导致还原后回收=空。
+        回收PVPSpecialEquip(p);
         InventoryBackup pickupBackup = new InventoryBackup(
                 p.getInventory().getContents().clone(),
                 p.getInventory().getArmorContents().clone(),
@@ -1167,8 +1169,20 @@ public class PVPTestManager implements Listener {
     }
 
         /** 识别 PVP 专属装备（PVPArenaManager lore 口径）或 PVPTestManager 练习装备（显示名含「练习」） */
+    /** 靶场练习装备材质白名单（裸练习武器/盾/弓/弩/肉，无「练习」显示名的也识别） */
+    private static final java.util.Set<Material> PRACTICE_GEAR = new java.util.HashSet<>(java.util.Arrays.asList(
+            Material.IRON_SWORD, Material.GOLDEN_SWORD, Material.DIAMOND_SWORD, Material.NETHERITE_SWORD,
+            Material.IRON_AXE, Material.GOLDEN_AXE, Material.DIAMOND_AXE, Material.NETHERITE_AXE,
+            Material.IRON_HELMET, Material.IRON_CHESTPLATE, Material.IRON_LEGGINGS, Material.IRON_BOOTS,
+            Material.GOLDEN_HELMET, Material.GOLDEN_CHESTPLATE, Material.GOLDEN_LEGGINGS, Material.GOLDEN_BOOTS,
+            Material.DIAMOND_HELMET, Material.DIAMOND_CHESTPLATE, Material.DIAMOND_LEGGINGS, Material.DIAMOND_BOOTS,
+            Material.NETHERITE_HELMET, Material.NETHERITE_CHESTPLATE, Material.NETHERITE_LEGGINGS, Material.NETHERITE_BOOTS,
+            Material.SHIELD, Material.BOW, Material.CROSSBOW, Material.COOKED_BEEF
+    ));
     private boolean isPVPSpecialItem(ItemStack item) {
         if (item == null) return false;
+        // ★ 续24-A：裸练习装备材质直接识别（无「练习」显示名也能回收）
+        if (PRACTICE_GEAR.contains(item.getType())) return true;
         ItemMeta meta = item.getItemMeta();
         if (meta == null) return false;
         // PVPArenaManager 发的 PVP 专属装备：lore 含「PVP竞技场专属」

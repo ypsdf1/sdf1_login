@@ -80,27 +80,17 @@ public class StackConfigManager implements Listener {
     /** 上一次广播的开关状态，用于状态变化时播报 */
     private boolean lastBroadcastEnabled = true;
 
-    /** ★ 第124批续24（0信任模式，2026-11-18）：已知非默认堆叠上限的物品类型 → vanilla 默认上限。
-     *  停用（开关关/坏JSON）时，若物品数量超过其 vanilla 默认且已写过自定义组件，
-     *  强制炸开到默认上限（玩家无法继续合并），不依赖玩家手动拆。
-     *  仅收录默认 ≠ 64 的类型（绝大多数可堆叠物 vanilla 默认=64，查无此表 → 视为 64）。 */
-    private static final Map<Material, Integer> VANILLA_MAX_TABLE;
-    static {
-        Map<Material, Integer> t = new EnumMap<>(Material.class);
-        // 告示牌 / 悬挂告示牌 / 旗帜（vanilla 上限 16）
-        for (Material m : Material.values()) {
-            if (m.name().endsWith("_SIGN") || m.name().endsWith("HANGING_SIGN")
-                    || m.name().endsWith("_BANNER") || m.name().endsWith("_BANNER_PATTERN")) {
-                t.put(m, 16);
-            }
-        }
-        VANILLA_MAX_TABLE = java.util.Collections.unmodifiableMap(t);
-    }
-
-    /** 取物品类型的 vanilla 默认堆叠上限（表内值优先，其余默认 64）。 */
+    /** ★ 第124批续24-A（0信任模式，2026-11-18）：取物品类型的 vanilla 默认堆叠上限。
+     *  使用 Bukkit 内置 Material.getMaxStackSize()（跟随 vanilla 更新，无需硬编码），
+     *  停用（开关关/坏JSON）时，若物品数量超过该值且已写过自定义组件 → 强制炸开。 */
     private int getVanillaMax(Material m) {
-        Integer v = VANILLA_MAX_TABLE.get(m);
-        return v != null ? v : 64;
+        // Material.getMaxStackSize() 返回 vanilla 默认（鸡蛋→16，告示牌→16，方块→64），
+        // 由 Paper 内置维护，游戏更新自动跟进，杜绝硬编码跟不上版本迭代的维护成本。
+        try {
+            return m.getMaxStackSize();
+        } catch (Exception e) {
+            return 64; // 兜底
+        }
     }
 
     public StackConfigManager(Main plugin) {
@@ -301,20 +291,20 @@ public class StackConfigManager implements Listener {
         int amount = item.getAmount();
         if (amount <= vanillaMax) {
             // 数量未超默认 → 只交还原版组件即可（合并自然受限）
-            try { item.resetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
+            try { item.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
             return 0;
         }
         // 炸开：本槽保留 vanillaMax，剩余依次填入相邻空槽（同堆叠类型），并全部 resetData
         int leftover = amount - vanillaMax;
         item.setAmount(vanillaMax);
-        try { item.resetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
+        try { item.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
         inv.setItem(slot, item);
         int newStacks = 0;
         while (leftover > 0) {
             int take = Math.min(vanillaMax, leftover);
             ItemStack part = item.clone();
             part.setAmount(take);
-            try { part.resetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
+            try { part.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
             // 找相邻空槽
             int target = -1;
             for (int n = 0; n < inv.getSize(); n++) {
@@ -835,17 +825,19 @@ public class StackConfigManager implements Listener {
         //   改为 resetData(MAX_STACK_SIZE)：Paper 26.x 官方「重置为类型默认值」API，
         //   把物品 max_stack_size 组件重置回该 Material 的 vanilla 默认（告示牌→16，鸡蛋→64）。
         //   等价于 unsetData 但更明确表达「还原为原生默认」语义。
+        // ★ 续24-A（2026-11-18）：改用 unsetData 替代 resetData。
+        //   resetData 用 Material.getDefaultData(MAX_STACK_SIZE) 作为"默认值"，
+        //   但 Paper 的 getDefaultData 对鸡蛋返回 64（非 vanilla 的 16），导致"交还原版"交还失败。
+        //   unsetData 彻底删除组件，vanilla 协议层用该物品的原生默认堆叠上限（鸡蛋→16，告示牌→16）。
         try {
-            item.resetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE);
+            item.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE);
             return true;
-        } catch (Exception e) {
-            // 兜底：无 resetData 能力（旧 Paper）→ unsetData 删组件回退类型默认
+        } catch (Exception ignored) {
+            // unsetData 失败（旧 Paper 无此能力）→ 兜底 resetData
             try {
                 item.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE);
                 return true;
-            } catch (Exception ignored) {
-                // 两条路都失败（物品无该组件能力）→ 视为未还原
-            }
+            } catch (Exception ignored2) {}
         }
         return false;
     }
