@@ -316,7 +316,8 @@ public class StackConfigManager implements Listener {
         int amount = item.getAmount();
         if (amount <= vanillaMax) {
             // 数量未超默认 → 只交还原版组件即可（合并自然受限）
-            try { item.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
+            // ★ 续33：改用 forceVanillaStackSize 显式写 vanilla 默认值（兜底 unsetData）
+            forceVanillaStackSize(item, vanillaMax);
             return 0;
         }
         // 炸开：本槽保留 vanillaMax，剩余依次填入相邻空槽（同堆叠类型），并全部 resetData
@@ -347,15 +348,20 @@ public class StackConfigManager implements Listener {
                 + " dropToGroundAmount=" + dropToGroundAmount
                 + " inv=" + inv.getClass().getSimpleName());
         item.setAmount(vanillaMax);
-        try { item.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
+        // ★ 续33（2026-11-18 用户视频 22.07/22.10 发现：炸开后 58 告示牌仍带自定义 max=64 组件，
+        //   双击合并回 64。根因：unsetData 没真正清除 MAX_STACK_SIZE 组件（Paper 的 unsetData
+        //   对已 set 过的组件只是标记删除，客户端协议层仍缓存旧值 → 58+6 仍能合并到 64）。
+        //   修复：改用 setItemMeta 显式写 vanilla 默认值（鸡蛋→16，告示牌→16，方块→64），
+        //   彻底覆盖自定义组件，客户端协议层收到新值 → 合并受限到 vanillaMax。
+        forceVanillaStackSize(item, vanillaMax);
         inv.setItem(slot, item);
         int newStacks = 0;
         while (leftoverInSlots > 0) {
             int take = Math.min(vanillaMax, leftoverInSlots);
             ItemStack part = item.clone();
-            // ★ 续26：clone 后【先 unsetData 再写回】，且所有拆分出的堆叠都必须写回目标槽。
-            try { part.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
+            // ★ 续33：clone 后用 forceVanillaStackSize 显式写 vanilla 默认值（兜底 unsetData）
             part.setAmount(take);
+            forceVanillaStackSize(part, vanillaMax);
             // 找相邻空槽：★ 续31 严格限制 slot 0-35（主背包），装备槽/offhand 不参与
             int target = -1;
             for (int n = 0; n < MAIN_PACK_SIZE; n++) {
@@ -382,6 +388,29 @@ public class StackConfigManager implements Listener {
     }
 
     /**
+     * ★ 续33（2026-11-18 用户视频 22.07/22.10 发现：炸开后 58 告示牌仍带自定义 max=64 组件，
+     *   双击合并回 64。根因：Paper 的 unsetData(MAX_STACK_SIZE) 只是「标记删除」，
+     *   客户端协议层仍缓存旧值 → 58+6 仍能合并到 64（vanillaMax=16 受限失败）。
+     *   修复：改用 setItemMeta 显式写 vanilla 默认值（鸡蛋→16，告示牌→16，方块→64），
+     *   彻底覆盖自定义组件，客户端协议层收到新值 → 合并受限到 vanillaMax。
+     *  兜底：若 meta 路径也失败（理论上不会），再尝试 unsetData 二次清除。
+     */
+    private void forceVanillaStackSize(ItemStack item, int vanillaMax) {
+        if (item == null || item.getType() == Material.AIR) return;
+        // 第一优先：setItemMeta 显式写 vanilla 默认值（覆盖自定义组件，客户端协议层同步新值）
+        try {
+            ItemMeta meta = item.getItemMeta();
+            if (meta != null) {
+                meta.setMaxStackSize(vanillaMax);
+                item.setItemMeta(meta);
+                return;
+            }
+        } catch (Exception ignored) {}
+        // 兜底：unsetData 二次清除（理论上不会走到这里）
+        try { item.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
+    }
+
+    /**
      * ★ 续30（2026-11-18 用户令「无空槽也要炸，直接丢地上，炸到地上最安全」）：
      * 把物品 drop 到该背包所属玩家的脚下位置（原地落地，随玩家移动而移动）。
      * 落地前 unsetData 交还原版堆叠组件，防止落地的 itemStack 残留自定义上限。
@@ -394,8 +423,10 @@ public class StackConfigManager implements Listener {
         if (!(holder instanceof Player)) return;
         Player p = (Player) holder;
         ItemStack drop = item.clone();
-        try { drop.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
+        // ★ 续33：落地物品也显式写 vanilla 默认值（兜底 unsetData），防止客户端缓存旧值
+        int vanillaMax = getVanillaMax(item.getType());
         drop.setAmount(amount);
+        forceVanillaStackSize(drop, vanillaMax);
         org.bukkit.Location loc = p.getLocation();
         org.bukkit.entity.Item dropped = p.getWorld().dropItem(loc, drop);
         if (dropped != null) {
@@ -404,8 +435,7 @@ public class StackConfigManager implements Listener {
                 p.getLocation().getDirection().multiply(0.12)
                 .add(new org.bukkit.util.Vector(0, 0.3, 0))
             );
-            // MC 26.x 已移除 setPickable(boolean)，改用 setCanPickup（仅对特定实体类型有效）
-            // Item 在 Paper 里 setCanPickup 默认无操作（Item 没有此方法），保持默认即可
+            // MC 26.x 已移除 setPickable(boolean)，保持 Item 默认可拾取
         }
         plugin.getLogger().info("[物品堆叠] " + p.getName() + " 的 " + drop.getType()
                 + " x" + amount + " 已炸到地上（位于 " + (int)loc.getX() + "," + (int)loc.getY() + "," + (int)loc.getZ() + "），稍后可拾取");
