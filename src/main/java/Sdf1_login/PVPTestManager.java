@@ -94,6 +94,11 @@ public class PVPTestManager implements Listener {
      *   交给 PVPArenaManager 的 DB 备份还原真实进场前背包，防止 PVPTestManager 把「PVP 清空后的空背包」
      *   当成自己的备份还原（用户「又还了个空背包」的根因）。 */
     private final Set<UUID> inventoryOwnedByPvp = new HashSet<>();
+    /** ★ 第124批续24：靶场进场时真实持有的非PVP/练习物品快照。
+     *  PVP系统进场先备份+清空+发PVP专属装备，靶场backupInventory时背包里只剩PVP专属装备。
+     *  本字段在backupInventory时快照真实净背包（PVP/练习装备已排除），
+     *  restoreInventory 还原后补回，避免还原结果=空/含PVP装备。 */
+    private final Map<UUID, InventoryBackup> pendingPVPPickup = new HashMap<>();
 
     private final Random rand = new Random();
 
@@ -972,6 +977,19 @@ public class PVPTestManager implements Listener {
                     + "本系统不备份，还原交由 PVP 系统 DB 备份");
             return;
         }
+        // ★ 续24：备份前快照真实净物品（已排除PVP/练习装备）到 pendingPVPPickup，
+        //   供 restoreInventory 在还原后补回，防止还原读到脏背包（含PVP装备）导致空/混装。
+        InventoryBackup pickupBackup = new InventoryBackup(
+                p.getInventory().getContents().clone(),
+                p.getInventory().getArmorContents().clone(),
+                p.getInventory().getItemInOffHand() != null ? p.getInventory().getItemInOffHand().clone() : null,
+                p.getLevel(),
+                p.getExp());
+        pendingPVPPickup.put(p.getUniqueId(), pickupBackup);
+        int pickupCount = 0;
+        for (ItemStack it : pickupBackup.contents) if (it != null) pickupCount++;
+        plugin.getLogger().info("[PVP测试] 玩家 " + p.getName()
+                + " 进场背包已快照真实净物品 " + pickupCount + " 件（PVP/练习装备已排除），死亡/离场还原后将补回");
         inventoryBackups.put(p.getUniqueId(), new InventoryBackup(
                 p.getInventory().getContents().clone(),
                 p.getInventory().getArmorContents().clone(),
@@ -1027,6 +1045,21 @@ public class PVPTestManager implements Listener {
                 plugin.getLogger().warning("[PVP测试] 玩家 " + p.getName()
                         + " 背包归PVP系统但DB备份已缺失，仅回收 " + reclaimed + " 件练习装备（真实背包需手动备份恢复）");
             }
+            // ★ 续24：PVP-owned 路径也补回进场时快照的真实净物品
+            InventoryBackup pickup = pendingPVPPickup.remove(p.getUniqueId());
+            if (pickup != null) {
+                for (ItemStack it : pickup.contents) {
+                    if (it != null) p.getInventory().addItem(it.clone());
+                }
+                p.getInventory().setArmorContents(pickup.armor);
+                if (pickup.offHand != null) p.getInventory().setItemInOffHand(pickup.offHand.clone());
+                p.setLevel(pickup.level);
+                p.setExp(pickup.exp);
+                int pickupCount = 0;
+                for (ItemStack it : pickup.contents) if (it != null) pickupCount++;
+                plugin.getLogger().info("[PVP测试] 玩家 " + p.getName()
+                        + " PVP-owned路径已补回进场前真实净物品 " + pickupCount + " 件");
+            }
             return;
         }
         InventoryBackup b = inventoryBackups.remove(p.getUniqueId());
@@ -1045,6 +1078,21 @@ public class PVPTestManager implements Listener {
         //   含 PVP 专属装备(末地合金镐等)的背包」，若不回收，PVP/练习装备会混回主世界背包
         //   （用户视频：死亡返回带出竞技场装备 + 背包混乱）。这里统一把带 PVP 标记的装备清掉。
         int reclaimed = 回收PVPSpecialEquip(p);
+        // ★ 续24：补回进场时快照的真实净物品（PVP/练习装备被回收后补回真实物品）
+        InventoryBackup pickup = pendingPVPPickup.remove(p.getUniqueId());
+        if (pickup != null) {
+            for (ItemStack it : pickup.contents) {
+                if (it != null) p.getInventory().addItem(it.clone());
+            }
+            p.getInventory().setArmorContents(pickup.armor);
+            if (pickup.offHand != null) p.getInventory().setItemInOffHand(pickup.offHand.clone());
+            p.setLevel(pickup.level);
+            p.setExp(pickup.exp);
+            int pickupCount = 0;
+            for (ItemStack it : pickup.contents) if (it != null) pickupCount++;
+            plugin.getLogger().info("[PVP测试] 玩家 " + p.getName()
+                    + " 已补回进场前真实净物品 " + pickupCount + " 件（PVP/练习装备已回收）");
+        }
         plugin.getLogger().info("[PVP测试] 已还原玩家 " + p.getName() + " 的背包"
                 + (reclaimed > 0 ? "（并回收 " + reclaimed + " 件PVP/练习装备，防混回主世界）" : ""));
     }

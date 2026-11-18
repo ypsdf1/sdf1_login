@@ -80,6 +80,29 @@ public class StackConfigManager implements Listener {
     /** 上一次广播的开关状态，用于状态变化时播报 */
     private boolean lastBroadcastEnabled = true;
 
+    /** ★ 第124批续24（0信任模式，2026-11-18）：已知非默认堆叠上限的物品类型 → vanilla 默认上限。
+     *  停用（开关关/坏JSON）时，若物品数量超过其 vanilla 默认且已写过自定义组件，
+     *  强制炸开到默认上限（玩家无法继续合并），不依赖玩家手动拆。
+     *  仅收录默认 ≠ 64 的类型（绝大多数可堆叠物 vanilla 默认=64，查无此表 → 视为 64）。 */
+    private static final Map<Material, Integer> VANILLA_MAX_TABLE;
+    static {
+        Map<Material, Integer> t = new EnumMap<>(Material.class);
+        // 告示牌 / 悬挂告示牌 / 旗帜（vanilla 上限 16）
+        for (Material m : Material.values()) {
+            if (m.name().endsWith("_SIGN") || m.name().endsWith("HANGING_SIGN")
+                    || m.name().endsWith("_BANNER") || m.name().endsWith("_BANNER_PATTERN")) {
+                t.put(m, 16);
+            }
+        }
+        VANILLA_MAX_TABLE = java.util.Collections.unmodifiableMap(t);
+    }
+
+    /** 取物品类型的 vanilla 默认堆叠上限（表内值优先，其余默认 64）。 */
+    private int getVanillaMax(Material m) {
+        Integer v = VANILLA_MAX_TABLE.get(m);
+        return v != null ? v : 64;
+    }
+
     public StackConfigManager(Main plugin) {
         this.plugin = plugin;
         this.configFile = new File(plugin.getDataFolder(), "物品堆叠修改/item.md");
@@ -255,6 +278,61 @@ public class StackConfigManager implements Listener {
     }
 
     /**
+     * ★ 第124批续24（0信任模式）：强制炸开单个已堆叠物品。
+     *  若物品已写过自定义堆叠组件、且当前数量超过其 vanilla 默认上限 →
+     *  原地拆分成不超过默认上限的多个堆叠（同槽放不下则溢出到相邻空槽），
+     *  并 resetData 交还原版。返回本次新产生的堆叠槽数（用于日志/继续写回）。
+     */
+    private int burstItem(Inventory inv, int slot, ItemStack item) {
+        if (item == null || item.getType() == Material.AIR) return 0;
+        // 仅对「已写过自定义组件」的物品炸开：从未被插件写过的物品保持原版，不动。
+        Integer current;
+        boolean hadComponent;
+        try {
+            current = item.getData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE);
+            hadComponent = current != null;
+        } catch (Exception e) {
+            ItemMeta meta = item.getItemMeta();
+            hadComponent = meta != null && meta.getMaxStackSize() > 0;
+            current = null;
+        }
+        if (!hadComponent) return 0;
+        int vanillaMax = getVanillaMax(item.getType());
+        int amount = item.getAmount();
+        if (amount <= vanillaMax) {
+            // 数量未超默认 → 只交还原版组件即可（合并自然受限）
+            try { item.resetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
+            return 0;
+        }
+        // 炸开：本槽保留 vanillaMax，剩余依次填入相邻空槽（同堆叠类型），并全部 resetData
+        int leftover = amount - vanillaMax;
+        item.setAmount(vanillaMax);
+        try { item.resetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
+        inv.setItem(slot, item);
+        int newStacks = 0;
+        while (leftover > 0) {
+            int take = Math.min(vanillaMax, leftover);
+            ItemStack part = item.clone();
+            part.setAmount(take);
+            try { part.resetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
+            // 找相邻空槽
+            int target = -1;
+            for (int n = 0; n < inv.getSize(); n++) {
+                ItemStack cur = inv.getItem(n);
+                if (cur == null || cur.getType() == Material.AIR) { target = n; break; }
+            }
+            if (target < 0) {
+                // 背包无空槽 → 丢弃多余部分（0信任：宁可丢也不允许超默认合并）
+                break;
+            }
+            inv.setItem(target, part);
+            newStacks++;
+            leftover -= take;
+        }
+        return newStacks;
+    }
+
+    /**
      * ★ 续16-遗留7：清空映射并大声告警（「直接炸掉」语义）。
      * 用于「文件缺失 / 读取失败 / JSON 坏 + MD 表空 / 加载异常」等一切「无法解析出有效配置」的情形，
      * 杜绝旧映射残留。映射清空后，已写入组件的物品将还原为类型默认值 → 强制拆散、无法再堆叠。
@@ -387,7 +465,11 @@ public class StackConfigManager implements Listener {
                 //   该物品在映射中仍有配置 → 走 applyStackSize 正常写目标 max。
                 int cfgMax = getMaxStackSize(item.getType());
                 if (cfgMax <= 0) {
-                    if (restoreDefaultStackSize(item)) {
+                    // ★ 续24（0信任模式）：停用/映射被清空 → 已堆叠物品强制炸开到 vanilla 默认，
+                    //   不依赖玩家手动拆。restoreDefault 交还原版组件；数量超默认则原地拆分。
+                    boolean restored = restoreDefaultStackSize(item);
+                    int burst = restored ? 0 : burstItem(inv, i, item);
+                    if (restored || burst > 0) {
                         inv.setItem(i, item);
                         changed++;
                     }
@@ -880,7 +962,10 @@ public class StackConfigManager implements Listener {
     public void onPlayerJoin(PlayerJoinEvent e) {
         Player p = e.getPlayer();
         checkAndReload();
-        if (!stackEnabled) return; // ★ 续16-遗留7：开关关闭时不补扫
+        // ★ 续24（0信任模式）：开关关闭/坏JSON停用后，玩家重登仍要补扫炸开已堆叠物品。
+        //   旧逻辑 if(!stackEnabled)return 会在停用后跳过 rescan → 已堆叠物(如99铁桶)无法炸开，
+        //   玩家手动拆才生效，不符合「指望玩家手动点击不靠谱」的 0 信任口径。
+        //   rescanPlayerInventory 内部：cfgMax<=0 时走 restoreDefault+burstItem，开关关也正常执行。
         try {
             rescanPlayerInventory(p, p.getInventory(), "主背包");
         } catch (Exception ex) {
