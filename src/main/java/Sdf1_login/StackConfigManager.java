@@ -93,6 +93,31 @@ public class StackConfigManager implements Listener {
         }
     }
 
+    /** ★ 续24-C：清理 PVP/练习装备残留（PVP 系统发放在背包的裸装备/带标记装备），
+     *  在 0信任炸开前调用，避免 PVP 专属装备被误炸。返回回收件数。 */
+    private int stripPVPEquipment(Player p) {
+        try {
+            PVPTestManager test = plugin.getPVPTestManager();
+            if (test == null) return 0;
+            return test.reclaimAndStripPVPSpecialEquip(p);
+        } catch (Exception e) {
+            plugin.getLogger().warning("[物品堆叠] PVP 装备残留清理异常: " + e.getMessage());
+            return 0;
+        }
+    }
+
+    /** ★ 续24-C：遍历所有在线玩家，清理 PVP/练习装备残留。返回总回收件数。 */
+    private int stripPVPEquipmentAllPlayers() {
+        int total = 0;
+        for (org.bukkit.entity.Player p : plugin.getServer().getOnlinePlayers()) {
+            total += stripPVPEquipment(p);
+        }
+        if (total > 0) {
+            plugin.getLogger().info("[物品堆叠] 炸开前清理 PVP/练习装备残留: 共回收 " + total + " 件");
+        }
+        return total;
+    }
+
     public StackConfigManager(Main plugin) {
         this.plugin = plugin;
         this.configFile = new File(plugin.getDataFolder(), "物品堆叠修改/item.md");
@@ -336,6 +361,9 @@ public class StackConfigManager implements Listener {
         //   保证坏配置下在线玩家「已堆叠物品」被强制拆散还原，不依赖文件再次变更。
         lastFileHash = null;
         plugin.getLogger().warning("[物品堆叠] ★ 配置无效，已清空全部堆叠映射并强制停用（交还MC原版堆叠逻辑）: " + reason);
+        // ★ 续24-C：炸开前清理 PVP/练习装备残留（PVP 系统发放的裸装备/带标记装备），
+        //   避免被误炸到相邻空槽导致玩家背包多出 PVP 装备。
+        stripPVPEquipmentAllPlayers();
         // 映射已清空 → applyStackSize 不再写新组件；已写入组件的物品需还原（强制拆散）
         rescanOnlinePlayers();
     }
@@ -446,6 +474,12 @@ public class StackConfigManager implements Listener {
         try {
             ItemStack[] contents = inv.getContents();
             if (contents == null) return;
+            // ★ 续24-C：炸开前清理 PVP/练习装备残留（PVP 系统发放的裸装备/带标记装备），
+            //   避免被误炸到相邻空槽导致玩家背包多出 PVP 装备。
+            int pvpStripped = stripPVPEquipment(player);
+            if (pvpStripped > 0) {
+                contents = inv.getContents(); // PVP 清理后刷新 contents
+            }
             for (int i = 0; i < contents.length; i++) {
                 ItemStack item = contents[i];
                 if (item == null || item.getType() == Material.AIR) continue;

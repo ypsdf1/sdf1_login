@@ -971,19 +971,21 @@ public class PVPTestManager implements Listener {
         int stripped = 回收PVPSpecialEquip(p);
         boolean allEmpty = isInventoryEmpty(p);
         if (allEmpty) {
-            // ★ 续24：全空 = 真实背包已被 PVP 系统备份到 DB（进场时序：PVP 先备份+清空+发装备，
-            //   靶场随后看到的是 PVP 专属装备被回收后的空包）。此时必须从 PVP 系统 DB 取
-            //   真实进场前背包快照到 pendingPVPPickup，供还原后补回；否则还原=空。
-            inventoryOwnedByPvp.add(p.getUniqueId());
-            InventoryBackup dbPickup = readPVPPickupFromDb(p);
-            if (dbPickup != null) {
-                pendingPVPPickup.put(p.getUniqueId(), dbPickup);
-            }
-            int dbCount = 0;
-            if (dbPickup != null) for (ItemStack it : dbPickup.contents) if (it != null) dbCount++;
+            // ★ 续24-C 守卫：背包全空（净物 0 件）说明玩家进场时本就空手（或 PVP 清空后无真实物），
+            //   净背包就是空。PVP 系统对 pvp_test 世界 skipDb=true 不写 DB（备份只在内存），
+            //   若标记 PVP-owned 会让还原路径读 PVP DB（必然 null）→ 还原=空背包。
+            //   正确语义：背包全空 → 还原就是空背包（进场时本就无物），绝不动 PVP DB。
+            //   此时不标记 PVP-owned，走下方净背包路径快照 0 件；还原还原 0 件=空背包（玩家本就空手进场，正确）。
+            // ★ 续24：若背包非全空（真实净物>0）→ 继续走下方净背包路径快照真实物品。
+            //   全空但玩家确实有「PVP DB 备份」的场景（主竞技场 skipDb=false 写了 DB）需另行处理——
+            //   但靶场 pvp_test 恒为 skipDb=true，DB 无备份，故全空=净背包就是空，直接走净背包路径。
+            inventoryBackups.put(p.getUniqueId(), new InventoryBackup(
+                    new ItemStack[0], new ItemStack[4], null, 0, 0f));
+            pendingPVPPickup.put(p.getUniqueId(), new InventoryBackup(
+                    new ItemStack[0], new ItemStack[4], null, 0, 0f));
             plugin.getLogger().info("[PVP测试] 玩家 " + p.getName()
-                    + " 进场背包回收 " + stripped + " 件PVP/练习装备后为空（真实背包归PVP系统DB），"
-                    + "已从PVP DB快照真实净物品 " + dbCount + " 件，死亡/离场还原后将补回");
+                    + " 进场背包回收 " + stripped + " 件PVP/练习装备后为空（净背包=空，玩家本就空手进场），"
+                    + "死亡/离场还原后补回 0 件（=空背包）");
             return;
         }
         // ★ 非全空：玩家带入了非PVP物品。先二次回收所有PVP/练习装备（含裸练习武器/盾/弓/肉），
@@ -1130,6 +1132,14 @@ public class PVPTestManager implements Listener {
             p.getInventory().setItemInOffHand(null);
         }
         return count;
+    }
+
+    /** ★ 续24-C：供 StackConfigManager 0信任炸开前调用，清理 PVP/练习装备残留。
+     *  PVP 系统发放在背包的裸装备（无标记）或带标记装备，在堆叠停用炸开前需先回收，
+     *  避免被误炸到相邻空槽导致玩家背包多出 PVP 装备。
+     *  @return 回收件数 */
+    public int reclaimAndStripPVPSpecialEquip(Player p) {
+        return 回收PVPSpecialEquip(p);
     }
 
 
