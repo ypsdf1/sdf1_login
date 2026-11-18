@@ -490,10 +490,12 @@ public class StackConfigManager implements Listener {
                 int cfgMax = getMaxStackSize(item.getType());
                 if (cfgMax <= 0) {
                     // ★ 续24（0信任模式）：停用/映射被清空 → 已堆叠物品强制炸开到 vanilla 默认，
-                    //   不依赖玩家手动拆。restoreDefault 交还原版组件；数量超默认则原地拆分。
-                    boolean restored = restoreDefaultStackSize(item);
-                    int burst = restored ? 0 : burstItem(inv, i, item);
-                    if (restored || burst > 0) {
+                    //   不依赖玩家手动拆。burstItem 内部统一处理：
+                    //   数量超默认 → 拆分到多个相邻空槽(每份≤默认)并 unsetData 交还原版；
+                    //   数量未超 → 仅 unsetData 交还原版组件。无需先调 restoreDefaultStackSize
+                    //   （其 unsetData 返回 true 会短路 burstItem，导致 64 蛋仍是一格 64 不炸开）。
+                    int burst = burstItem(inv, i, item);
+                    if (burst > 0) {
                         inv.setItem(i, item);
                         changed++;
                     }

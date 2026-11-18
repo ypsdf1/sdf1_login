@@ -1653,7 +1653,17 @@ public class PVPArenaManager implements Listener {
         //   错5次弹回出生点。命令入口（passwordVerified）已校验过密码，不再拦。
         //   提前 return：不登记 inPVPArena、不清背包、不开选装 GUI、不启动 60 秒踢人计时，
         //   输对后由 handlePasswordInput 放行重走本流程。
+        // ★ 续25（靶场空背包根因，2026-11-18）：pvp_test 靶场世界由 PVPTestManager 独占管理背包。
+        //   此前 isPVPWorld 匹配 pvp_ 前缀把 pvp_test 也接管，本系统 onPlayerEnterPVPWorld 会
+        //   backupInventory(skipDb=false 写 DB)+clearInventory+选装GUI，与 PVPTestManager.startTest
+        //   的备份/清空/发装备互相踩踏，还原时本系统读 DB 旧坏备份 → 死亡/离场还原空白背包。
+        //   靶场背包全程交给 PVPTestManager，本系统对 pvp_test 世界直接放行。
         String worldName = player.getWorld().getName();
+        if (PVPTestManager.PVP_TEST_WORLD_NAME.equals(worldName)) {
+            plugin.getLogger().info("[PVP] 玩家 " + playerName + " 进入靶场世界 " + worldName
+                    + "，背包由 PVP测试系统独占管理，本系统跳过备份/清空/选装");
+            return;
+        }
         if (isPrivateRoomWorld(worldName)
                 && passwordRoomPwd.containsKey(worldName)
                 && !passwordRoomPwd.get(worldName).isEmpty()
