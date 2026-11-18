@@ -1848,11 +1848,26 @@ function syncLogin() {
             if ($registerTime > 1000000000000) { $registerTime = intval($registerTime / 1000); }
             if ($lastLoginTime > 1000000000000) { $lastLoginTime = intval($lastLoginTime / 1000); }
 
+            // ★ 第59批（邮箱事故修复）：PHP 作为 Java 权威 db 的镜像，email 不得无条件写入。
+            //   此前 INSERT OR REPLACE 直接写 $user['email'] ?? '' —— Java 全量推送时若 email 为空，
+            //   会把 PHP 镜像已绑定的邮箱整行替换成空，与 Java 侧对账收回叠加造成全服邮箱批量清空（2026-11-18 08:50:48 事故）。
+            //   改为两步法：先读旧 email，本次推送 email 非空才覆盖；为空则沿用旧值（COALESCE 语义，空值不抹镜像已有邮箱）。
+            $incomingEmail = (string)($user['email'] ?? '');
+            $oldEmail = '';
+            $sel = $db->prepare("SELECT email FROM users WHERE player_name = :selName");
+            $sel->bindValue(':selName', $name, SQLITE3_TEXT);
+            $sel->execute();
+            $selRow = $sel->fetchArray(SQLITE3_ASSOC);
+            if ($selRow) {
+                $oldEmail = (string)($selRow['email'] ?? '');
+            }
+            $finalEmail = ($incomingEmail !== '') ? $incomingEmail : $oldEmail;
+
             $stmt = $db->prepare("INSERT OR REPLACE INTO users (player_name, register_time, last_login_time, email, points, gift_stage, total_online_time, credit_score) VALUES (:name, :rt, :lt, :email, :pts, :gs, :tot, :cs)");
             $stmt->bindValue(':name', $name, SQLITE3_TEXT);
             $stmt->bindValue(':rt', $registerTime, SQLITE3_INTEGER);
             $stmt->bindValue(':lt', $lastLoginTime, SQLITE3_INTEGER);
-            $stmt->bindValue(':email', $user['email'] ?? '', SQLITE3_TEXT);
+            $stmt->bindValue(':email', $finalEmail, SQLITE3_TEXT);
             $stmt->bindValue(':pts', (int)($user['points'] ?? 0), SQLITE3_INTEGER);
             $stmt->bindValue(':gs', (int)($user['gift_stage'] ?? 0), SQLITE3_INTEGER);
             $stmt->bindValue(':tot', (int)($user['total_online_time'] ?? 0), SQLITE3_INTEGER);
