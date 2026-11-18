@@ -474,6 +474,11 @@ public class StackConfigManager implements Listener {
                                 }
                             }
                         }
+                        // ★ 续29（2026-11-18）：清完背包槽+容器+光标后，强制客户端同步。
+                        //   Paper 的 setCursor 改服务端光标，但客户端合并逻辑读的是本地缓存的
+                        //   max_stack_size 组件——unsetData 后客户端仍缓存带组件的物品 → 15+1 不能合并到 16。
+                        //   updateInventory() 强制客户端重新拉取干净物品，15+1 按原版 16 上限合并。
+                        p.updateInventory();
                     } catch (Exception ignored) {}
                 } catch (Exception e) {
                     plugin.getLogger().warning("[物品堆叠] 补扫玩家 " + p.getName() + " 失败: " + e.getMessage());
