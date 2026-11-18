@@ -340,6 +340,12 @@ public class StackConfigManager implements Listener {
                 : leftover;
         int dropToGroundAmount = leftover - toEmptySlots; // 落地部分
         int leftoverInSlots = toEmptySlots;
+        // ★ 续32 诊断日志：确认 burstItem 实际走了哪条路径（emptySlots/neededSlots/dropToGroundAmount）
+        plugin.getLogger().info("[物品堆叠][诊断] " + item.getType() + " x" + amount
+                + " vanillaMax=" + vanillaMax + " emptySlots=" + emptySlots
+                + " neededSlots=" + neededSlots + " toEmptySlots=" + toEmptySlots
+                + " dropToGroundAmount=" + dropToGroundAmount
+                + " inv=" + inv.getClass().getSimpleName());
         item.setAmount(vanillaMax);
         try { item.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
         inv.setItem(slot, item);
