@@ -321,17 +321,20 @@ public class StackConfigManager implements Listener {
         }
         // 炸开：本槽保留 vanillaMax，剩余依次填入相邻空槽（同堆叠类型），并全部 resetData
         int leftover = amount - vanillaMax;
-        // ★ 续30（2026-11-18 用户令）：探测背包空槽数；不足时剩余部分 drop 到玩家脚下（最安全，不丢不爆背包）
+        // ★ 续31（2026-11-18 用户截图：背包 36 格 + 装备槽 4 格 + offhand 1 格，
+        //   续30 探测空槽时把装备槽/offhand 也算进去，结果告示牌被填进装备槽位置 →
+        //   玩家装备槽有东西时会再次发生「误清/覆盖装备」）：
+        //   探测空槽 + 填入目标都严格限制在 slot 0-35（玩家主背包），装备槽（36-39）和
+        //   offhand（40）完全不参与。剩余部分 drop 到地上（最安全，不丢不爆背包）。
+        final int MAIN_PACK_SIZE = 36; // 玩家主背包 36 格（slot 0-35）
         int emptySlots = 0;
-        for (int n = 0; n < inv.getSize(); n++) {
+        for (int n = 0; n < MAIN_PACK_SIZE; n++) {
+            if (n == slot) continue; // 本槽已保留 vanillaMax，不算空槽
             ItemStack cur = inv.getItem(n);
             if (cur == null || cur.getType() == Material.AIR) emptySlots++;
         }
         int neededSlots = (leftover + vanillaMax - 1) / vanillaMax; // 拆分所需空槽数
-        // ★ 续30（2026-11-18 用户令：无空槽也要炸，直接丢地上——炸到地上最安全，物品不消失、背包不被误清）：
-        //   无论空槽够不够，本槽都只保留 vanillaMax，剩余部分：
-        //     - 优先填入相邻空槽
-        //     - 装满空槽后若仍有剩余 → drop 到玩家脚下（落地，可重新拾取）
+        // 主背包能装下的部分：min(leftover, 空槽数*vanillaMax)；剩余 drop 到地上
         int toEmptySlots = (emptySlots < neededSlots)
                 ? Math.min(leftover, emptySlots * vanillaMax)
                 : leftover;
@@ -345,21 +348,18 @@ public class StackConfigManager implements Listener {
             int take = Math.min(vanillaMax, leftoverInSlots);
             ItemStack part = item.clone();
             // ★ 续26：clone 后【先 unsetData 再写回】，且所有拆分出的堆叠都必须写回目标槽。
-            //   此前 part=item.clone() 在 unsetData 之前克隆，残留原自定义 max_stack_size 组件，
-            //   导致「64蛋炸成4×16」里前3份16蛋仍带自定义组件，无法再按原版合并（只能一格一个）。
-            //   正确语义：炸开=彻底交还原版堆叠，每个拆分堆叠都必须 unsetData 后 setItem 写回，
-            //   玩家可像原版一样把 16+16 合并到 vanillaMax(鸡蛋仍受 16 上限约束但能堆叠满 16/格)。
             try { part.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
             part.setAmount(take);
-            // 找相邻空槽
+            // 找相邻空槽：★ 续31 严格限制 slot 0-35（主背包），装备槽/offhand 不参与
             int target = -1;
-            for (int n = 0; n < inv.getSize(); n++) {
+            for (int n = 0; n < MAIN_PACK_SIZE; n++) {
+                if (n == slot) continue;
                 ItemStack cur = inv.getItem(n);
                 if (cur == null || cur.getType() == Material.AIR) { target = n; break; }
             }
             if (target < 0) {
-                // ★ 续30 兜底：理论上探测已保证有足够空槽，此处触发说明并发修改。
-                //   把剩余物品 drop 到地上（最安全，不丢不爆背包），不再放回本槽。
+                // 兜底：理论上探测已保证足够空槽，此处触发说明并发修改。
+                // 把剩余物品 drop 到地上（最安全，不丢不爆背包，不覆盖装备槽），不再回填本槽
                 dropToGround(inv, item, leftoverInSlots);
                 leftoverInSlots = 0;
                 break;
@@ -368,7 +368,7 @@ public class StackConfigManager implements Listener {
             newStacks++;
             leftoverInSlots -= take;
         }
-        // ★ 续30 落地：若背包空槽不足以装下全部拆分堆叠，把剩余 drop 到玩家脚下
+        // 落地：主背包空槽装不下全部拆分堆叠时，把剩余 drop 到玩家脚下（装备槽/offhand 不占）
         if (dropToGroundAmount > 0) {
             dropToGround(inv, item, dropToGroundAmount);
         }
