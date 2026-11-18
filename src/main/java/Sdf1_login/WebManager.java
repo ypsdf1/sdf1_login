@@ -4572,7 +4572,16 @@ public class WebManager {
                     }
                     dbMgr.setField(name, "register_time", longOf(row.get("register_time")));
                     dbMgr.setField(name, "last_login_time", longOf(row.get("last_login_time")));
-                    dbMgr.setField(name, "email", strOf(row.get("email")));
+                    // ★ 第59批（邮箱事故修复）：email 非空才写本地。
+                    //   对账收回时若 PHP 侧 email 为空（镜像本就不该有值），不得抹掉 Java 权威 db 已绑定的邮箱，
+                    //   否则一次 PHP 通信抖动 + 网络恢复首轮全量收回就会把全服玩家邮箱批量清空（2026-11-18 08:50:48 事故根因）。
+                    //   空值跳过 setField，保留本地既有值；只有 PHP 侧 email 非空才覆盖本地。
+                    String pulledEmail = strOf(row.get("email"));
+                    if (!pulledEmail.isEmpty()) {
+                        dbMgr.setField(name, "email", pulledEmail);
+                    } else if (dbMgr.userExists(name) && !strOf(dbMgr.getField(name, "email")).isEmpty()) {
+                        plugin.getLogger().info("[对账] users: " + name + " PHP侧email为空，保留本地已绑定邮箱不覆盖（防邮箱被误清）");
+                    }
                     dbMgr.setField(name, "points", intOf(row.get("points")));
                     dbMgr.setField(name, "gift_stage", intOf(row.get("gift_stage")));
                     dbMgr.setField(name, "total_online_time", intOf(row.get("total_online_time")));
