@@ -321,12 +321,28 @@ public class StackConfigManager implements Listener {
         }
         // 炸开：本槽保留 vanillaMax，剩余依次填入相邻空槽（同堆叠类型），并全部 resetData
         int leftover = amount - vanillaMax;
+        // ★ 续30（2026-11-18 用户令）：探测背包空槽数；不足时剩余部分 drop 到玩家脚下（最安全，不丢不爆背包）
+        int emptySlots = 0;
+        for (int n = 0; n < inv.getSize(); n++) {
+            ItemStack cur = inv.getItem(n);
+            if (cur == null || cur.getType() == Material.AIR) emptySlots++;
+        }
+        int neededSlots = (leftover + vanillaMax - 1) / vanillaMax; // 拆分所需空槽数
+        // ★ 续30（2026-11-18 用户令：无空槽也要炸，直接丢地上——炸到地上最安全，物品不消失、背包不被误清）：
+        //   无论空槽够不够，本槽都只保留 vanillaMax，剩余部分：
+        //     - 优先填入相邻空槽
+        //     - 装满空槽后若仍有剩余 → drop 到玩家脚下（落地，可重新拾取）
+        int toEmptySlots = (emptySlots < neededSlots)
+                ? Math.min(leftover, emptySlots * vanillaMax)
+                : leftover;
+        int dropToGroundAmount = leftover - toEmptySlots; // 落地部分
+        int leftoverInSlots = toEmptySlots;
         item.setAmount(vanillaMax);
         try { item.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
         inv.setItem(slot, item);
         int newStacks = 0;
-        while (leftover > 0) {
-            int take = Math.min(vanillaMax, leftover);
+        while (leftoverInSlots > 0) {
+            int take = Math.min(vanillaMax, leftoverInSlots);
             ItemStack part = item.clone();
             // ★ 续26：clone 后【先 unsetData 再写回】，且所有拆分出的堆叠都必须写回目标槽。
             //   此前 part=item.clone() 在 unsetData 之前克隆，残留原自定义 max_stack_size 组件，
@@ -342,14 +358,51 @@ public class StackConfigManager implements Listener {
                 if (cur == null || cur.getType() == Material.AIR) { target = n; break; }
             }
             if (target < 0) {
-                // 背包无空槽 → 丢弃多余部分（0信任：宁可丢也不允许超默认合并）
+                // ★ 续30 兜底：理论上探测已保证有足够空槽，此处触发说明并发修改。
+                //   把剩余物品 drop 到地上（最安全，不丢不爆背包），不再放回本槽。
+                dropToGround(inv, item, leftoverInSlots);
+                leftoverInSlots = 0;
                 break;
             }
             inv.setItem(target, part);
             newStacks++;
-            leftover -= take;
+            leftoverInSlots -= take;
+        }
+        // ★ 续30 落地：若背包空槽不足以装下全部拆分堆叠，把剩余 drop 到玩家脚下
+        if (dropToGroundAmount > 0) {
+            dropToGround(inv, item, dropToGroundAmount);
         }
         return newStacks;
+    }
+
+    /**
+     * ★ 续30（2026-11-18 用户令「无空槽也要炸，直接丢地上，炸到地上最安全」）：
+     * 把物品 drop 到该背包所属玩家的脚下位置（原地落地，随玩家移动而移动）。
+     * 落地前 unsetData 交还原版堆叠组件，防止落地的 itemStack 残留自定义上限。
+     * 仅处理玩家背包场景（其它 Inventory 类型跳过 drop）。
+     */
+    private void dropToGround(Inventory inv, ItemStack item, int amount) {
+        if (amount <= 0) return;
+        if (!(inv instanceof org.bukkit.inventory.PlayerInventory)) return;
+        org.bukkit.entity.HumanEntity holder = ((org.bukkit.inventory.PlayerInventory) inv).getHolder();
+        if (!(holder instanceof Player)) return;
+        Player p = (Player) holder;
+        ItemStack drop = item.clone();
+        try { drop.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.MAX_STACK_SIZE); } catch (Exception ignored) {}
+        drop.setAmount(amount);
+        org.bukkit.Location loc = p.getLocation();
+        org.bukkit.entity.Item dropped = p.getWorld().dropItem(loc, drop);
+        if (dropped != null) {
+            // 让落地的物品轻微向玩家前方弹出，避免 100% 堆叠到同一个点
+            dropped.setVelocity(
+                p.getLocation().getDirection().multiply(0.12)
+                .add(new org.bukkit.util.Vector(0, 0.3, 0))
+            );
+            // MC 26.x 已移除 setPickable(boolean)，改用 setCanPickup（仅对特定实体类型有效）
+            // Item 在 Paper 里 setCanPickup 默认无操作（Item 没有此方法），保持默认即可
+        }
+        plugin.getLogger().info("[物品堆叠] " + p.getName() + " 的 " + drop.getType()
+                + " x" + amount + " 已炸到地上（位于 " + (int)loc.getX() + "," + (int)loc.getY() + "," + (int)loc.getZ() + "），稍后可拾取");
     }
 
     /**
