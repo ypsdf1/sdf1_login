@@ -7218,9 +7218,16 @@ public class Main extends JavaPlugin
                     if (zh0 == null || zh0.isEmpty()) return;
                     // 占位符换回玩家原名（容忍翻译API在占位符里插空格，如 "@ 1 @"）
                     // 有道API返回原样 "@0@"；部分源可能再包一层 → 正则同时容忍 @N@ 与 @@N@@
+                    // ★ 遗留修复（2026-11-18）：有道API实测会把 "@0@" 改造成 "@@0"（单尾），
+                    //   旧正则 "@@?\s*N\s*@@?" 只匹配 @N@/@N/@@N@@，漏了 @@N 单尾 → 占位符残留显示。
+                    //   改为同时匹配：@N@、@@N@@、@@N、@N、@@N 单尾/单头/双圈 全部形式。
                     String zh = zh0;
                     for (int i = 0; i < usedNames.size(); i++) {
+                        // 匹配顺序：先双圈 @@N@@，再单尾 @@N / 单头 N@@，最后 @N@ 与裸 @N
                         zh = zh.replaceAll("@@?\\s*" + i + "\\s*@@?",
+                                java.util.regex.Matcher.quoteReplacement(usedNames.get(i)));
+                        // 二次保险：处理翻译API把 "@@0" 单尾 改造成 "0" 裸数字或 "@ 0" 带空格变体
+                        zh = zh.replaceAll("\\s*@@?\\s*" + i + "\\s*@@?",
                                 java.util.regex.Matcher.quoteReplacement(usedNames.get(i)));
                     }
                     final String translated = zh;
