@@ -489,10 +489,8 @@ public class CustomScreenManager implements Listener {
                             .type(type)
             );
 
-            // 发送对话框（通过 ClickEvent.showDialog 触发）
-            p.sendMessage(Component.empty().clickEvent(
-                    net.kyori.adventure.text.event.ClickEvent.showDialog(dialog)
-            ));
+            // 直接调用 player.showDialog(dialog)（Paper 服务端运行时实现，发送 Dialog 包给客户端）
+            p.showDialog(dialog);
 
             plugin.getLogger().info("[自定义屏幕] " + p.getName() + " Java版自定义屏幕已弹出: " + new File(pendingFile).getName());
 
