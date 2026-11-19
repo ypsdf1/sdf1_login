@@ -24,6 +24,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
@@ -45,6 +46,9 @@ public class CustomScreenManager implements Listener {
     private final JavaPlugin plugin;
     private final Map<UUID, PendingSign> pendingSigs = new ConcurrentHashMap<>();
     private final Map<UUID, String> draftSignatures = new ConcurrentHashMap<>();
+    // ★ 125 续15d 知情同意门控：记录"已点过查看协议原文"的玩家UUID。
+    //   基岩版签收前必须命中此集合（未查看原文拒签收）——堵"没读协议就盲签"的冒名顶替/侥幸路径。
+    private final Set<UUID> readAgreement = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     // 目录常量
     private static final String AGREEMENT_DIR = "用户协议";
@@ -270,9 +274,16 @@ public class CustomScreenManager implements Listener {
         // 拒签进二次确认 GUI（同为 ASCII 标题）。
         org.bukkit.inventory.Inventory gui = Bukkit.createInventory(null, 9, "AGREEMENT_SIGN");
 
+        // slot 3: 查看协议原文（写字板，点击打开书读全文）★ 125 续15d
+        // 基岩版此前只有 签收/拒签 两按钮，无法查看协议原文（问题1）。加此入口，
+        // 且签收被 readAgreement 门控——必须先点它查看原文，才能签收（知情同意强制层）。
+        ItemStack readItem = new ItemStack(Material.BOOK, 1);
+        readItem.setItemMeta(buildMeta(Material.BOOK, "§e§l📖 查看协议原文", "点击打开协议全文，阅读后再签收。未查看原文无法签收。"));
+        gui.setItem(3, readItem);
+
         // slot 4: 签收（绿）
         ItemStack signItem = new ItemStack(Material.LIME_STAINED_GLASS_PANE, 1);
-        signItem.setItemMeta(buildMeta(Material.LIME_STAINED_GLASS_PANE, "§a§l✔ 签收", "点击确认签收（以您的游戏ID「" + p.getName() + "」作为签名落盘回执）"));
+        signItem.setItemMeta(buildMeta(Material.LIME_STAINED_GLASS_PANE, "§a§l✔ 签收", "已查看原文后点此确认签收（以您的游戏ID「" + p.getName() + "」作为签名落盘回执）"));
         gui.setItem(4, signItem);
 
         // slot 5: 拒签（红）
@@ -281,7 +292,8 @@ public class CustomScreenManager implements Listener {
         gui.setItem(5, denyItem);
 
         p.openInventory(gui);
-        p.sendMessage(Component.text("§6【基岩版签收】点绿色按钮签收（以游戏ID「" + p.getName() + "」为签名），点红色按钮拒签。"));
+        p.sendMessage(Component.text("§6【基岩版签收】点 📖查看协议原文 阅读全文，再点绿色按钮签收（以游戏ID「" + p.getName() + "」为签名），点红色按钮拒签。"));
+        p.sendMessage(Component.text("§e未查看原文无法签收。"));
     }
 
     /**
@@ -362,10 +374,33 @@ public class CustomScreenManager implements Listener {
         ItemStack clicked = e.getCurrentItem();
         e.setCancelled(true); // 默认取消，防止玩家拿走 GUI 物品
 
+        // slot 3: 查看协议原文 ★ 125 续15d（知情同意门控入口）
+        if (slot == 3 && clicked != null && clicked.getType() == Material.BOOK) {
+            // 打开书写全文，标记"已查看原文"（签收前置条件）
+            readAgreement.add(p.getUniqueId());
+            try {
+                org.bukkit.inventory.meta.ItemMeta rawMeta = createBookItem(ps.content, new File(ps.pendingFile).getName()).getItemMeta();
+                if (rawMeta instanceof org.bukkit.inventory.meta.BookMeta) {
+                    p.openBook((org.bukkit.inventory.meta.BookMeta) rawMeta);
+                } else {
+                    p.sendMessage(Component.text("§7协议原文：\n" + (ps.content != null && ps.content.length() > 400 ? ps.content.substring(0, 400) + "..." : String.valueOf(ps.content))));
+                }
+            } catch (Exception ex) {
+                p.sendMessage(Component.text("§7协议原文：\n" + (ps.content != null && ps.content.length() > 400 ? ps.content.substring(0, 400) + "..." : String.valueOf(ps.content))));
+            }
+            return;
+        }
+
         if (slot == 4 && clicked != null && clicked.getType() == Material.LIME_STAINED_GLASS_PANE) {
-            // 签收：基岩版不依赖书/Dialog，直接用玩家名作为签名落盘（玩家名即其游戏ID）
-            // handleAccept 校验 signature==p.getName()，玩家名必然通过 → 落盘回执 + 正常游戏
+            // ★ 125 续15d 知情同意门控：未查看原文 → 拒签收（堵"没读协议就盲签"的侥幸路径）
+            if (!readAgreement.contains(p.getUniqueId())) {
+                p.sendMessage(Component.text("§c请先点 📖查看协议原文 阅读全文，再签收。"));
+                p.sendMessage(Component.text("§e未阅读协议原文无法签收。"));
+                return;
+            }
+            // 签收：基岩版直接用真实玩家名作为签名落盘（签名=真实游戏ID，冒名顶替无法伪造他人ID）
             handleAccept(p, ps, p.getName());
+            readAgreement.remove(p.getUniqueId());
             p.closeInventory();
         } else if (slot == 5 && clicked != null && clicked.getType() == Material.RED_STAINED_GLASS_PANE) {
             // 拒签：二次确认 GUI（标题同为固定 ASCII）
@@ -456,7 +491,7 @@ public class CustomScreenManager implements Listener {
 
         try {
             String title = "【待签收】" + new File(pendingFile).getName();
-            String body = content.length() > 500 ? content.substring(0, 500) + "...(全文请右键书查看)" : content;
+            String body = content.length() > 500 ? content.substring(0, 500) + "…（正文较长，此处显示前 500 字，完整原文请阅读后再表态）" : content;
 
             // 构建 DialogBase：标题 + 正文 + 签名输入框
             io.papermc.paper.registry.data.dialog.DialogBase base =
