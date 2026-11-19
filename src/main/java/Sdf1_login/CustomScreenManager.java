@@ -195,11 +195,14 @@ public class CustomScreenManager implements Listener {
         // 提取动作配置
         ActionConfig actions = parseActionConfig(content, fileName);
 
+        // ★ 125 续15i：展示正文剥离内嵌 JSON 动作配置块（元数据不进玩家视野）
+        String displayContent = stripJsonBlock(content);
+
         // 基岩版走 GUI（书与笔），Java 版也走 GUI（统一逻辑，死循环弹窗）
         if (isBedrock(p)) {
-            showBedrockSign(p, pendingFile, ackFileName, content, actions);
+            showBedrockSign(p, pendingFile, ackFileName, displayContent, actions);
         } else {
-            showCustomScreen(p, pendingFile, ackFileName, content, actions);
+            showCustomScreen(p, pendingFile, ackFileName, displayContent, actions);
         }
     }
 
@@ -251,6 +254,21 @@ public class CustomScreenManager implements Listener {
 
     private void ensureDir(File dir) {
         if (!dir.exists()) dir.mkdirs();
+    }
+
+    /**
+     * ★ 125 续15i：剥离 markdown 内嵌 ```json ... ``` 块（动作配置），只留正文。
+     * 根因：JSON 块（accept/deny 动作配置）是服务端元数据，不该出现在玩家看到的 GUI 正文/书里。
+     * 截图1 铁证：2111.测试1 的 JSON 块「```json {"accept":"","deny":"kick"}```」直接渲染在 GUI 正文里。
+     * 解析配置用原文（parseActionConfig 在剥离前调用），展示用剥离后正文，二者解耦。
+     */
+    private String stripJsonBlock(String raw) {
+        if (raw == null) return null;
+        // 删除 ```json ... ``` 块（含围栏行），保留其余正文
+        String stripped = raw.replaceAll("(?s)```\\s*json\\s*\\n[\\s\\S]*?```", "");
+        // 清理剥离后多余的空行（连续 3 个以上换行压成 2 个）
+        stripped = stripped.replaceAll("\\n{3,}", "\n\n");
+        return stripped.trim();
     }
 
     /**
