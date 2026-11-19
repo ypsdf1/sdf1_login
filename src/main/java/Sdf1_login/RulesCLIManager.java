@@ -345,43 +345,73 @@ public class RulesCLIManager implements Listener {
         return pages;
     }
 
-    // ==================== GUI（成书阅读：书与笔）====================
+    // ==================== GUI（按钮式：选协议 + 翻页，领地范式）====================
+
+    /** GUI 标题（ASCII，基岩版可识别） */
+    private static final String GUI_TITLE_LIST = "RULES_MENU";
+    // 每个玩家当前 GUI 页码
+    private final Map<UUID, Integer> guiPage = new ConcurrentHashMap<>();
+    private static final int GUI_PAGE_SIZE = 45; // 0~44 槽位给协议按钮
+
+    private ItemStack mkItem(Material mat, String name, String... lore) {
+        ItemStack item = new ItemStack(mat);
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.setDisplayName(name);
+            if (lore.length > 0) meta.setLore(java.util.Arrays.asList(lore));
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
 
     /**
-     * 打开 GUI：每个已签协议一个 BOOK 图标，点击 → 直接开 书与笔 成书 UI 阅读全文。
-     * 不再用聊天框打印内容；内容在成书 UI 内阅读（Java 版 + 基岩版都支持）。
+     * 打开 /rules GUI（按钮式，原样参考领地 AreaGUIManager）：
+     * 上方 0~44 槽位 = 已签协议按钮（点击直接开成书 UI 阅读）；
+     * 底部 45/48/53 = 上一页/关闭/下一页。
+     * 内容不在聊天框打印；点协议按钮 → 书与笔成书全屏阅读。
      */
     public void openGUI(Player p) {
+        openGuiPage(p, guiPage.getOrDefault(p.getUniqueId(), 0));
+    }
+
+    private void openGuiPage(Player p, int page) {
+        guiPage.put(p.getUniqueId(), page);
         LinkedHashMap<String, String> signed = listSignedAgreements(p.getName());
-        int size = 54;
-        Inventory inv = Bukkit.createInventory(null, size, GUI_TITLE);
-        int slot = 0;
-        for (String key : signed.keySet()) {
-            if (slot >= size) break;
+        List<String> keys = new ArrayList<>(signed.keySet());
+        Inventory inv = Bukkit.createInventory(null, 54, GUI_TITLE_LIST);
+
+        int start = page * GUI_PAGE_SIZE;
+        int end = Math.min(start + GUI_PAGE_SIZE, keys.size());
+
+        for (int i = start; i < end; i++) {
+            String key = keys.get(i);
+            int slot = i - start;
             String content = readFile(new File(signed.get(key)));
             String preview = truncatePreview(content, 100);
-            ItemStack book = new ItemStack(Material.BOOK, 1);
-            ItemMeta meta = book.getItemMeta();
-            meta.setDisplayName("§e§l📜 " + key);
             List<String> lore = new ArrayList<>();
-            lore.add("§7协议原文前 100 字预览：");
+            lore.add("§7前 100 字预览：");
             lore.add("§f" + (preview != null ? preview : "（空）"));
             lore.add("");
-            lore.add("§a点击 打开 书与笔 成书 UI 阅读全文");
+            lore.add("§a点击 → 书与笔成书 UI 阅读全文");
             lore.add("§7可翻页 / 合上 / 随时返回菜单");
-            meta.setLore(lore);
-            meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
-            book.setItemMeta(meta);
-            inv.setItem(slot, book);
-            slot++;
+            inv.setItem(slot, mkItem(Material.BOOK, "§e§l📜 " + key,
+                    lore.toArray(new String[0])));
         }
-        if (signed.isEmpty()) {
-            ItemStack hint = new ItemStack(Material.BARRIER, 1);
-            ItemMeta hm = hint.getItemMeta();
-            hm.setDisplayName("§c§l未签收任何协议");
-            hm.setLore(java.util.Arrays.asList("§7先完成用户协议签收流程，再 /rules 查看原文。"));
-            hint.setItemMeta(hm);
-            inv.setItem(0, hint);
+
+        if (keys.isEmpty()) {
+            inv.setItem(22, mkItem(Material.BARRIER, "§c§l未签收任何协议",
+                    "§7先完成用户协议签收流程，", "§7再 /rules 查看原文。"));
+        }
+
+        // 底部分页控制（对齐领地 T_LAND_LIST：45 上一页 / 48 关闭 / 53 下一页）
+        int totalPages = Math.max(1, (int) Math.ceil((double) keys.size() / GUI_PAGE_SIZE));
+        if (page > 0) {
+            inv.setItem(45, mkItem(Material.ARROW, "§e§l上一页", "§7点击返回上一页"));
+        }
+        inv.setItem(48, mkItem(Material.NETHER_STAR, "§c§l关闭菜单", "§7点击关闭 /rules 菜单"));
+        inv.setItem(49, mkItem(Material.PAPER, "§7§l" + (page + 1) + "/" + totalPages + " 页", ""));
+        if (page < totalPages - 1) {
+            inv.setItem(53, mkItem(Material.ARROW, "§e§l下一页", "§7点击进入下一页"));
         }
         p.openInventory(inv);
     }
@@ -393,30 +423,46 @@ public class RulesCLIManager implements Listener {
         return content.substring(0, maxChars) + "…";
     }
 
-    /** GUI 点击：点 BOOK → 直接开 书与笔 成书 UI（不再用聊天框打印内容） */
+    /** GUI 点击分发（对齐领地 onInvClick：按 getTitle() 精确匹配 + 槽位判断） */
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onGuiClick(InventoryClickEvent e) {
         String title = e.getView().getTitle();
-        if (!GUI_TITLE.equals(title)) return;
+        if (!GUI_TITLE_LIST.equals(title)) return;
         if (!(e.getWhoClicked() instanceof Player)) return;
         Player p = (Player) e.getWhoClicked();
         int raw = e.getRawSlot();
-        if (raw < 0) return;
-        ItemStack clicked = e.getView().getTopInventory().getItem(raw);
-        if (clicked == null || clicked.getType() != Material.BOOK) return;
-        e.setCancelled(true);
-        ItemMeta meta = clicked.getItemMeta();
-        String display = meta.getDisplayName();
-        if (display == null) return;
-        String key = display
-                .replaceAll("§e§l", "")
-                .replaceAll("📜", "")
-                .replaceAll("§[0-9a-fk-orA-FK-OR]", "")
-                .trim();
-        openBook(p, key);
+        e.setCancelled(true); // 防拿走 GUI 物品
+
+        if (raw < 0) return; // 玩家自身物品栏
+
+        LinkedHashMap<String, String> signed = listSignedAgreements(p.getName());
+        List<String> keys = new ArrayList<>(signed.keySet());
+        int page = guiPage.getOrDefault(p.getUniqueId(), 0);
+        int start = page * GUI_PAGE_SIZE;
+        int end = Math.min(start + GUI_PAGE_SIZE, keys.size());
+
+        // 协议按钮（0~44 槽位）
+        if (raw >= 0 && raw < (end - start)) {
+            String key = keys.get(start + raw);
+            if (e.isLeftClick() && !e.isShiftClick()) {
+                p.closeInventory();
+                openBook(p, key);
+            }
+            return;
+        }
+        // 分页控制
+        int totalPages = Math.max(1, (int) Math.ceil((double) keys.size() / GUI_PAGE_SIZE));
+        if (raw == 45 && page > 0) {
+            openGuiPage(p, page - 1);
+        } else if (raw == 53 && page < totalPages - 1) {
+            openGuiPage(p, page + 1);
+        } else if (raw == 48) {
+            p.closeInventory();
+            guiPage.remove(p.getUniqueId());
+        }
     }
 
-    /** 调出指定协议：打开成书 UI（书与笔）。 */
+    /** 调出指定协议：打开成书 UI（供 /rules <名> 子命令）。 */
     private void openAgreement(Player p, String target, int page) {
         String name = p.getName();
         LinkedHashMap<String, String> signed = listSignedAgreements(name);
@@ -425,7 +471,7 @@ public class RulesCLIManager implements Listener {
             return;
         }
         String key = null;
-        if (target.matches("\\d+")) {
+        if (target.matches("[0-9]+")) {
             int idx = Integer.parseInt(target) - 1;
             List<String> keys = new ArrayList<>(signed.keySet());
             if (idx >= 0 && idx < keys.size()) key = keys.get(idx);
@@ -444,9 +490,10 @@ public class RulesCLIManager implements Listener {
     }
 
     /**
-     * 打开 书与笔（成书 UI）：Material.BOOK 的 BookMeta + Player.openBook 全屏阅读。
-     * ★ 125 续15l：GUI/CLI 主通道都是直接开成书 UI，内容不在聊天框打印；
-     * 仅当 openBook 异常时，才回退到把全文贴进聊天（兜底，正常不会触发）。
+     * 打开成书 UI：Material.WRITTEN_BOOK（成书）的 BookMeta + Player.openBook 全屏阅读。
+     * ★ 125 续15l-2：Paper 26.3 中 Material.BOOK 的 ItemMeta 不是 BookMeta（新 NBT 体系），
+     *   改用 Material.WRITTEN_BOOK（和 WebManager 小票同范式），强转 BookMeta 成功。
+     * 仅当 openBook 异常时才回退聊天贴全文。
      */
     private void openBook(Player p, String key) {
         String content = findAgreementContent(key, p.getName());
@@ -455,22 +502,21 @@ public class RulesCLIManager implements Listener {
             return;
         }
         try {
-            ItemStack bookItem = new ItemStack(Material.BOOK, 1);
-            ItemMeta rawMeta = bookItem.getItemMeta();
-            if (rawMeta instanceof BookMeta) {
-                BookMeta bm = (BookMeta) rawMeta;
-                bm.setTitle("§6" + key);
-                bm.setAuthor("Sdf1_login");
-                List<String> pages = paginate(content, 380);
-                bm.setPages(pages);
-                p.openBook(bm);
-                p.sendMessage(Component.text("§a已打开 书与笔「" + key + "」（共 " + pages.size() + " 页），右键翻页，合上后再次右键可继续。"));
+            ItemStack bookItem = new ItemStack(Material.WRITTEN_BOOK, 1);
+            BookMeta bm = (BookMeta) bookItem.getItemMeta();
+            if (bm == null) {
+                p.sendMessage(Component.text("§c成书元数据创建失败（WRITTEN_BOOK 的 ItemMeta 为空）。"));
                 return;
             }
-            p.sendMessage(Component.text("§c书与笔元数据创建失败（Material.BOOK 的 ItemMeta 不是 BookMeta）。"));
+            bm.setTitle("§6" + key);
+            bm.setAuthor("Sdf1_login");
+            List<String> pages = paginate(content, 380);
+            bm.setPages(pages);
+            p.openBook(bm);
+            p.sendMessage(Component.text("§a已打开成书「" + key + "」（共 " + pages.size() + " 页），右键翻页，合上后再次右键可继续。"));
         } catch (Exception ex) {
             plugin.getLogger().warning("[用户协议] openBook 失败 " + key + ": " + ex.getMessage());
-            p.sendMessage(Component.text("§c书与笔打开失败，改用聊天展示原文："));
+            p.sendMessage(Component.text("§c成书打开失败，改用聊天展示原文："));
             for (String pg : paginate(content, 150)) p.sendMessage(Component.text("§7" + pg));
         }
     }
