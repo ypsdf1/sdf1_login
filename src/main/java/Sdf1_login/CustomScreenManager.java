@@ -577,8 +577,15 @@ public class CustomScreenManager implements Listener {
                                             //   旧逻辑（125续13）这里用 player.getName() 兜底后照样 handleAccept 落盘——
                                             //   即玩家随便填"123"也能签收成功，服务端只提示不拦截（f018帧铁证"签名123不匹配"+"已签收"）。
                                             //   现改为拒绝：不落盘，要求重签或改走拒签，绝不允许不匹配签名放行。
-                                            // ★ 125 续15e "第一道闸就干活"：乱写签名=闲杂人员，立即送客（不让他自由活动）。
-                                            kickUnsignedPlayer(player, sigTrim, "乱写签名，未通过用户协议门禁");
+                                            // ★ 125 续15f 解耦：乱写签名=闲杂人员，走拒签路径（executeDenyAction）而非"用户协议送客"路径。
+                                            //   旧 15e 硬编码 kickUnsignedPlayer 带"[用户协议]"标签 + "请重新 /reg"文案——
+                                            //   把用户协议专属处置套到 JSON 块场景（用户铁证：JSON 块配置 deny:kick，但被按用户协议规则处置）。
+                                            //   现改：提示乱写 + 立即执行当前 JSON 块 denyAction（kick/del/ban），两种处置彻底解耦。
+                                            player.sendMessage(Component.text("§c签名「" + sigTrim + "」与您的游戏ID（" + player.getName() + "）不匹配，闲杂人员过不了门禁，将执行拒签动作。"));
+                                            executeDenyAction(player, cur.actions);
+                                            cleanupUI(player);
+                                            pendingSigs.remove(player.getUniqueId());
+                                            draftSignatures.remove(player.getUniqueId());
                                         }
                                     },
                                     acceptOptions
@@ -684,8 +691,13 @@ public class CustomScreenManager implements Listener {
                                             // ★ 125 续15 修复 Bug3：签名与玩家游戏ID一致 → 正常签收落盘
                                             handleAccept(player, cur, sigTrim);
                                         } else {
-                                            // ★ 125 续15e "第一道闸就干活"：乱写签名=闲杂人员，立即送客
-                                            kickUnsignedPlayer(player, sigTrim, "乱写签名，未通过用户协议门禁");
+                                            // ★ 125 续15f 解耦：乱写签名=闲杂人员，走拒签路径（executeDenyAction）而非"用户协议送客"路径。
+                                            //   提示乱写 + 立即执行当前 JSON 块 denyAction（kick/del/ban），两种处置彻底解耦。
+                                            player.sendMessage(Component.text("§c签名「" + sigTrim + "」与您的游戏ID（" + player.getName() + "）不匹配，闲杂人员过不了门禁，将执行拒签动作。"));
+                                            executeDenyAction(player, cur.actions);
+                                            cleanupUI(player);
+                                            pendingSigs.remove(player.getUniqueId());
+                                            draftSignatures.remove(player.getUniqueId());
                                         }
                                     },
                                     sigOpts
@@ -1189,8 +1201,12 @@ public class CustomScreenManager implements Listener {
         // 第二阶段：已有签名，等确认
         if (msg.equals("sign") || msg.equals("s") || msg.equals("签收")) {
             if (!draft.equalsIgnoreCase(p.getName())) {
-                // ★ 125 续15e "第一道闸就干活"：聊天里乱写签名=闲杂人员，送客
-                kickUnsignedPlayer(p, draft, "乱写签名，未通过用户协议门禁");
+                // ★ 125 续15f 解耦：聊天里乱写签名=闲杂人员，走拒签路径（executeDenyAction）而非"用户协议送客"路径。
+                p.sendMessage(Component.text("§c签名「" + draft + "」与您的游戏ID（" + p.getName() + "）不匹配，闲杂人员过不了门禁，将执行拒签动作。"));
+                executeDenyAction(p, ps.actions);
+                cleanupUI(p);
+                pendingSigs.remove(p.getUniqueId());
+                draftSignatures.remove(p.getUniqueId());
                 e.setCancelled(true);
                 return;
             }
@@ -1245,8 +1261,12 @@ public class CustomScreenManager implements Listener {
             if (signature.equalsIgnoreCase(p.getName())) {
                 handleAccept(p, ps, signature);
             } else {
-                // ★ 125 续15e "第一道闸就干活"：乱写签名=闲杂人员，立即送客
-                kickUnsignedPlayer(p, signature, "乱写签名，未通过用户协议门禁");
+                // ★ 125 续15f 解耦：乱写签名=闲杂人员，走拒签路径（executeDenyAction）而非"用户协议送客"路径。
+                p.sendMessage(Component.text("§c签名「" + signature + "」与您的游戏ID（" + p.getName() + "）不匹配，闲杂人员过不了门禁，将执行拒签动作。"));
+                executeDenyAction(p, ps.actions);
+                cleanupUI(p);
+                pendingSigs.remove(p.getUniqueId());
+                draftSignatures.remove(p.getUniqueId());
             }
         } else {
             confirmDeny(p, new File(ps.pendingFile).getName(), "");
