@@ -139,6 +139,15 @@ CREATE TABLE IF NOT EXISTS `player_checkins` (
   KEY `idx_player_checkins_player` (`player_name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+-- caoyuanphp.rules_ack
+CREATE TABLE IF NOT EXISTS `rules_ack` (
+  `player_name` varchar(325) COLLATE utf8mb4_bin NOT NULL,
+  `signed_at` bigint(20) DEFAULT '0',
+  `rule_fingerprint` varchar(325) COLLATE utf8mb4_bin DEFAULT '',
+  `signed_content` mediumtext COLLATE utf8mb4_bin,
+  PRIMARY KEY (`player_name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 -- aoyuanjava.layer_daily_logins
 CREATE TABLE IF NOT EXISTS `player_daily_logins` (
   `player_name` varchar(325) COLLATE utf8mb4_bin NOT NULL,

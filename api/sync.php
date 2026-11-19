@@ -388,6 +388,16 @@ switch ($action) {
     case 'get_ban_board':
         getBanBoard();
         break;
+    // ===== 用户协议送达（登录页勾选门控 + PHP 同步签章）=====
+    case 'rules_status':
+        rulesStatus();
+        break;
+    case 'rules_mark':
+        rulesMark();
+        break;
+    case 'rules_content':
+        rulesContent();
+        break;
     default:
         error('未知操作: ' . $action);
 }
@@ -6074,4 +6084,232 @@ function clearPendingWebLogins() {
 
     debugLog("clearPendingWebLogins: 清理pending请求", ['cleared' => $before]);
     success(['cleared' => $before]);
+}
+
+// ============================================================================
+// ===== 用户协议送达（登录页勾选门控 + PHP 同步生成签章回执）=====
+// 数据源唯一：rules/*.md（服务器用户协议）。
+// rules 目录不存在或里面没有任何 .md 文件 → 跳过（不给勾选框、不要求签章）。
+// 玩家勾选过 → rules_ack 记一笔，下次登录自动勾；协议正文变更指纹不一致 → 需重新签。
+// ============================================================================
+
+// 读 rules 目录里所有 .md 文件（合并正文）。无则返回 null。
+function _rulesAgreementRaw() {
+    $dir = __DIR__ . '/../rules';
+    if (!is_dir($dir)) return null;
+    $files = glob($dir . '/*.md');
+    if (!$files) return null;
+    $files = array_map('basename', $files);
+    sort($files);   // 稳定排序，避免多文件时正文顺序漂移影响指纹
+    $out = '';
+    foreach ($files as $f) {
+        $p = $dir . '/' . $f;
+        if (is_readable($p)) {
+            $c = file_get_contents($p);
+            $out .= ($out === '' ? '' : "\n\n---\n\n") . $c;
+        }
+    }
+    return ($out !== '' && $out !== null) ? $out : null;
+}
+
+// 协议正文指纹（sha1，取前 40 字符全量）。正文空 → 空串。
+function _rulesFingerprint($raw) {
+    return $raw === null ? '' : sha1($raw);
+}
+
+// 取 rules_ack 表连接并保证表存在（rules_ack 建在 java 侧库 caoyuanjava，与 users 同源；
+// 用 getDB() 自动路由到正确侧别）
+function _rulesAckDb() {
+    $db = getDB();
+    $db->exec("CREATE TABLE IF NOT EXISTS rules_ack (
+        player_name TEXT NOT NULL,
+        signed_at INTEGER DEFAULT 0,
+        rule_fingerprint TEXT DEFAULT '',
+        signed_content TEXT DEFAULT '',
+        PRIMARY KEY (player_name)
+    )");
+    return $db;
+}
+
+/**
+ * rules_status：登录页加载时调，返回「是否需要协议勾选 + 当前玩家是否已签」。
+ *   - skipped=true → rules 目录无协议，前端整段隐藏勾选门
+ *   - skipped=false → 需显示勾选门
+ *   - already_signed=true → 该玩家已签且指纹未变，前端默认勾选
+ * 入参 player 可空（空 = 仅问是否 skipped + 协议标题，供未登录态）。
+ */
+function rulesStatus() {
+    $player = trim((string)getParam('player', ''));
+    $raw = _rulesAgreementRaw();
+    if ($raw === null) {
+        success(['skipped' => true, 'need_agreement' => false, 'already_signed' => false, 'player' => $player], 'no_agreement');
+        return;
+    }
+    $fp = _rulesFingerprint($raw);
+    $lineCount = count(explode("\n", $raw));
+    $already = false;
+    $title = _rulesTitleOf($raw);
+    if ($player !== '') {
+        try {
+            $db = _rulesAckDb();
+            $stmt = $db->prepare("SELECT signed_at, rule_fingerprint FROM rules_ack WHERE LOWER(player_name)=LOWER(:n) LIMIT 1");
+            $stmt->bindValue(':n', $player, SQLITE3_TEXT);
+            $res = $stmt->execute();
+            $row = $res ? $res->fetchArray(SQLITE3_ASSOC) : null;
+            if ($row) {
+                // 指纹一致才算有效已签；协议正文变了（指纹不同）→ 需重签
+                $already = ((string)$row['rule_fingerprint'] === $fp);
+            }
+        } catch (\Throwable $e) { $already = false; }
+    }
+    success([
+        'skipped' => false,
+        'need_agreement' => true,
+        'already_signed' => $already,
+        'player' => $player,
+        'fingerprint' => $fp,
+        'title' => $title,
+        'line_count' => $lineCount,
+    ], $already ? 'already_signed' : 'need_sign');
+}
+
+// 取协议标题（第一行非空、去掉 markdown # 前缀）
+function _rulesTitleOf($raw) {
+    foreach (explode("\n", $raw) as $line) {
+        $t = trim($line);
+        if ($t === '') continue;
+        return trim(ltrim($t, '#'));
+    }
+    return '服务器用户协议';
+}
+
+/**
+ * rules_mark：玩家勾选「已阅用户协议」并确认读到底部后调用。
+ * 写 rules_ack（按玩家主键 upsert）+ 在 用户协议/签收回执/<玩家名>.md 生成签章回执（与 Java 端口径对齐）。
+ * 入参 player + fingerprint（前端带上，后端以此校验玩家读的是当前版本协议，防"读旧版勾新版"）。
+ */
+function rulesMark() {
+    $player = trim((string)getParam('player', ''));
+    $fp = trim((string)getParam('fingerprint', ''));
+    if ($player === '') error('缺少玩家名');
+
+    $raw = _rulesAgreementRaw();
+    if ($raw === null) {
+        // 无协议 → 无需签章，直接成功（与 skipped 语义对齐，前端本就隐藏了勾选门）
+        success(['signed' => false, 'reason' => 'no_agreement'], 'no_agreement');
+        return;
+    }
+    $curFp = _rulesFingerprint($raw);
+    // 前端传来的指纹必须是当前版本，否则视为读到了旧协议，拒绝生效（要求重读）
+    if ($fp !== '' && $fp !== $curFp) {
+        error('协议版本已更新，请重新阅读后再勾选', 409);
+    }
+
+    $db = _rulesAckDb();
+    $now = time();
+    $stmt = $db->prepare("INSERT INTO rules_ack (player_name, signed_at, rule_fingerprint, signed_content)
+                          VALUES (:n, :t, :fp, :c)
+                          ON CONFLICT(player_name) DO UPDATE SET signed_at=:t2, rule_fingerprint=:fp2, signed_content=:c2");
+    $stmt->bindValue(':n', $player, SQLITE3_TEXT);
+    $stmt->bindValue(':t', $now, SQLITE3_INTEGER);
+    $stmt->bindValue(':fp', $curFp, SQLITE3_TEXT);
+    $stmt->bindValue(':c', $raw, SQLITE3_TEXT);
+    $stmt->bindValue(':t2', $now, SQLITE3_INTEGER);
+    $stmt->bindValue(':fp2', $curFp, SQLITE3_TEXT);
+    $stmt->bindValue(':c2', $raw, SQLITE3_TEXT);
+    $stmt->execute();
+
+    // PHP 同步生成签章回执（与 Java 端 用户协议/签收回执/<玩家名>.md 口径对齐）
+    $receiptPath = '';
+    try {
+        $receiptDir = __DIR__ . '/../用户协议/签收回执';
+        if (!is_dir($receiptDir)) @mkdir($receiptDir, 0755, true);
+        // 文件名仅保留安全字符（防路径穿越），玩家名可能带特殊字符
+        $safe = preg_replace('/[^\w\-]/', '_', $player);
+        $receiptPath = $receiptDir . '/' . $safe . '.md';
+        $receipt = _buildRulesReceipt($player, $now, $curFp, $raw);
+        file_put_contents($receiptPath, $receipt);
+    } catch (\Throwable $e) {
+        // 签章写失败不阻塞登录（DB 已记 rules_ack），仅提示
+    }
+
+    success([
+        'signed' => true,
+        'signed_at' => $now,
+        'fingerprint' => $curFp,
+        'receipt' => $receiptPath !== '' ? basename($receiptPath) : '',
+    ], '已记录用户协议签署');
+}
+
+// 组装签章回执正文（markdown，含玩家名/时间/协议标题/正文 + 签署声明）
+function _buildRulesReceipt($player, $ts, $fp, $raw) {
+    $time = date('Y-m-d H:i:s', $ts);
+    $title = _rulesTitleOf($raw);
+    $sig = substr($fp, 0, 12);
+    $lines = [];
+    $lines[] = '# 用户协议签收回执';
+    $lines[] = '';
+    $lines[] = '> 本回执由 Web 端用户协议送达流程自动生成，记录玩家签署「已阅用户协议」的时刻与协议版本。';
+    $lines[] = '';
+    $lines[] = '| 项目 | 内容 |';
+    $lines[] = '| :--- | :--- |';
+    $lines[] = '| 玩家名 | ' . $player . ' |';
+    $lines[] = '| 签署时间 | ' . $time . ' |';
+    $lines[] = '| 协议版本 | ' . $sig . ' |';
+    $lines[] = '| 签署渠道 | Web 登录页勾选门控 |';
+    $lines[] = '';
+    $lines[] = '## 签署声明';
+    $lines[] = '';
+    $lines[] = '玩家 **' . $player . '** 声明已完整阅读并理解「' . $title . '」的全部条款，';
+    $lines[] = '同意并愿意遵守其全部规定，本声明以登录页勾选「已阅用户协议」并完整阅读（滚动至协议底部）作为生效凭证。';
+    $lines[] = '';
+    $lines[] = '## 协议原文（签署时刻快照）';
+    $lines[] = '';
+    $lines[] = $raw;
+    return implode("\n", $lines);
+}
+
+/**
+ * rules_content：后台「用户协议」板块查看协议原文。
+ *   - 无协议 → 返回 skipped=true（后台提示"服务器未配置用户协议"）
+ *   - 有协议 → 返回正文 + 已签署玩家数 + 签署记录列表（供后台再次查看服务器用户协议）
+ */
+function rulesContent() {
+    $raw = _rulesAgreementRaw();
+    if ($raw === null) {
+        success(['skipped' => true, 'has_agreement' => false, 'content' => '', 'title' => ''], 'no_agreement');
+        return;
+    }
+    $fp = _rulesFingerprint($raw);
+    $title = _rulesTitleOf($raw);
+    // 已签署玩家清单
+    $signedList = [];
+    $totalSigned = 0;
+    try {
+        $db = _rulesAckDb();
+        $res = $db->query("SELECT player_name, signed_at, rule_fingerprint FROM rules_ack ORDER BY signed_at DESC");
+        if ($res) {
+            while ($row = $res->fetchArray(SQLITE3_ASSOC)) {
+                $totalSigned++;
+                if (count($signedList) < 200) {
+                    $signedList[] = [
+                        'player' => (string)($row['player_name'] ?? ''),
+                        'signed_at' => (int)($row['signed_at'] ?? 0),
+                        'current_version' => ((string)($row['rule_fingerprint'] ?? '') === $fp),
+                    ];
+                }
+            }
+        }
+    } catch (\Throwable $e) { /* 表缺失时留空 */ }
+
+    success([
+        'skipped' => false,
+        'has_agreement' => true,
+        'content' => $raw,
+        'title' => $title,
+        'fingerprint' => $fp,
+        'line_count' => count(explode("\n", $raw)),
+        'total_signed' => $totalSigned,
+        'signed_list' => $signedList,
+    ], 'ok');
 }

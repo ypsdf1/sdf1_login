@@ -2105,6 +2105,18 @@ function initTables($db, $side = null) {
             PRIMARY KEY (player_name, checkin_date)
         )");
 
+        // ★ 用户协议签收记录表（登录页"已阅用户协议"勾选 + PHP 同步生成签章回执）
+        //   player_name 主键：每个玩家单独记，勾选过一次即持久，下次登录自动勾选。
+        //   rule_fingerprint：协议内容指纹（sha1），协议正文变更时可识别旧签署已失效。
+        //   signed_at：签署时间戳；signed_content：签署时刻的协议原文快照（留档，避免事后协议被改动后回执对不上）。
+        $db->exec("CREATE TABLE IF NOT EXISTS rules_ack (
+            player_name TEXT NOT NULL,
+            signed_at INTEGER DEFAULT 0,
+            rule_fingerprint TEXT DEFAULT '',
+            signed_content TEXT DEFAULT '',
+            PRIMARY KEY (player_name)
+        )");
+
         // ★ 创建索引以提高查询性能
         $db->exec("CREATE INDEX IF NOT EXISTS idx_player_ip_changes_player ON player_ip_changes(player_name)");
         $db->exec("CREATE INDEX IF NOT EXISTS idx_player_ip_changes_time ON player_ip_changes(changed_at)");
