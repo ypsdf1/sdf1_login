@@ -315,7 +315,10 @@ public class RulesCLIManager implements Listener {
         if (path == null) return null;
         // ★ 125 续15l-3：成书/CLI 展示前剥离 JSON 动作配置块（```json ... ```），
         //   避免 JSON 块泄漏进协议正文（与 CustomScreenManager.stripJsonBlock 同范式）。
-        return stripJsonBlock(readFile(new File(path)));
+        // ★ 125 续15l-4：再经 markdown 清洗成纯文本 —— 协议源是 markdown（###/-/ **/表格线），
+        //   原样喂成书会显示裸符号与空 bullet（截图怪象），清洗后才适合阅读。
+        String cleaned = stripJsonBlock(readFile(new File(path)));
+        return markdownToPlain(cleaned);
     }
 
     /** 删除 ``` 围栏块（json 动作配置），保留其余正文。 */
@@ -330,23 +333,81 @@ public class RulesCLIManager implements Listener {
         return sb.toString().trim();
     }
 
-    /** 分页：每页最多 pageSize 字，按行切分（一行不跨页） */
+    /**
+     * markdown → 纯文本（供成书 / CLI 阅读，避免裸 ### / ** / - / 表格线 泄漏进书页）。
+     * 规则（行级）：
+     *  - 行首 #/##/### 标题符 → 去 #，保留文字
+     *  - 行首 - / * / + 无序列表符 → 去符，留文字（空 bullet「-」整行丢弃）
+     *  - 行内 **加粗** / `代码` / [链接](url) → 去标记留文字
+     *  - 表格分隔线 | --- | --- | 整行丢弃
+     *  - 行首 &gt; 引用符 → 去符
+     *  保留换行结构，供 paginate 折行。
+     */
+    private String markdownToPlain(String raw) {
+        if (raw == null) return null;
+        StringBuilder out = new StringBuilder();
+        for (String line : raw.split("\n", -1)) {
+            String s = line;
+            // 表格分隔线（如 | :--- | ---: |）→ 整行丢弃
+            if (s.trim().matches("^\\|?[\\s:|-]+$")) continue;
+            // 标题 # 前缀
+            s = s.replaceAll("^[\\s]*#+[\\s]*", "");
+            // 无序列表符（- * + 后跟空格）
+            s = s.replaceAll("^[\\s]*[-*+][\\s]+", "");
+            // 引用 >
+            s = s.replaceAll("^[\\s]*>[\\s]*", "");
+            // 行内加粗 **x** / __x__ → x
+            s = s.replaceAll("(\\*\\*|__)(.+?)\\1", "$2");
+            // 斜体 *x*（避免吃掉已处理的 **）
+            s = s.replaceAll("(?<!\\*)\\*([^*]+)\\*(?!\\*)", "$1");
+            // 代码 `x` → x
+            s = s.replaceAll("`([^`]*)`", "$1");
+            // 链接 [文字](url) → 文字
+            s = s.replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1");
+            // 行尾多余空格
+            s = s.replaceAll("[ \\t]+$", "");
+            out.append(s).append("\n");
+        }
+        // 收敛连续空行为单空行（保持章节间距，不留大片空白）
+        String text = out.toString().replaceAll("[ \\t]*\\n[ \\t]*\\n[ \\t]*\\n+", "\n\n");
+        return text.trim();
+    }
+
+    /**
+     * 分页：每页最多 pageSize 字。
+     * ★ 125 续15l-4：先做"软折行"——把每个超长行按字数折成多段（不跨页），
+     * 再按页累积。避免「一行超长被整行甩到下一页 / 上一页大片空白」的截断怪象。
+     */
     private List<String> paginate(String content, int pageSize) {
         List<String> pages = new ArrayList<>();
         if (content == null || content.isEmpty()) {
             pages.add("（空协议原文）");
             return pages;
         }
+        // 1) 软折行：把每个逻辑行切成 ≤pageSize 的短段（中文/英文按字符数均分，留 2 字余量）
+        List<String> segs = new ArrayList<>();
+        for (String line : content.split("\n", -1)) {
+            String l = line.trim();
+            if (l.isEmpty()) { segs.add(""); continue; }   // 空行保留（章节间距），不折
+            if (l.length() <= pageSize) { segs.add(l); continue; }
+            // 长行按 pageSize 切段，段间加换行
+            int step = Math.max(1, pageSize - 2);
+            for (int i = 0; i < l.length(); i += step) {
+                segs.add(l.substring(i, Math.min(l.length(), i + step)));
+            }
+        }
+        // 2) 按页累积段
         StringBuilder cur = new StringBuilder();
         int curLen = 0;
-        for (String line : content.split("\n")) {
-            int addLen = line.length() + 1;
+        for (String seg : segs) {
+            if (seg.isEmpty()) continue;
+            int addLen = seg.length() + 1;
             if (curLen + addLen > pageSize && cur.length() > 0) {
                 pages.add(cur.toString().trim());
                 cur.setLength(0);
                 curLen = 0;
             }
-            cur.append(line).append('\n');
+            cur.append(seg).append('\n');
             curLen += addLen;
             if (curLen >= pageSize) {
                 pages.add(cur.toString().trim());
@@ -400,7 +461,8 @@ public class RulesCLIManager implements Listener {
         for (int i = start; i < end; i++) {
             String key = keys.get(i);
             int slot = i - start;
-            String content = readFile(new File(signed.get(key)));
+            // ★ 125 续15l-4：预览也走 JSON 块剥离 + markdown 清洗，避免裸符号进 lore
+            String content = markdownToPlain(stripJsonBlock(readFile(new File(signed.get(key)))));
             String preview = truncatePreview(content, 100);
             List<String> lore = new ArrayList<>();
             lore.add("§7前 100 字预览：");
