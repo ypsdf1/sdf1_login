@@ -136,6 +136,12 @@ public class Main extends JavaPlugin
     private final Set<String> needsPasswordChange = new HashSet<>();
     // ★ 密码泄露标记：密码曾在公屏泄露，强制改密（登录后冻结只允许 /pw，跳过旧密码验证）
     private final Set<String> leakedPasswordUsers = new HashSet<>();
+    // ★ 125 续15 修复 Bug2（拒签删号后重进仍"自动登录"）：拒签执行 del 删号后，
+    //   玩家名记入此集合（精确名 + 过期时间），所有自动登录入口（检查点0/1/2）先查此集合——
+    //   命中则拦截，强制走 /reg 重新注册 + /login 登录，绝不允许"自动登录"放行已删号玩家。
+    //   值 = 标记时间戳(ms)；30 分钟过期自动失效（避免永久误拦合法重新注册后）。
+    private final ConcurrentHashMap<String, Long> deletedByDeny = new ConcurrentHashMap<>();
+    private static final long DELETED_BY_DENY_TTL_MS = 30 * 60 * 1000L;
     // ★ 冻结态"请先登录"提示节流（玩家UUID -> 上次提示时间）
     private final ConcurrentHashMap<UUID, Long> lastFrozenHint = new ConcurrentHashMap<>();
     private final Map<UUID, Long> joinTime =
@@ -2548,9 +2554,51 @@ public class Main extends JavaPlugin
         return data != null ? data[0] : null;
     }
 
+    /**
+     * ★ 125 续15 修复 Bug2：标记玩家被拒签删号（del 动作执行后调用）。
+     * 记录精确玩家名 + 当前时间戳，isDeletedByDeny 在 30 分钟内拦截其所有自动登录。
+     */
+    public void markDeletedByDeny(String playerName) {
+        if (playerName == null || playerName.isEmpty()) return;
+        deletedByDeny.put(playerName, System.currentTimeMillis());
+        // 同时清掉该玩家的内存登录态（检查点1 loggedIn / 检查点2 Web 验证记录），
+        // 避免 5 分钟快速重连窗口内检查点1/2 在 autoLogin 漏斗之前就已放行。
+        loggedIn.remove(playerName);
+        if (webManager != null) {
+            try {
+                webManager.clearJavaLoginRecord(playerName);
+                webManager.clearWebLoginVerified(playerName);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    /**
+     * ★ 125 续15 修复 Bug2：判断玩家是否处于"拒签删号待重新注册"状态（30 分钟窗口内）。
+     * 过期自动失效，避免永久误拦合法重新注册后的玩家。
+     */
+    public boolean isDeletedByDeny(String playerName) {
+        if (playerName == null || playerName.isEmpty()) return false;
+        Long ts = deletedByDeny.get(playerName);
+        if (ts == null) return false;
+        if (System.currentTimeMillis() - ts > DELETED_BY_DENY_TTL_MS) {
+            deletedByDeny.remove(playerName);
+            return false;
+        }
+        return true;
+    }
+
     public void autoLogin(Player p,
-                          String registerType) {
-        String name = p.getName();
+                          String registerType) {        String name = p.getName();
+        // ★ 125 续15 修复 Bug2：拒签 del 删号玩家 → 所有自动登录入口（autoLogin 是唯一漏斗）统一拦下。
+        //   del 已清 login.db 的 users 记录；此处再拦自动登录，迫使重进走 /reg 重新注册 + /login 登录。
+        if (isDeletedByDeny(name)) {
+            getLogger().info("[拒签删号] 拦截自动登录: 玩家 " + name + " 账号已被拒签删除，需重新 /reg 注册");
+            if (p.isOnline()) {
+                p.sendMessage("§c§l[账号已删除] §f您拒签了用户协议，账号已被删除并被踢出。");
+                p.sendMessage("§f若仍需进入本服务器，请重新执行 §l/reg §f注册账号并 §l/login §f登录。");
+            }
+            return;
+        }
         // ★ IP风控双验证进行中：所有自动登录入口统一拦下，
         //   必须「/login 密码 + /2fa code」两步全过才解冻恢复背包（单一未通过不放行）
         if (twofa != null && twofa.isDualVerify(p)) {

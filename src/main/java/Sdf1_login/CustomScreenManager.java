@@ -228,25 +228,27 @@ public class CustomScreenManager implements Listener {
         PendingSign ps = new PendingSign(pendingFile, ackFileName, content, actions);
         pendingSigs.put(p.getUniqueId(), ps);
 
-        // 创建一个 9 槽 GUI（Bukkit 要求大小是 9 的倍数）：slot3=书、slot4=签收、slot5=拒签
-        org.bukkit.inventory.Inventory gui = Bukkit.createInventory(null, 9, "§6【待签收】" + new File(pendingFile).getName());
-
-        // slot 3: 书与笔（完整协议内容）
-        ItemStack book = createBookItem(content, new File(pendingFile).getName());
-        gui.setItem(3, book);
+        // ══ 125 续15 修复 Bug1（基岩版按钮无效）：标题用纯 ASCII "AGREEMENT_SIGN" ══
+        // 根因：Geyser 转发 Inventory GUI 正常（TPA 的"传送系统"基岩版可点），唯独用户协议 GUI 按钮无效——
+        // 真因是旧标题 "§6【待签收】" 的中文方括号【】在基岩版渲染成 ?（k_10 帧 tooltip 的问号），
+        // 导致 onInventoryClickGUI 的 title 匹配永远失败。纯 ASCII 标题在基岩版不变形，与
+        // TPA 的"§6§l传送系统"同属"固定标题精确 equals"范本。
+        // 同时去掉"右键书写签名"依赖（基岩版 BOOK 交互不可靠）：签收直接 handleAccept(玩家名兜底)，
+        // 拒签进二次确认 GUI（同为 ASCII 标题）。
+        org.bukkit.inventory.Inventory gui = Bukkit.createInventory(null, 9, "AGREEMENT_SIGN");
 
         // slot 4: 签收（绿）
         ItemStack signItem = new ItemStack(Material.LIME_STAINED_GLASS_PANE, 1);
-        signItem.setItemMeta(buildMeta(Material.LIME_STAINED_GLASS_PANE, "§a§l✔ 签收", "点击确认签收（需先右键书输入签名）"));
+        signItem.setItemMeta(buildMeta(Material.LIME_STAINED_GLASS_PANE, "§a§l✔ 签收", "点击确认签收（以您的游戏ID「" + p.getName() + "」作为签名落盘回执）"));
         gui.setItem(4, signItem);
 
         // slot 5: 拒签（红）
         ItemStack denyItem = new ItemStack(Material.RED_STAINED_GLASS_PANE, 1);
-        denyItem.setItemMeta(buildMeta(Material.RED_STAINED_GLASS_PANE, "§c§l✘ 拒签", "点击拒绝（将执行拒签动作）"));
+        denyItem.setItemMeta(buildMeta(Material.RED_STAINED_GLASS_PANE, "§c§l✘ 拒签", "点击拒绝（将执行 " + ps.actions.denyAction + " 动作）"));
         gui.setItem(5, denyItem);
 
         p.openInventory(gui);
-        p.sendMessage(Component.text("§6【基岩版签收】请右键书输入您的游戏ID作为签名，再点绿色按钮签收或红色按钮拒签。关闭弹窗后会立即重新弹出，必须表态。"));
+        p.sendMessage(Component.text("§6【基岩版签收】点绿色按钮签收（以游戏ID「" + p.getName() + "」为签名），点红色按钮拒签。"));
     }
 
     /**
@@ -483,10 +485,16 @@ public class CustomScreenManager implements Listener {
                                         if (sigTrim.isEmpty()) {
                                             // 签名缺失 → 弹签名 Dialog（要求填写游戏ID）
                                             showSignatureDialog(player, cur);
+                                        } else if (sigTrim.equalsIgnoreCase(player.getName())) {
+                                            // ★ 125 续15：签名与玩家名一致 → 正常签收落盘
+                                            handleAccept(player, cur, sigTrim);
                                         } else {
-                                            String sigForAck = sigTrim.equalsIgnoreCase(player.getName())
-                                                    ? sigTrim : player.getName();  // 不匹配也用玩家名兜底
-                                            handleAccept(player, cur, sigForAck);
+                                            // ★ 125 续15 修复 Bug3（服务端"瞎了"）：签名非空但与玩家游戏ID不匹配。
+                                            //   旧逻辑（125续13）这里用 player.getName() 兜底后照样 handleAccept 落盘——
+                                            //   即玩家随便填"123"也能签收成功，服务端只提示不拦截（f018帧铁证"签名123不匹配"+"已签收"）。
+                                            //   现改为拒绝：不落盘，要求重签或改走拒签，绝不允许不匹配签名放行。
+                                            player.sendMessage(Component.text("§c签名「" + sigTrim + "」与您的游戏ID（" + player.getName() + "）不匹配，签收被拒绝"));
+                                            player.sendMessage(Component.text("§c请重新填写正确的游戏ID，或改用 §l拒签§r（执行 " + cur.actions.denyAction + "）"));
                                         }
                                     },
                                     acceptOptions
@@ -588,9 +596,14 @@ public class CustomScreenManager implements Listener {
                                             showSignatureDialog(player, cur);
                                             return;
                                         }
-                                        String sigForAck = sigTrim.equalsIgnoreCase(player.getName())
-                                                ? sigTrim : player.getName();
-                                        handleAccept(player, cur, sigForAck);
+                                        if (sigTrim.equalsIgnoreCase(player.getName())) {
+                                            // ★ 125 续15 修复 Bug3：签名与玩家游戏ID一致 → 正常签收落盘
+                                            handleAccept(player, cur, sigTrim);
+                                        } else {
+                                            // ★ 125 续15 修复 Bug3：签名不匹配 → 拒绝，禁止玩家名兜底放行
+                                            player.sendMessage(Component.text("§c签名「" + sigTrim + "」与您的游戏ID（" + player.getName() + "）不匹配，签收被拒绝"));
+                                            player.sendMessage(Component.text("§c请重新填写正确的游戏ID，或改用 §l拒签§r（执行 " + cur.actions.denyAction + "）"));
+                                        }
                                     },
                                     sigOpts
                             )
@@ -926,6 +939,10 @@ public class CustomScreenManager implements Listener {
                     plugin.getLogger().warning("[自定义屏幕] 删号失败: " + ex.getMessage());
                 }
                 // ★ 125 续9：del 动作 = 删号 + 踢出双动作（先删 login.db 记录使必须重新注册，再踢出服务器）
+                // ★ 125 续15 修复 Bug2：删号后标记该玩家为"拒签删号态"并清内存登录态，
+                //   阻断 5 分钟快速重连窗口内检查点1/2 的"自动登录"（f030帧铁证"您已自动登录!"）。
+                //   重进时 autoLogin 漏斗命中 isDeletedByDeny → 强制 /reg 重新注册 + /login。
+                main.markDeletedByDeny(p.getName());
                 p.kick(Component.text("您已拒签用户协议，账号已被删除并被踢出服务器，需重新注册后方可再次进入。如有疑问请联系管理员。"));
                 break;
             case "kick":
