@@ -446,7 +446,7 @@ public class CustomScreenManager implements Listener {
                             Component.text(title)
                     )
                     .canCloseWithEscape(false)
-                    .afterAction(io.papermc.paper.registry.data.dialog.DialogBase.DialogAfterAction.NONE)
+                    .afterAction(io.papermc.paper.registry.data.dialog.DialogBase.DialogAfterAction.CLOSE)
                     .body(java.util.List.of(
                             io.papermc.paper.registry.data.dialog.body.DialogBody.plainMessage(
                                     Component.text(body).color(net.kyori.adventure.text.format.NamedTextColor.GRAY),
