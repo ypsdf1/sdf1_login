@@ -226,25 +226,25 @@ public class CustomScreenManager implements Listener {
         PendingSign ps = new PendingSign(pendingFile, ackFileName, content, actions);
         pendingSigs.put(p.getUniqueId(), ps);
 
-        // 创建一个 3 槽 GUI：slot0=书（完整协议）、slot1=签收、slot2=拒签
-        org.bukkit.inventory.Inventory gui = Bukkit.createInventory(null, 3, "§6【待签收】" + new File(pendingFile).getName());
+        // 创建一个 9 槽 GUI（Bukkit 要求大小是 9 的倍数）：slot3=书、slot4=签收、slot5=拒签
+        org.bukkit.inventory.Inventory gui = Bukkit.createInventory(null, 9, "§6【待签收】" + new File(pendingFile).getName());
 
-        // slot 0: 书与笔（完整协议内容）
+        // slot 3: 书与笔（完整协议内容）
         ItemStack book = createBookItem(content, new File(pendingFile).getName());
-        gui.setItem(0, book);
+        gui.setItem(3, book);
 
-        // slot 1: 签收（绿）
+        // slot 4: 签收（绿）
         ItemStack signItem = new ItemStack(Material.LIME_STAINED_GLASS_PANE, 1);
-        signItem.setItemMeta(buildMeta("§a§l✔ 签收", "点击确认签收（需先点书输入签名）"));
-        gui.setItem(1, signItem);
+        signItem.setItemMeta(buildMeta("§a§l✔ 签收", "点击确认签收（需先右键书输入签名）"));
+        gui.setItem(4, signItem);
 
-        // slot 2: 拒签（红）
+        // slot 5: 拒签（红）
         ItemStack denyItem = new ItemStack(Material.RED_STAINED_GLASS_PANE, 1);
         denyItem.setItemMeta(buildMeta("§c§l✘ 拒签", "点击拒绝（将执行拒签动作）"));
-        gui.setItem(2, denyItem);
+        gui.setItem(5, denyItem);
 
         p.openInventory(gui);
-        p.sendMessage(Component.text("§6【基岩版签收】请点绿色按钮签收或红色按钮拒签。关闭弹窗后会立即重新弹出，必须表态。"));
+        p.sendMessage(Component.text("§6【基岩版签收】请右键书输入您的游戏ID作为签名，再点绿色按钮签收或红色按钮拒签。关闭弹窗后会立即重新弹出，必须表态。"));
     }
 
     /**
@@ -298,8 +298,8 @@ public class CustomScreenManager implements Listener {
 
         // 检查关闭的是哪个 GUI
         org.bukkit.inventory.Inventory gui = e.getInventory();
-        if (gui.getSize() == 3 && gui.getHolder() == null) {
-            // 基岩版 GUI（3 槽无 holder）
+        if (gui.getSize() == 9 && gui.getHolder() == null) {
+            // 9 槽 GUI（无 holder）
             String title = p.getOpenInventory().getTitle().toString();
             if (title.contains("【待签收】") || title.contains("【拒签确认】")) {
                 // 死循环：关闭后 1 tick 重新弹出
@@ -325,7 +325,7 @@ public class CustomScreenManager implements Listener {
         if (ps == null) return;
 
         org.bukkit.inventory.Inventory gui = e.getInventory();
-        if (gui.getSize() != 3 || gui.getHolder() != null) return; // 非基岩版 GUI
+        if (gui.getSize() != 9 || gui.getHolder() != null) return; // 非 9 槽 GUI
 
         String title = p.getOpenInventory().getTitle().toString();
         if (!title.contains("【待签收】")) return;
@@ -334,11 +334,11 @@ public class CustomScreenManager implements Listener {
         ItemStack clicked = e.getCurrentItem();
         e.setCancelled(true); // 默认取消，防止玩家拿走 GUI 物品
 
-        if (slot == 1 && clicked != null && clicked.getType() == Material.LIME_STAINED_GLASS_PANE) {
+        if (slot == 4 && clicked != null && clicked.getType() == Material.LIME_STAINED_GLASS_PANE) {
             // 签收：检查签名
-            String signature = getSignatureFromGUI(gui, slot);
+            String signature = getSignatureFromGUI(gui);
             if (signature == null || signature.isEmpty()) {
-                p.sendMessage(Component.text("§c请先点书（slot 0）右键写入签名再签收"));
+                p.sendMessage(Component.text("§c请先右键书（slot 3）写入您的游戏ID作为签名再签收"));
                 return;
             }
             if (!signature.equalsIgnoreCase(p.getName())) {
@@ -347,20 +347,20 @@ public class CustomScreenManager implements Listener {
             }
             handleAccept(p, ps, signature);
             p.closeInventory();
-        } else if (slot == 2 && clicked != null && clicked.getType() == Material.RED_STAINED_GLASS_PANE) {
+        } else if (slot == 5 && clicked != null && clicked.getType() == Material.RED_STAINED_GLASS_PANE) {
             // 拒签：二次确认 GUI
             showDenyConfirmGUI(p, ps);
             p.closeInventory();
-        } else if (slot == 0 && clicked != null && clicked.getType() == Material.BOOK) {
-            // 点书 → 让玩家右键打开书写签名（基岩版无输入框，用右键书写入）
-            p.sendMessage(Component.text("§e右键书 → 选择签名输入 → 填写您的游戏ID → 关闭书本"));
+        } else if (slot == 3 && clicked != null && clicked.getType() == Material.BOOK) {
+            // 点书 → 让玩家右键打开书写签名
+            p.sendMessage(Component.text("§e右键书 → 填写您的游戏ID作为签名 → 关闭书本"));
             p.sendMessage(Component.text("§7填写后关闭书本，再点绿色按钮签收"));
         }
     }
 
-    private String getSignatureFromGUI(org.bukkit.inventory.Inventory gui, int slot) {
-        // 签名从书（slot 0）的 lore 读取
-        ItemStack book = gui.getItem(0);
+    private String getSignatureFromGUI(org.bukkit.inventory.Inventory gui) {
+        // 签名从书（slot 3）的 lore 读取
+        ItemStack book = gui.getItem(3);
         if (book == null || book.getType() != Material.BOOK) return "";
         org.bukkit.inventory.meta.ItemMeta meta = book.getItemMeta();
         if (meta == null) return "";
@@ -375,19 +375,22 @@ public class CustomScreenManager implements Listener {
      * 拒签二次确认 GUI：2 按钮（确认拒签/取消）。
      */
     private void showDenyConfirmGUI(Player p, PendingSign ps) {
-        org.bukkit.inventory.Inventory gui = Bukkit.createInventory(null, 3, "§c【拒签确认】");
+        org.bukkit.inventory.Inventory gui = Bukkit.createInventory(null, 9, "§c【拒签确认】");
 
+        // slot 3: 拒签后果信息
         ItemStack info = new ItemStack(Material.RED_STAINED_GLASS_PANE, 1);
         info.setItemMeta(buildMeta("§c§l拒签后果", "执行动作：" + ps.actions.denyAction + "\n请慎重考虑"));
-        gui.setItem(0, info);
+        gui.setItem(3, info);
 
+        // slot 4: 确认拒签（红）
         ItemStack confirm = new ItemStack(Material.RED_STAINED_GLASS_PANE, 1);
         confirm.setItemMeta(buildMeta("§c§l确认拒签", "点击执行拒签动作（不可撤销）"));
-        gui.setItem(1, confirm);
+        gui.setItem(4, confirm);
 
+        // slot 5: 取消（绿）
         ItemStack cancel = new ItemStack(Material.LIME_STAINED_GLASS_PANE, 1);
         cancel.setItemMeta(buildMeta("§a§l取消", "返回继续签收流程"));
-        gui.setItem(2, cancel);
+        gui.setItem(5, cancel);
 
         p.openInventory(gui);
     }
@@ -400,7 +403,7 @@ public class CustomScreenManager implements Listener {
         if (ps == null) return;
 
         org.bukkit.inventory.Inventory gui = e.getInventory();
-        if (gui.getSize() != 3 || gui.getHolder() != null) return;
+        if (gui.getSize() != 9 || gui.getHolder() != null) return;
 
         String title = p.getOpenInventory().getTitle().toString();
         if (!title.contains("【拒签确认】")) return;
@@ -409,11 +412,11 @@ public class CustomScreenManager implements Listener {
         ItemStack clicked = e.getCurrentItem();
         e.setCancelled(true);
 
-        if (slot == 1 && clicked != null && clicked.getType() == Material.RED_STAINED_GLASS_PANE) {
+        if (slot == 4 && clicked != null && clicked.getType() == Material.RED_STAINED_GLASS_PANE) {
             // 确认拒签
             confirmDeny(p, new File(ps.pendingFile).getName(), draftSignatures.get(p.getUniqueId()));
             p.closeInventory();
-        } else if (slot == 2 && clicked != null && clicked.getType() == Material.LIME_STAINED_GLASS_PANE) {
+        } else if (slot == 5 && clicked != null && clicked.getType() == Material.LIME_STAINED_GLASS_PANE) {
             // 取消 → 恢复草稿
             cancelDeny(p);
             p.closeInventory();
@@ -429,22 +432,22 @@ public class CustomScreenManager implements Listener {
         PendingSign ps = new PendingSign(pendingFile, ackFileName, content, actions);
         pendingSigs.put(p.getUniqueId(), ps);
 
-        // 创建一个 3 槽 GUI：slot0=书（完整协议）、slot1=签收、slot2=拒签
-        org.bukkit.inventory.Inventory gui = Bukkit.createInventory(null, 3, "§6【待签收】" + new File(pendingFile).getName());
+        // 创建一个 9 槽 GUI：slot3=书（完整协议）、slot4=签收、slot5=拒签
+        org.bukkit.inventory.Inventory gui = Bukkit.createInventory(null, 9, "§6【待签收】" + new File(pendingFile).getName());
 
-        // slot 0: 书与笔（完整协议内容）
+        // slot 3: 书与笔（完整协议内容）
         ItemStack book = createBookItem(content, new File(pendingFile).getName());
-        gui.setItem(0, book);
+        gui.setItem(3, book);
 
-        // slot 1: 签收（绿）
+        // slot 4: 签收（绿）
         ItemStack signItem = new ItemStack(Material.LIME_STAINED_GLASS_PANE, 1);
         signItem.setItemMeta(buildMeta("§a§l✔ 签收", "点击确认签收（需先右键书输入签名）"));
-        gui.setItem(1, signItem);
+        gui.setItem(4, signItem);
 
-        // slot 2: 拒签（红）
+        // slot 5: 拒签（红）
         ItemStack denyItem = new ItemStack(Material.RED_STAINED_GLASS_PANE, 1);
         denyItem.setItemMeta(buildMeta("§c§l✘ 拒签", "点击拒绝（将执行拒签动作）"));
-        gui.setItem(2, denyItem);
+        gui.setItem(5, denyItem);
 
         p.openInventory(gui);
         p.sendMessage(Component.text("§6【签收】请右键书输入您的游戏ID作为签名，再点绿色按钮签收或红色按钮拒签。关闭弹窗后会立即重新弹出，必须表态。"));
@@ -472,9 +475,9 @@ public class CustomScreenManager implements Listener {
         PendingSign ps = pendingSigs.get(p.getUniqueId());
         if (ps == null) return;
 
-        // 检查是否是 GUI（3 槽无 holder）
+        // 检查是否是 GUI（9 槽无 holder）
         org.bukkit.inventory.Inventory gui = e.getInventory();
-        if (gui.getSize() != 3 || gui.getHolder() != null) return; // 非 GUI，不处理
+        if (gui.getSize() != 9 || gui.getHolder() != null) return; // 非 GUI，不处理
 
         // Paper 26.x：Inventory 没有 getTitle()，用 InventoryView 获取
         String title = p.getOpenInventory().getTitle().toString();
@@ -483,11 +486,11 @@ public class CustomScreenManager implements Listener {
         e.setCancelled(true); // 默认取消，防止玩家拿走 GUI 物品
 
         if (title.contains("【待签收】")) {
-            if (slot == 1 && clicked != null && clicked.getType() == Material.LIME_STAINED_GLASS_PANE) {
+            if (slot == 4 && clicked != null && clicked.getType() == Material.LIME_STAINED_GLASS_PANE) {
                 // 签收：检查签名（从书 lore 读）
-                String signature = getSignatureFromGUI(gui, slot);
+                String signature = getSignatureFromGUI(gui);
                 if (signature == null || signature.isEmpty()) {
-                    p.sendMessage(Component.text("§c请先右键书（slot 0）写入您的游戏ID作为签名再签收"));
+                    p.sendMessage(Component.text("§c请先右键书（slot 3）写入您的游戏ID作为签名再签收"));
                     return;
                 }
                 if (!signature.equalsIgnoreCase(p.getName())) {
@@ -496,21 +499,21 @@ public class CustomScreenManager implements Listener {
                 }
                 handleAccept(p, ps, signature);
                 p.closeInventory();
-            } else if (slot == 2 && clicked != null && clicked.getType() == Material.RED_STAINED_GLASS_PANE) {
+            } else if (slot == 5 && clicked != null && clicked.getType() == Material.RED_STAINED_GLASS_PANE) {
                 // 拒签：二次确认 GUI
                 showDenyConfirmGUI(p, ps);
                 p.closeInventory();
-            } else if (slot == 0 && clicked != null && clicked.getType() == Material.BOOK) {
+            } else if (slot == 3 && clicked != null && clicked.getType() == Material.BOOK) {
                 // 点书 → 提示玩家右键写入签名
-                p.sendMessage(Component.text("§e右键书 → 选择签名输入 → 填写您的游戏ID → 关闭书本"));
+                p.sendMessage(Component.text("§e右键书 → 填写您的游戏ID作为签名 → 关闭书本"));
                 p.sendMessage(Component.text("§7填写后关闭书本，再点绿色按钮签收"));
             }
         } else if (title.contains("【拒签确认】")) {
-            if (slot == 1 && clicked != null && clicked.getType() == Material.RED_STAINED_GLASS_PANE) {
+            if (slot == 4 && clicked != null && clicked.getType() == Material.RED_STAINED_GLASS_PANE) {
                 // 确认拒签
                 confirmDeny(p, new File(ps.pendingFile).getName(), draftSignatures.get(p.getUniqueId()));
                 p.closeInventory();
-            } else if (slot == 2 && clicked != null && clicked.getType() == Material.LIME_STAINED_GLASS_PANE) {
+            } else if (slot == 5 && clicked != null && clicked.getType() == Material.LIME_STAINED_GLASS_PANE) {
                 // 取消 → 恢复草稿
                 cancelDeny(p);
                 p.closeInventory();
@@ -655,14 +658,9 @@ public class CustomScreenManager implements Listener {
     }
 
     /**
-     * 清理自定义屏幕 UI（恢复背包 0/1/2 槽）。
+     * 清理 UI：关闭当前 GUI 即可（GUI 物品不存盘，关闭自动消失）。
      */
     private void cleanupUI(Player p) {
-        org.bukkit.inventory.PlayerInventory inv = p.getInventory();
-        inv.setItem(0, null);
-        inv.setItem(1, null);
-        inv.setItem(2, null);
-        p.updateInventory();
         p.closeInventory();
     }
 
