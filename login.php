@@ -183,7 +183,11 @@ require_once __DIR__ . '/captcha_guard.php';
                 <div class="ag-body" id="agModalBody"></div>
                 <div class="ag-foot">
                     <span class="ag-progress" id="agProgress">尚未阅读</span>
-                    <button class="ag-btn" id="agModalBtn" disabled onclick="confirmAgreement()">我已完成阅读</button>
+                    <span style="display:flex;gap:8px">
+                        <button class="ag-btn" id="agRetryBtn" onclick="loadAgreementContent()"
+                            style="background:var(--border);color:var(--text)">重试加载</button>
+                        <button class="ag-btn" id="agModalBtn" disabled onclick="confirmAgreement()">我已完成阅读</button>
+                    </span>
                 </div>
             </div>
         </div>
@@ -219,6 +223,8 @@ require_once __DIR__ . '/captcha_guard.php';
     // 有协议 → 必须勾选"已阅"且读过弹窗（滚到底部）才能登录；已签过 → 默认勾选。
     let AG = { loaded: false, skipped: true, need: false, fingerprint: '', title: '服务器用户协议', already: false };
     let AG_READ = false;   // 本次会话是否完整阅读过协议
+    let AG_LOADED = false; // ★ 协议原文是否真正拉取成功并填入弹窗（堵"加载中就被判读到底"的绕过）
+    let AG_HAS_CONTENT = false; // ★ 弹窗 body 是否含实际协议文本（非"加载中"/"加载失败"占位）
 
     // 加载协议状态（登录页打开即调）
     async function loadAgreementStatus(player) {
@@ -308,24 +314,45 @@ require_once __DIR__ . '/captcha_guard.php';
     }
 
     // 拉协议原文填充弹窗
+    let AG_LOADING = false;   // 加载锁，防「重试加载」狂点并发
     async function loadAgreementContent() {
+        if (AG_LOADING) return;
+        AG_LOADING = true;
+        const retryBtn = document.getElementById('agRetryBtn');
+        if (retryBtn) { retryBtn.disabled = true; retryBtn.style.opacity = '0.5'; }
         const body = document.getElementById('agModalBody');
+        // 复位加载态：未成功前 AG_LOADED 必须 false，updateAgProgress 才会锁按钮
+        AG_LOADED = false;
+        AG_HAS_CONTENT = false;
+        AG_READ = false;   // 重新打开弹窗要重新读
         body.textContent = '加载中...';
+        updateAgProgress();
         try {
             const url = new URL('./api/sync.php', location.href);
             url.searchParams.set('action', 'rules_content');
             const res = await fetch(url, { method: 'POST', headers: {'Content-Type': 'application/json'} });
             const data = await res.json();
-            if (data.success && data.data && data.data.has_agreement) {
+            if (data.success && data.data && data.data.has_agreement && (data.data.content || '').trim() !== '') {
                 body.textContent = data.data.content;
                 document.getElementById('agModalTitle').textContent = data.data.title || AG.title;
+                AG_LOADED = true;      // ★ 原文到位
+                AG_HAS_CONTENT = true; // ★ 有实际内容
             } else {
                 body.textContent = '（服务器未配置用户协议）';
+                // 无协议内容 → 本不该要求阅读；若 need=true 却拉不到正文，按"未配置"处理放行
+                AG_LOADED = true;
+                AG_HAS_CONTENT = false;
             }
             // 滚到顶部，让用户从头读
             setTimeout(() => { body.scrollTop = 0; updateAgProgress(); }, 30);
         } catch (e) {
-            body.textContent = '协议加载失败：' + e.message;
+            body.textContent = '协议加载失败：' + e.message + '\n\n请点击「重试加载」后再阅读';
+            AG_LOADED = false;   // ★ 加载失败 → 锁死按钮，必须重试成功才允许读
+            AG_HAS_CONTENT = false;
+            updateAgProgress();
+        } finally {
+            AG_LOADING = false;
+            if (retryBtn) { retryBtn.disabled = false; retryBtn.style.opacity = '1'; }
         }
     }
 
@@ -337,22 +364,54 @@ require_once __DIR__ . '/captcha_guard.php';
         const body = document.getElementById('agModalBody');
         const prog = document.getElementById('agProgress');
         const btn = document.getElementById('agModalBtn');
+        // ★ 核心防绕过：协议原文未真正加载成功（AG_LOADED）且无实际内容（AG_HAS_CONTENT）
+        //   时，一律锁死按钮，绝不能因"加载中..."短文本 scrollHeight 小就误判"已读至底部"
+        if (!AG_LOADED || !AG_HAS_CONTENT) {
+            prog.textContent = AG_LOADED ? '无需阅读（无协议正文）' : '协议加载中，请稍候…';
+            prog.style.color = 'var(--yellow)';
+            btn.disabled = true;
+            if (AG.already) {
+                // 已签玩家不需要再读，允许放行
+                btn.disabled = false;
+            }
+            setAgreementGate(AG.need);
+            return;
+        }
+        // 已签玩家：无需阅读，按钮可直接放行
+        if (AG.already) {
+            AG_READ = true;
+            prog.textContent = '已签署，无需再读 ✓';
+            prog.style.color = 'var(--green)';
+            btn.disabled = false;
+            setAgreementGate(AG.need);
+            return;
+        }
+        // 未签：必须滚到实际内容底部（容差 8px）才解锁
         const remain = body.scrollHeight - body.clientHeight - body.scrollTop;
         if (remain <= 8) {
             AG_READ = true;
             prog.textContent = '已读至底部 ✓';
             prog.style.color = 'var(--green)';
             btn.disabled = false;
-            setAgreementGate(AG.need);   // 已读 → 解锁勾选框
+            setAgreementGate(AG.need);
         } else {
             prog.textContent = '请向下滚动至协议末尾';
             prog.style.color = 'var(--dim)';
-            if (!AG.already) btn.disabled = true;   // 已签玩家本就不需要再读
+            btn.disabled = true;   // ★ 没读到底 → 按钮禁用，无法点"我已完成阅读"
         }
     }
 
     // 点「我已完成阅读」→ 关闭弹窗并自动勾选
+    // ★ 防绕过二次校验：必须 AG_LOADED && AG_HAS_CONTENT && (AG_READ 或 AG.already)，否则拒绝
     function confirmAgreement() {
+        if (!AG_LOADED || !AG_HAS_CONTENT) {
+            alert('协议原文尚未加载完成，无法确认。请点击「重试加载」。');
+            return;
+        }
+        if (!AG.already && !AG_READ) {
+            alert('请先向下滚动阅读至协议末尾。');
+            return;
+        }
         closeAgreement();
         const cb = document.getElementById('agreementCb');
         if (!cb.checked) {
