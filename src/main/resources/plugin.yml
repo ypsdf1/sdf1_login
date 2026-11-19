@@ -214,3 +214,6 @@ commands:
   credits:
     description: 信誉积分管理（上报/审批/记录/规则）
     usage: /credits [上报|审批|记录|规则] [参数]
+  rules:
+    description: 查看已签协议原文（CLI 分页 / GUI 书与笔）
+    usage: /rules [协议名|gui|prev|next|back|quit]
