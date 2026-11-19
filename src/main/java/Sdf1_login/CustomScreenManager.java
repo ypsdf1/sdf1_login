@@ -719,21 +719,34 @@ public class CustomScreenManager implements Listener {
     }
 
     private void executeDenyAction(Player p, ActionConfig actions) {
-        String action = normalizeAction(actions.denyAction);
-        plugin.getLogger().info("[自定义屏幕] 玩家 " + p.getName() + " 拒签，执行动作: " + action
-                + "（原始 deny 值: " + actions.denyAction + "）");
-        // ★ 125 续10：诊断日志——把 action.json 原文打出来，坐实插件视角上到底加载了什么
+        // ★ 125 续11：入口重新读 action.json（用当前时刻值覆盖弹窗时刻的旧值）
+        //   根因：弹窗时刻 parseActionConfig 读 action.json 失败走默认 kick → PendingSign.actions.denyAction=kick；
+        //   拒签执行时重新读 action.json 成功（del），但旧代码仍用旧对象的 kick 值（"动作挂错了"）。
+        //   修复：executeDenyAction 入口先重新读 action.json，若读到合法 deny 值则覆盖 actions.denyAction。
+        String oldDeny = actions.denyAction;
         try {
             File diagJson = new File(plugin.getDataFolder(), AGREEMENT_DIR + "/action.json");
             if (diagJson.exists()) {
                 String raw = new String(Files.readAllBytes(diagJson.toPath()));
                 plugin.getLogger().warning("[自定义屏幕][诊断] action.json 原文（路径: " + diagJson.getAbsolutePath() + "）:\n" + raw);
+                // 解析重新读到的 deny 值（覆盖旧值）
+                ActionConfig fresh = new ActionConfig();
+                parseJsonConfig(raw, fresh);
+                if (fresh.denyAction != null && !fresh.denyAction.isEmpty()
+                        && !fresh.denyAction.equalsIgnoreCase(oldDeny)) {
+                    plugin.getLogger().warning("[自定义屏幕][诊断] 重新读取 action.json 的 deny 值: " + fresh.denyAction
+                            + "（弹窗时刻旧值: " + oldDeny + "），已覆盖");
+                    actions.denyAction = fresh.denyAction;
+                }
             } else {
-                plugin.getLogger().warning("[自定义屏幕][诊断] action.json 不存在（路径: " + diagJson.getAbsolutePath() + "）");
+                plugin.getLogger().warning("[自定义屏幕][诊断] action.json 不存在（路径: " + diagJson.getAbsolutePath() + "），沿用弹窗时刻值 " + oldDeny);
             }
         } catch (Exception ex) {
-            plugin.getLogger().warning("[自定义屏幕][诊断] 读取 action.json 失败: " + ex.getMessage());
+            plugin.getLogger().warning("[自定义屏幕][诊断] 读取 action.json 失败: " + ex.getMessage() + "，沿用弹窗时刻值 " + oldDeny);
         }
+        String action = normalizeAction(actions.denyAction);
+        plugin.getLogger().info("[自定义屏幕] 玩家 " + p.getName() + " 拒签，执行动作: " + action
+                + "（弹窗时刻旧 deny 值: " + oldDeny + "，最终执行值: " + actions.denyAction + "）");
         Main main = (Main) plugin;
         switch (action) {
             case "del":
