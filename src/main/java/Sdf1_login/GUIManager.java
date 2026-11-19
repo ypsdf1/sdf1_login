@@ -231,6 +231,14 @@ public class GUIManager implements Listener {
                 "§7上报好人好事/举报违规",
                 "§7查看我的积分与明细"));
 
+        // ★ 125 续15g 用户协议 - 41号位（信誉积分旁边）
+        //   点击 → 调起 /rules gui（书与笔展示已签协议原文；基岩版也走 GUI 分支）
+        g.setItem(41, mkItem(Material.WRITABLE_BOOK,
+                "§b§l用户协议",
+                "§7查看已签协议原文",
+                "§7CLI 模式: /rules",
+                "§7GUI 模式: /rules gui"));
+
 
 
         // ===== Row0(0-8): 自定义菜单项 =====

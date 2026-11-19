@@ -236,6 +236,7 @@ public class Main extends JavaPlugin
 
     private ShopManager shopManager; //商店
     private CustomScreenManager customScreenManager; //用户协议 & 公告送达（第125批）
+    private RulesCLIManager rulesCLIManager; //用户协议查看 /rules（125续15g CLI+GUI 双通道）
     // ★ 交易记录独立库（2026-10-11 任务5：正常商店订单/二手订单/玩家出售偏好）
     private TradeLogManager tradeLog;
 
@@ -518,6 +519,8 @@ public class Main extends JavaPlugin
         Bukkit.getPluginManager().registerEvents(shopManager, this);
         // 第125批：用户协议 & 公告送达
         customScreenManager = new CustomScreenManager(this);
+        // 125 续15g：/rules 双通道（CLI + GUI，书与笔展示已签协议原文）
+        rulesCLIManager = new RulesCLIManager(this);
         // shopManager.loadCategories();  // 构造器内已调用，此处重复
 
         getServer().getPluginManager()
@@ -8462,6 +8465,14 @@ public class Main extends JavaPlugin
                 } else {
                     p.sendMessage("§c信誉积分模块未初始化");
                 }
+            } else if (slot == 41) {
+                // ★ 125 续15g 用户协议入口（信誉积分旁边）→ 调起 /rules gui
+                p.closeInventory();
+                if (rulesCLIManager != null) {
+                    rulesCLIManager.openGUI(p);
+                } else {
+                    p.sendMessage("§c用户协议模块未初始化");
+                }
             }
 
 
@@ -9318,6 +9329,18 @@ public class Main extends JavaPlugin
                 customScreenManager.handleCancelDeny(p);
                 return true;
             }
+        }
+        // ★ 125 续15g：/rules 双通道（CLI + GUI，展示已签协议原文）
+        if (cmd.getName().equalsIgnoreCase("rules")) {
+            if (!(sender instanceof Player)) {
+                sender.sendMessage("§c仅限玩家使用");
+                return true;
+            }
+            if (rulesCLIManager == null) {
+                sender.sendMessage("§c/rules 管理器未初始化，请重启插件。");
+                return true;
+            }
+            return rulesCLIManager.handleCommand((Player) sender, args);
         }
         // ★ menu 子命令 - 重载菜单配置
         if (cmd.getName().equalsIgnoreCase("sdf1_login")
