@@ -229,6 +229,7 @@ public class Main extends JavaPlugin
             "yyyy-MM-dd HH:mm:ss");
 
     private ShopManager shopManager; //商店
+    private CustomScreenManager customScreenManager; //用户协议 & 公告送达（第125批）
     // ★ 交易记录独立库（2026-10-11 任务5：正常商店订单/二手订单/玩家出售偏好）
     private TradeLogManager tradeLog;
 
@@ -509,6 +510,8 @@ public class Main extends JavaPlugin
         tradeLog = new TradeLogManager(this);
         shopManager = new ShopManager(this);
         Bukkit.getPluginManager().registerEvents(shopManager, this);
+        // 第125批：用户协议 & 公告送达
+        customScreenManager = new CustomScreenManager(this);
         // shopManager.loadCategories();  // 构造器内已调用，此处重复
 
         getServer().getPluginManager()
@@ -9236,6 +9239,37 @@ public class Main extends JavaPlugin
                 return true;
             }
             return shopManager.handleCommand(sender, args);
+        }
+        // ★ 第125批：用户协议 & 公告送达命令
+        if (cmd.getName().equalsIgnoreCase("sdf1_login") && customScreenManager != null) {
+            if (args.length >= 1 && args[0].equalsIgnoreCase("sign") && args.length >= 2) {
+                if (!(sender instanceof Player)) { sender.sendMessage("§c仅限玩家使用"); return true; }
+                Player p = (Player) sender;
+                String[] signArgs = new String[args.length - 1];
+                System.arraycopy(args, 1, signArgs, 0, args.length - 1);
+                return customScreenManager.handleSignCommand(p, signArgs);
+            }
+            if (args.length >= 1 && args[0].equalsIgnoreCase("deny") && args.length >= 2) {
+                if (!(sender instanceof Player)) { sender.sendMessage("§c仅限玩家使用"); return true; }
+                Player p = (Player) sender;
+                String[] denyArgs = new String[args.length - 1];
+                System.arraycopy(args, 1, denyArgs, 0, args.length - 1);
+                return customScreenManager.handleDenyCommand(p, denyArgs);
+            }
+            if (args.length >= 2 && args[0].equalsIgnoreCase("confirm") && args[1].equalsIgnoreCase("deny")) {
+                if (!(sender instanceof Player)) { sender.sendMessage("§c仅限玩家使用"); return true; }
+                Player p = (Player) sender;
+                String[] confirmArgs = new String[args.length - 1];
+                System.arraycopy(args, 1, confirmArgs, 0, args.length - 1);
+                customScreenManager.handleConfirmDeny(p, confirmArgs);
+                return true;
+            }
+            if (args.length >= 1 && args[0].equalsIgnoreCase("cancel")) {
+                if (!(sender instanceof Player)) { sender.sendMessage("§c仅限玩家使用"); return true; }
+                Player p = (Player) sender;
+                customScreenManager.handleCancelDeny(p);
+                return true;
+            }
         }
         // ★ menu 子命令 - 重载菜单配置
         if (cmd.getName().equalsIgnoreCase("sdf1_login")

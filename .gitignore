@@ -136,6 +136,9 @@ test.*
 !/src/main/resources/playermsg/**
 !/src/main/resources/物品堆叠修改/
 !/src/main/resources/物品堆叠修改/**
+# 解封用户协议
+!/src/main/resources/用户协议
+!/src/main/resources/用户协议/**
 # 解开已上线的功能和目录
 !/src/main/resources/shop/
 !/src/main/resources/shop/**
