@@ -91,6 +91,22 @@ public class CustomScreenManager implements Listener {
     }
 
     /**
+     * ★ 125 续15e "第一道闸就干活"：签名乱写（不匹配）的玩家送客。
+     * 语义：闲杂人员（乱写签名/拒签）过不了协议门禁 → 立即 kick，不让他们在楼里自由活动。
+     * 重进后可 /reg 重新注册（15c 回执锁保证没签协议不能注册），再走协议流程。
+     */
+    private void kickUnsignedPlayer(Player p, String badSig, String reason) {
+        pendingSigs.remove(p.getUniqueId());
+        draftSignatures.remove(p.getUniqueId());
+        readAgreement.remove(p.getUniqueId());
+        String msg = "§c§l[用户协议] §f" + reason + "。"
+                + "§f签名「" + badSig + "」与您的游戏ID（" + p.getName() + "）不匹配，已被送客。"
+                + "§f请重新进入服务器，执行 §l/reg §f注册并正确签收用户协议后方可进入。";
+        p.kick(Component.text(msg));
+        plugin.getLogger().warning("[自定义屏幕] 玩家 " + p.getName() + " 送客（" + reason + "，签名=" + badSig + "）");
+    }
+
+    /**
      * ★ 125 续15c：强制重弹该玩家的用户协议自定义屏幕（供 /reg 被回执锁拦截后调用）。
      * 复用 checkAndShowPending 的弹窗逻辑（基岩版 GUI / Java 版 Dialog）。
      */
@@ -561,8 +577,8 @@ public class CustomScreenManager implements Listener {
                                             //   旧逻辑（125续13）这里用 player.getName() 兜底后照样 handleAccept 落盘——
                                             //   即玩家随便填"123"也能签收成功，服务端只提示不拦截（f018帧铁证"签名123不匹配"+"已签收"）。
                                             //   现改为拒绝：不落盘，要求重签或改走拒签，绝不允许不匹配签名放行。
-                                            player.sendMessage(Component.text("§c签名「" + sigTrim + "」与您的游戏ID（" + player.getName() + "）不匹配，签收被拒绝"));
-                                            player.sendMessage(Component.text("§c请重新填写正确的游戏ID，或改用 §l拒签§r（执行 " + cur.actions.denyAction + "）"));
+                                            // ★ 125 续15e "第一道闸就干活"：乱写签名=闲杂人员，立即送客（不让他自由活动）。
+                                            kickUnsignedPlayer(player, sigTrim, "乱写签名，未通过用户协议门禁");
                                         }
                                     },
                                     acceptOptions
@@ -668,9 +684,8 @@ public class CustomScreenManager implements Listener {
                                             // ★ 125 续15 修复 Bug3：签名与玩家游戏ID一致 → 正常签收落盘
                                             handleAccept(player, cur, sigTrim);
                                         } else {
-                                            // ★ 125 续15 修复 Bug3：签名不匹配 → 拒绝，禁止玩家名兜底放行
-                                            player.sendMessage(Component.text("§c签名「" + sigTrim + "」与您的游戏ID（" + player.getName() + "）不匹配，签收被拒绝"));
-                                            player.sendMessage(Component.text("§c请重新填写正确的游戏ID，或改用 §l拒签§r（执行 " + cur.actions.denyAction + "）"));
+                                            // ★ 125 续15e "第一道闸就干活"：乱写签名=闲杂人员，立即送客
+                                            kickUnsignedPlayer(player, sigTrim, "乱写签名，未通过用户协议门禁");
                                         }
                                     },
                                     sigOpts
@@ -1174,7 +1189,8 @@ public class CustomScreenManager implements Listener {
         // 第二阶段：已有签名，等确认
         if (msg.equals("sign") || msg.equals("s") || msg.equals("签收")) {
             if (!draft.equalsIgnoreCase(p.getName())) {
-                p.sendMessage(Component.text("§c签名「" + draft + "」与您的游戏ID不匹配，请重新上线"));
+                // ★ 125 续15e "第一道闸就干活"：聊天里乱写签名=闲杂人员，送客
+                kickUnsignedPlayer(p, draft, "乱写签名，未通过用户协议门禁");
                 e.setCancelled(true);
                 return;
             }
@@ -1229,7 +1245,8 @@ public class CustomScreenManager implements Listener {
             if (signature.equalsIgnoreCase(p.getName())) {
                 handleAccept(p, ps, signature);
             } else {
-                p.sendMessage(Component.text("§c签名「" + signature + "」与您的游戏ID不匹配，请重新上线"));
+                // ★ 125 续15e "第一道闸就干活"：乱写签名=闲杂人员，立即送客
+                kickUnsignedPlayer(p, signature, "乱写签名，未通过用户协议门禁");
             }
         } else {
             confirmDeny(p, new File(ps.pendingFile).getName(), "");
