@@ -740,6 +740,11 @@ public class CustomScreenManager implements Listener {
      * ★ 125 续13：拒签二次确认 Dialog（讲清利害关系，可后悔退回）。
      * 两按钮：「确认拒签」（走 executeDenyAction）/「后悔，继续签署」（退回主 Dialog 重新签署）。
      */
+    /**
+     * 拒签二次确认 Dialog（Java 版用，基岩版走 showDenyConfirmGUI）。
+     * 125 续15j 人性化兜底：Dialog 弹出失败时，不再让玩家手敲 /sdf1_login confirm deny <长标题>，
+     * 改成 ① 自动延迟 3 秒重弹一次（Geyser 偶发失败）；② 仍失败 → 提示"用 /sdf1_login deny 直接拒签（跳过二次确认）"。
+     */
     private void showDenyConfirmDialog(Player p, PendingSign ps) {
         try {
             String consequences = ps.actions.denyAction.equalsIgnoreCase("del")
@@ -750,7 +755,7 @@ public class CustomScreenManager implements Listener {
                     io.papermc.paper.registry.data.dialog.DialogBase.builder(
                             Component.text("【拒签确认】" + new File(ps.pendingFile).getName())
                     )
-                    .canCloseWithEscape(true)  // 允许 ESC 关闭（= 后悔，不拒签）
+                    .canCloseWithEscape(true)
                     .afterAction(io.papermc.paper.registry.data.dialog.DialogBase.DialogAfterAction.NONE)
                     .body(java.util.List.of(
                             io.papermc.paper.registry.data.dialog.body.DialogBody.plainMessage(
@@ -781,7 +786,6 @@ public class CustomScreenManager implements Listener {
                                         if (!(audience instanceof Player player)) return;
                                         PendingSign cur = pendingSigs.get(player.getUniqueId());
                                         if (cur == null) return;
-                                        // 二次确认通过 → 真正执行拒签动作
                                         confirmDeny(player, new File(cur.pendingFile).getName(), "");
                                     },
                                     denyConfirmOpts
@@ -798,7 +802,6 @@ public class CustomScreenManager implements Listener {
                                         if (!(audience instanceof Player player)) return;
                                         PendingSign cur = pendingSigs.get(player.getUniqueId());
                                         if (cur == null) return;
-                                        // 后悔 → 退回主 Dialog（重新弹出待签收屏）
                                         player.sendMessage(Component.text("§6已退回，请重新签署用户协议"));
                                         plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
                                             if (player.isOnline() && pendingSigs.containsKey(player.getUniqueId())) {
@@ -819,9 +822,17 @@ public class CustomScreenManager implements Listener {
             p.showDialog(dialog);
             plugin.getLogger().info("[自定义屏幕] " + p.getName() + " 拒签二次确认 Dialog 已弹出");
         } catch (Exception ex) {
-            plugin.getLogger().warning("[自定义屏幕] 拒签确认 Dialog 弹出失败: " + ex.getMessage());
-            p.sendMessage(Component.text("§c拒签确认 Dialog 弹出失败，请输入 /sdf1_login confirm deny "
-                    + new File(ps.pendingFile).getName() + " 确认拒签"));
+            plugin.getLogger().warning("[自定义屏幕] 拒签确认 Dialog 弹出失败: " + ex.getMessage() + "，3 秒后重弹一次，仍失败则走 /sdf1_login deny 直接拒签。");
+            // ★ 125 续15j 人性化兜底：自动延迟 3 秒重弹一次（Geyser/Dialog API 偶发失败）
+            plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+                if (!p.isOnline()) return;
+                try {
+                    showDenyConfirmDialog(p, ps);
+                } catch (Exception ex2) {
+                    plugin.getLogger().warning("[自定义屏幕] " + p.getName() + " 拒签 Dialog 二次重弹仍失败，兜底走 /sdf1_login deny 直接拒签（跳过二次确认）");
+                    p.sendMessage(Component.text("§c拒签确认 Dialog 弹出失败。直接输入 §l/sdf1_login deny§r 拒签（跳过二次确认，直接执行 " + ps.actions.denyAction + " 动作），或 §l/sdf1_login cancel deny§r 取消。"));
+                }
+            }, 60L); // 3 秒
         }
     }
 

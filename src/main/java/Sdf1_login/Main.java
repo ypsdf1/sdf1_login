@@ -6866,6 +6866,20 @@ public class Main extends JavaPlugin
             return;
         }
 
+        // ★ 125 续15j 领地 CLI 范式：/rules 聊天输入（数字/协议名/prev/next/back/quit）
+        //   与 MenuManager 对齐：玩家处于 /rules CLI 查看模式时，拦截数字/协议名/翻页命令；
+        //   其它普通聊天不 cancel（rulesCLIManager.onChat 内部判断）。
+        if (rulesCLIManager != null && rulesCLIManager.isViewing(p.getName())) {
+            String low = msg.trim().toLowerCase();
+            boolean isRulesCmd = low.equals("quit") || low.equals("q") || low.equals("prev")
+                    || low.equals("next") || low.equals("back") || msg.trim().matches("\\d+");
+            if (isRulesCmd || rulesCLIManager.matchesSignedAgreement(p.getName(), msg.trim())) {
+                e.setCancelled(true);
+            }
+            rulesCLIManager.onChat(p, msg);
+            return;
+        }
+
         // ===== 聊天输入流程（改密码/绑邮箱等） =====
         if (chatInput.isInFlow(p)) {
             e.setCancelled(true);
@@ -9321,6 +9335,13 @@ public class Main extends JavaPlugin
                 String[] confirmArgs = new String[args.length - 1];
                 System.arraycopy(args, 1, confirmArgs, 0, args.length - 1);
                 customScreenManager.handleConfirmDeny(p, confirmArgs);
+                return true;
+            }
+            // ★ 125 续15j：/sdf1_login cancel deny 取消拒签（后悔继续签署）
+            if (args.length >= 2 && args[0].equalsIgnoreCase("cancel") && args[1].equalsIgnoreCase("deny")) {
+                if (!(sender instanceof Player)) { sender.sendMessage("§c仅限玩家使用"); return true; }
+                Player p = (Player) sender;
+                customScreenManager.handleCancelDeny(p);
                 return true;
             }
             if (args.length >= 1 && args[0].equalsIgnoreCase("cancel")) {

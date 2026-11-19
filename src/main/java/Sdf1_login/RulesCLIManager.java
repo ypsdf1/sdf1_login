@@ -42,8 +42,8 @@ public class RulesCLIManager implements Listener {
     private final Map<UUID, String> viewing = new ConcurrentHashMap<>();
     // 每个玩家当前页码
     private final Map<UUID, Integer> currentPage = new ConcurrentHashMap<>();
-    // CLI 会话中允许"聊天输入"的窗口
-    private final Set<UUID> cliActive = ConcurrentHashMap.newKeySet();
+    // CLI 会话中允许"聊天输入"的窗口（按玩家名，与 MenuManager.chatWait 对齐）
+    private final Set<String> cliActive = ConcurrentHashMap.newKeySet();
     // 每页字数
     private static final int PAGE_SIZE = 150;
 
@@ -157,7 +157,7 @@ public class RulesCLIManager implements Listener {
             return true;
         }
         if (sub.equals("quit") || sub.equals("q")) {
-            cliActive.remove(p.getUniqueId());
+            cliActive.remove(p.getName());
             p.sendMessage(Component.text("§7已退出协议查看模式。"));
             return true;
         }
@@ -174,7 +174,7 @@ public class RulesCLIManager implements Listener {
 
         // 无参 → 进入 CLI 列表页
         if (args.length == 0 || sub.isEmpty()) {
-            cliActive.add(p.getUniqueId());
+            cliActive.add(p.getName());
             showList(p);
             return true;
         }
@@ -251,7 +251,7 @@ public class RulesCLIManager implements Listener {
         int pg = Math.max(1, Math.min(page, pages.size()));
         viewing.put(p.getUniqueId(), key);
         currentPage.put(p.getUniqueId(), pg);
-        cliActive.add(p.getUniqueId());
+        cliActive.add(p.getName());
         renderPage(p, key, pages, pg);
     }
 
@@ -300,61 +300,85 @@ public class RulesCLIManager implements Listener {
         p.sendMessage(Component.text("§7prev 上一页 | next 下一页 | back 返回列表 | quit 退出 | /rules gui 开 GUI"));
     }
 
-    // ==================== 聊天输入拦截（CLI 模式下支持"协议名/数字"快速跳） ====================
-
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onChat(org.bukkit.event.player.AsyncPlayerChatEvent e) {
-        if (!cliActive.contains(e.getPlayer().getUniqueId())) return;
-        String msg = e.getMessage().trim();
+    /**
+     * ★ 125 续15j 领地 CLI 范式：/rules 默认走 CLI 列表页，聊天输入 数字/协议名/prev/next/back/quit。
+     * 与 MenuManager 对齐：
+     *   - 进入 CLI 时把玩家加入 cliActive（Set<String> 按玩家名，与 MenuManager 一致）
+     *   - 聊天输入只拦截"精确等于已签协议 key、数字 1~N、prev/next/back/quit"，其它聊天放行
+     *   - 普通聊天不 cancel，只提示 /rules 查看方式（不吞消息）
+     * @param p 玩家
+     * @param msg 聊天消息（已 trim）
+     */
+    public void onChat(Player p, String msg) {
+        String name = p.getName();
+        if (!cliActive.contains(name)) return;
+        msg = msg.trim();
         if (msg.isEmpty()) return;
-        Player p = e.getPlayer();
         String low = msg.toLowerCase();
+
+        // quit / q → 退出 CLI
         if (low.equals("quit") || low.equals("q")) {
-            cliActive.remove(p.getUniqueId());
+            cliActive.remove(name);
             p.sendMessage(Component.text("§7已退出协议查看模式。"));
-            e.setCancelled(true);
             return;
         }
+        // prev / next / back
         if (low.equals("prev")) {
             movePage(p, -1);
-            e.setCancelled(true);
             return;
         }
         if (low.equals("next")) {
             movePage(p, +1);
-            e.setCancelled(true);
             return;
         }
         if (low.equals("back")) {
             closeViewer(p);
-            e.setCancelled(true);
             return;
         }
-        // 数字 1~N → 跳协议（拦截）
+        // 数字 1~N → 跳协议
         if (msg.matches("\\d+")) {
             openAgreement(p, msg, 1);
-            e.setCancelled(true);
             return;
         }
-        // ★ 125 续15i 修 CLI 卡死：只拦截"已签协议名精确匹配"的聊天，其它聊天放行。
-        //   旧逻辑把任意聊天（"come on baby"、"?"、"不是保护吗？"）都当协议名吞掉（截图铁证）。
-        //   现在：消息精确等于某已签协议 key，或匹配 "公告:xxx"/"xxx.md" → 拦截跳协议；否则放行。
-        LinkedHashMap<String, String> signed = listSignedAgreements(p.getName());
+        // 精确等于已签协议 key → 跳协议
+        LinkedHashMap<String, String> signed = listSignedAgreements(name);
         boolean isKnown = false;
         for (String k : signed.keySet()) {
-            if (msg.equalsIgnoreCase(k) || msg.equalsIgnoreCase(k.replaceAll("^公告:", ""))
-                    || msg.equals(k) || msg.equals(k + ".md") || msg.equals("公告:" + k)) {
+            if (msg.equalsIgnoreCase(k) || msg.equals(k + ".md") || msg.equals("公告:" + k)) {
                 isKnown = true;
                 break;
             }
         }
         if (isKnown) {
             openAgreement(p, msg, 1);
-            e.setCancelled(true);
             return;
         }
-        // 未知聊天 → 放行（不拦截），提示可输入协议名/数字调出原文
+        // 未知聊天 → 放行（不 cancel），只提示 /rules 查看方式
         p.sendMessage(Component.text("§7（/rules 提示：输入 1~" + signed.size() + " 或协议名调出原文，quit 退出查看模式，普通聊天不受影响）"));
+    }
+
+    /**
+     * 判断消息是否精确匹配该玩家已签的某个协议 key（供 Main.onChat 判断是否 cancel 聊天）。
+     * @param name 玩家名
+     * @param msg 聊天消息（已 trim）
+     * @return true = 精确匹配（应拦截），false = 普通聊天（应放行）
+     */
+    public boolean matchesSignedAgreement(String name, String msg) {
+        if (msg == null || msg.isEmpty()) return false;
+        LinkedHashMap<String, String> signed = listSignedAgreements(name);
+        for (String k : signed.keySet()) {
+            if (msg.equalsIgnoreCase(k) || msg.equals(k + ".md") || msg.equals("公告:" + k)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 判断玩家是否处于 CLI 查看模式（供 Main.onChat 调用，与 MenuManager.isEditing 对齐）。
+     */
+    public boolean isViewing(String name) {
+        return cliActive.contains(name);
     }
 
     /** 分页：每页最多 pageSize 字，按行切分（一行不跨页） */
