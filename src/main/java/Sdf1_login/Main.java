@@ -10265,6 +10265,15 @@ public class Main extends JavaPlugin
             }
             Player p = (Player) sender;
             chatInput.reset(p);
+            // ★ 125 续15c 协议回执锁（/reg 前置）：有用户协议但缺签收回执 = 侥幸绕过自定义屏幕
+            //   （典型：拒签 del 删号后同会话直接 /reg，未重进、未过协议弹窗）。拒绝注册并重新弹屏。
+            if (customScreenManager != null && customScreenManager.hasUnsignedAgreement(p)) {
+                p.sendMessage("§c§l[用户协议] §f您尚未签收用户协议，无法注册。");
+                p.sendMessage("§c请先在弹出的协议窗口中选择 §l签收§r 或 §l拒签§r，完成表态后再注册。");
+                getLogger().info("[协议回执锁] 玩家 " + p.getName() + " /reg 被拦：缺用户协议签收回执，已拒绝注册并重新弹屏");
+                customScreenManager.forceShowAgreement(p);
+                return true;
+            }
             if (db.userExists(p.getName())) {
                 p.sendMessage(
                         "§c您已注册过，请使用 /login");

@@ -65,6 +65,39 @@ public class CustomScreenManager implements Listener {
         plugin.getLogger().info("[自定义屏幕] 管理器已注册（用户协议 & 公告送达）");
     }
 
+    /**
+     * ★ 125 续15c 协议回执锁（/reg 前置校验）：
+     * 该玩家是否存在「有用户协议文件但缺签收回执」——即侥幸绕过了自定义屏幕（拒签删号后
+     * 同会话直接 /reg，未重进、未过协议弹窗）。命中则 Main 的 /reg 必须拒绝注册并重新弹屏。
+     *
+     * 判定：用户协议目录（AGREEMENT_DIR）下存在任意 .md，且 该玩家名.md 的签收回执不存在/为空。
+     * 只要有一个全局协议未签，就视为"侥幸绕过"（全局协议对全服玩家强制生效）。
+     */
+    public boolean hasUnsignedAgreement(Player p) {
+        if (p == null) return false;
+        String name = p.getName();
+        File agrDir = new File(plugin.getDataFolder(), AGREEMENT_DIR);
+        if (!agrDir.exists() || !agrDir.isDirectory()) return false;
+        File[] files = agrDir.listFiles((d, n) -> n.endsWith(".md"));
+        if (files == null || files.length == 0) return false; // 无协议文件 → 不锁
+        // 全局协议回执 = 玩家名.md（任意一个协议未签即锁；一个全局协议足够，不叠加）
+        File ackDir = new File(plugin.getDataFolder(), ACK_DIR_AGREEMENT);
+        File ackFile = new File(ackDir, name + ".md");
+        return !ackFile.exists() || ackFile.length() == 0;
+    }
+
+    /**
+     * ★ 125 续15c：强制重弹该玩家的用户协议自定义屏幕（供 /reg 被回执锁拦截后调用）。
+     * 复用 checkAndShowPending 的弹窗逻辑（基岩版 GUI / Java 版 Dialog）。
+     */
+    public void forceShowAgreement(Player p) {
+        try {
+            checkAndShowPending(p);
+        } catch (Exception ex) {
+            plugin.getLogger().warning("[自定义屏幕] " + p.getName() + " 强制重弹协议异常: " + ex.getMessage());
+        }
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerJoin(PlayerJoinEvent e) {
         Player p = e.getPlayer();
