@@ -12018,6 +12018,14 @@ public class WebManager {
                 Bukkit.getScheduler().runTask(plugin, () -> {
                     DatabaseManager dbMgr = plugin.getDb();
                     if (dbMgr == null) return;
+                    // ★ 125 续15 修复 Bug2（堵 Web 旁路重建删号账号）：拒签 del 删号玩家 30min 内
+                    //   PHP 侧 syncUserOnJoin 不得重建 login.db 记录 + 不得 web_sync 自动登录——
+                    //   否则 del 删号形同虚设（f018 帧铁证：删号后"Web注册数据已同步，正在为您自动登录"）。
+                    if (plugin.isDeletedByDeny(fName)) {
+                        plugin.getLogger().warning("[Web注册同步] 玩家 " + fName + " 处于拒签删号待重新注册状态，"
+                                + "禁止 PHP 侧同步重建账号 / web_sync 自动登录，需玩家手动 /reg + /login");
+                        return;
+                    }
                     // 检查Java本地是否已有该用户
                     Object existing = dbMgr.getField(fName, "password_hash");
                     if (existing != null && !((String) existing).isEmpty()) {
