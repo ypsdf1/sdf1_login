@@ -13,6 +13,7 @@ import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.BookMeta;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.scheduler.BukkitTask;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -21,30 +22,32 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * ★ 125 续15g：/rules 指令双通道（CLI + GUI）
+ * ★ 125 续15g：/rules 指令双通道（GUI 成书阅读 + 可选 CLI 分页）
  *
- * 设计：
- * - /rules            默认走 CLI（展示已签协议列表 + 支持随时调出原文）
- * - /rules gui        走 GUI（书与笔：每个协议一个 BOOK 物品，lore 含协议名 + 前 100 字预览）
- * - /rules <协议名>   直接调出指定协议原文（CLI 分页）
- * - /rules <协议名> <页码>  调出指定页
- * - 聊天输入 数字/协议名/prev/next/back/quit 控制 CLI 分页
- *
- * 数据来源：
- * - 用户协议：`用户协议/签收回执/<玩家名>.md`（全局协议，回执里的「来源：xxx.md」指回原文）
- * - 玩家通知：`公告/自定义屏幕/签收回执/玩家名.标题.md`（回执里的「来源：xxx.md」指回原文）
+ * 设计（★125 续15l 修订）：
+ * - /rules            默认走 GUI（成书阅读：每个已签协议一个 BOOK 物品，点 BOOK → 书与笔全屏阅读）
+ * - /rules gui        同默认（显式 GUI）
+ * - /rules <协议名>   直接打开该协议的书与笔（成书 UI，内容不在聊天框打印）
+ * - /rules cli        进入「聊天框分页」模式（可选）：仅 数字/协议名/prev/next/back/quit 生效，
+ *                     其它聊天放行；15 秒无操作自动结束，绝不吞普通聊天
+ * - 数据来源：
+ *   - 用户协议：用户协议/签收回执/<玩家名>.md（全局协议，回执里的「来源：xxx.md」指回原文）
+ *   - 玩家通知：公告/自定义屏幕/签收回执/玩家名.标题.md
  */
 public class RulesCLIManager implements Listener {
 
     private final Main plugin;
 
-    // 每个玩家当前正在查看的协议（null = 列表页）
-    private final Map<UUID, String> viewing = new ConcurrentHashMap<>();
-    // 每个玩家当前页码
-    private final Map<UUID, Integer> currentPage = new ConcurrentHashMap<>();
-    // CLI 会话中允许"聊天输入"的窗口（按玩家名，与 MenuManager.chatWait 对齐）
+    // ===== 可选：聊天框分页模式 =====
+    // 处于分页模式的玩家（按名）
     private final Set<String> cliActive = ConcurrentHashMap.newKeySet();
-    // 每页字数
+    // 分页模式下当前查看的协议 key
+    private final Map<UUID, String> viewing = new ConcurrentHashMap<>();
+    // 分页模式下当前页码
+    private final Map<UUID, Integer> currentPage = new ConcurrentHashMap<>();
+    // 分页模式自动结束任务（15s 无操作 → 退出，防止永久吞聊天）
+    private final Map<UUID, BukkitTask> cliTimer = new ConcurrentHashMap<>();
+    private static final int CLI_TIMEOUT_MS = 15000;
     private static final int PAGE_SIZE = 150;
 
     // 签收回执目录常量（与 CustomScreenManager 对齐）
@@ -59,16 +62,11 @@ public class RulesCLIManager implements Listener {
     public RulesCLIManager(Main plugin) {
         this.plugin = plugin;
         Bukkit.getPluginManager().registerEvents(this, plugin);
-        plugin.getLogger().info("[用户协议] /rules 双通道管理器已注册（CLI + GUI）");
+        plugin.getLogger().info("[用户协议] /rules 双通道管理器已注册（GUI 成书阅读 + 可选 CLI 分页）");
     }
 
     // ==================== 数据读取 ====================
 
-    /**
-     * 拉取该玩家已签过的全部协议。
-     * 返回 LinkedHashMap（保持顺序）：key=协议展示名，value=原文绝对路径。
-     * 协议名 = 回执文件名（去掉 .md 后缀），原文从回执里的「来源：xxx.md」字段取。
-     */
     public LinkedHashMap<String, String> listSignedAgreements(String playerName) {
         LinkedHashMap<String, String> result = new LinkedHashMap<>();
         // 用户协议：玩家名.md
@@ -87,8 +85,6 @@ public class RulesCLIManager implements Listener {
         // 玩家通知：玩家名.标题.md（隐私隔离：只列该玩家自己的通知，不能看别人签的）
         File notiDir = new File(plugin.getDataFolder(), ACK_DIR_NOTIFICATION);
         if (notiDir.exists()) {
-            // ★ 125 续15i 隐私隔离：按"玩家名."前缀筛选回执，只看自己签过的；
-            //   旧逻辑遍历目录下所有 .md 回执（含他人），导致 /rules 列出别人签过的协议。
             File[] files = notiDir.listFiles((d, n) -> n.endsWith(".md") && n.startsWith(playerName + "."));
             if (files != null) {
                 for (File f : files) {
@@ -107,7 +103,7 @@ public class RulesCLIManager implements Listener {
 
     private String parseSource(String receiptContent) {
         if (receiptContent == null) return null;
-        for (String line : receiptContent.split("\\n")) {
+        for (String line : receiptContent.split("\n")) {
             if (line.startsWith("来源：")) {
                 return line.substring(3).trim();
             }
@@ -127,59 +123,51 @@ public class RulesCLIManager implements Listener {
         }
     }
 
-    // ==================== CLI 入口 ====================
+    // ==================== 命令入口 ====================
 
     /**
      * 处理 /rules 命令。
+     * <p>★ 125 续15l：默认开 GUI（成书阅读）；/rules &lt;协议名&gt; 直接开成书 UI；
+     * /rules cli 进入可选的聊天框分页模式（15s 自动结束）。</p>
      * @param args /rules 后的参数（不含 rules 本身）
      * @return true 已处理
      */
     public boolean handleCommand(Player p, String[] args) {
         String sub = args.length > 0 ? args[0].toLowerCase() : "";
 
-        // /rules gui → 走 GUI
+        // /rules gui / /rules 菜单 → 显式开 GUI
         if (sub.equals("gui") || sub.equals("菜单")) {
             openGUI(p);
             return true;
         }
 
-        // /rules prev|next|back|quit
-        if (sub.equals("prev")) {
-            movePage(p, -1);
-            return true;
-        }
-        if (sub.equals("next")) {
-            movePage(p, +1);
-            return true;
-        }
-        if (sub.equals("back")) {
-            closeViewer(p);
-            return true;
-        }
-        if (sub.equals("quit") || sub.equals("q")) {
-            cliActive.remove(p.getName());
-            p.sendMessage(Component.text("§7已退出协议查看模式。"));
+        // /rules cli → 进入可选的聊天框分页模式
+        if (sub.equals("cli")) {
+            enterCliMode(p);
             return true;
         }
 
-        // /rules <协议名> [页码] → 直接调出原文
-        if (args.length >= 1 && !sub.isEmpty()
-                && !sub.equals("prev") && !sub.equals("next")
-                && !sub.equals("back") && !sub.equals("quit") && !sub.equals("q")) {
+        // /rules prev|next|back|quit —— 仅 CLI 分页模式下才有效（否则视作子协议名）
+        if ((sub.equals("prev") || sub.equals("next") || sub.equals("back")
+                || sub.equals("quit") || sub.equals("q")) && cliActive.contains(p.getName())) {
+            if (sub.equals("prev")) { movePage(p, -1); restartCliTimer(p); return true; }
+            if (sub.equals("next")) { movePage(p, +1); restartCliTimer(p); return true; }
+            if (sub.equals("back")) { closeViewer(p); restartCliTimer(p); return true; }
+            exitCliMode(p, "§7已结束协议分页模式。");
+            return true;
+        }
+
+        // /rules <协议名> [页码] → 直接打开成书 UI（GUI 主通道）
+        if (args.length >= 1 && !sub.isEmpty()) {
             String target = args[0];
             int page = args.length > 1 ? parsePage(args[1]) : 1;
             openAgreement(p, target, page);
             return true;
         }
 
-        // 无参 → 进入 CLI 列表页
-        if (args.length == 0 || sub.isEmpty()) {
-            cliActive.add(p.getName());
-            showList(p);
-            return true;
-        }
-
-        return false;
+        // 无参 → 默认开 GUI
+        openGUI(p);
+        return true;
     }
 
     private int parsePage(String s) {
@@ -191,170 +179,80 @@ public class RulesCLIManager implements Listener {
         }
     }
 
-    // ==================== CLI 列表页 ====================
+    // ==================== 可选：聊天框分页模式 ====================
+
+    /** 进入 CLI 分页模式：列出已签协议 + 开 15s 自动结束。数字/协议名翻页，其它聊天放行。 */
+    private void enterCliMode(Player p) {
+        cliActive.add(p.getName());
+        restartCliTimer(p);
+        showList(p);
+    }
+
+    private void restartCliTimer(Player p) {
+        cancelCliTimer(p);
+        BukkitTask task = Bukkit.getScheduler().runTaskLater(plugin,
+                () -> { cliActive.remove(p.getName()); cancelCliTimer(p); },
+                CLI_TIMEOUT_MS / 50L);
+        cliTimer.put(p.getUniqueId(), task);
+    }
+
+    private void cancelCliTimer(Player p) {
+        BukkitTask t = cliTimer.remove(p.getUniqueId());
+        if (t != null) t.cancel();
+    }
+
+    private void exitCliMode(Player p, String note) {
+        cliActive.remove(p.getName());
+        cancelCliTimer(p);
+        viewing.remove(p.getUniqueId());
+        currentPage.remove(p.getUniqueId());
+        if (note != null) p.sendMessage(Component.text(note));
+    }
 
     private void showList(Player p) {
         String name = p.getName();
         LinkedHashMap<String, String> signed = listSignedAgreements(name);
-        p.sendMessage(Component.text("§d§l[用户协议] §f您已签收的协议（共 §e" + signed.size() + " §f份）："));
-        if (signed.isEmpty()) {
-            p.sendMessage(Component.text("§7（暂无签收回执。请先完成用户协议签收流程，再 /rules 查看原文。）"));
+        p.sendMessage(Component.text("§d§l[用户协议] §f聊天分页模式（共 §e" + signed.size() + " §f份，15 秒无操作自动结束）："));
+        int i = 0;
+        for (String key : signed.keySet()) {
+            i++;
+            // ★ 125 续15i：key 是纯字符串直接拼接（不包 Component）
+            p.sendMessage(Component.text("  §e" + i + "§f " + key));
+        }
+        if (i > 0) {
+            p.sendMessage(Component.text("§7输入 §e1~" + i + "§7 调出原文 | prev/next 翻页 | back 返回 | quit 立即结束 | 普通聊天不受影响"));
         } else {
-            int i = 0;
-            for (String key : signed.keySet()) {
-                i++;
-                // ★ 125 续15i 修 CLI 组件泄露：Component.text(key) 嵌套在 Component.text 字符串拼接里，
-                //   外层 "+" 触发内层 Component.toString() → 打印 ComponentImpl{content=..., style=..., decorations=...}（截图3 铁证）。
-                //   改正：key 是纯字符串，直接拼接，不再包一层 Component。
-                p.sendMessage(Component.text("  §e" + i + "§f " + key));
-            }
-            p.sendMessage(Component.text("§7输入 1~" + i + " 调出原文 | /rules prev|next 翻页 | back 返回 | quit 退出 | /rules gui 开 GUI"));
+            p.sendMessage(Component.text("§7（暂无签收回执。请先完成用户协议签收流程。）"));
         }
     }
 
     /**
-     * 调出指定协议原文（CLI 分页展示）。
-     * @param target 协议展示名（与 listSignedAgreements 的 key 对应）或数字序号
-     */
-    private void openAgreement(Player p, String target, int page) {
-        String name = p.getName();
-        LinkedHashMap<String, String> signed = listSignedAgreements(name);
-        if (signed.isEmpty()) {
-            p.sendMessage(Component.text("§c您尚未签收任何协议。"));
-            return;
-        }
-        // 数字选择（"1"/"2"）或精确名
-        String key = null;
-        if (target.matches("\\d+")) {
-            int idx = Integer.parseInt(target) - 1;
-            List<String> keys = new ArrayList<>(signed.keySet());
-            if (idx >= 0 && idx < keys.size()) key = keys.get(idx);
-        } else {
-            key = target;
-            // 容错：带「公告:」前缀的协议名允许省略前缀
-            if (!signed.containsKey(key) && !key.startsWith("公告:")) {
-                key = "公告:" + key;
-                if (!signed.containsKey(key)) key = null;
-            }
-        }
-        if (key == null || !signed.containsKey(key)) {
-            p.sendMessage(Component.text("§c未找到协议「" + target + "」。当前已签：" + signed.keySet()));
-            return;
-        }
-        String content = readFile(new File(signed.get(key)));
-        if (content == null) {
-            p.sendMessage(Component.text("§c协议原文读取失败。"));
-            return;
-        }
-        // 分页
-        List<String> pages = paginate(content, PAGE_SIZE);
-        int pg = Math.max(1, Math.min(page, pages.size()));
-        viewing.put(p.getUniqueId(), key);
-        currentPage.put(p.getUniqueId(), pg);
-        cliActive.add(p.getName());
-        renderPage(p, key, pages, pg);
-    }
-
-    private void movePage(Player p, int dir) {
-        String key = viewing.get(p.getUniqueId());
-        if (key == null) {
-            p.sendMessage(Component.text("§7当前未查看任何协议，先 /rules <名> 调出。"));
-            return;
-        }
-        int cur = currentPage.getOrDefault(p.getUniqueId(), 1);
-        String content = findAgreementContent(key, p.getName());
-        int total = content == null ? 1 : paginate(content, PAGE_SIZE).size();
-        int next = cur + dir;
-        if (next < 1 || next > total) {
-            p.sendMessage(Component.text("§7已是第 " + (next < 1 ? "1" : String.valueOf(total)) + " 页（共 " + total + " 页），无法" + (dir < 0 ? "往前" : "往后") + "翻页。"));
-            return;
-        }
-        currentPage.put(p.getUniqueId(), next);
-        renderPage(p, key, null, next); // null = 重新读原文
-    }
-
-    private void closeViewer(Player p) {
-        viewing.remove(p.getUniqueId());
-        currentPage.remove(p.getUniqueId());
-        p.sendMessage(Component.text("§7已返回协议列表。输入数字 1~N 调出，或 /rules 重看列表，quit 退出。"));
-    }
-
-    private String findAgreementContent(String key, String playerName) {
-        LinkedHashMap<String, String> signed = listSignedAgreements(playerName);
-        String path = signed.get(key);
-        if (path == null) return null;
-        return readFile(new File(path));
-    }
-
-    /** 渲染单页 */
-    private void renderPage(Player p, String key, List<String> pages, int page) {
-        if (pages == null) pages = paginate(findAgreementContent(key, p.getName()), PAGE_SIZE);
-        int total = pages.size();
-        int pg = Math.max(1, Math.min(page, total));
-        String text = pages.get(pg - 1);
-        p.sendMessage(Component.text("§d§l[用户协议] §f「" + key + "」 §7(" + pg + "/" + total + " 页)"));
-        for (String line : text.split("\\n")) {
-            if (line.isEmpty()) continue;
-            p.sendMessage(Component.text("§f" + line));
-        }
-        p.sendMessage(Component.text("§7prev 上一页 | next 下一页 | back 返回列表 | quit 退出 | /rules gui 开 GUI"));
-    }
-
-    /**
-     * ★ 125 续15j 领地 CLI 范式：/rules 默认走 CLI 列表页，聊天输入 数字/协议名/prev/next/back/quit。
-     * 与 MenuManager 对齐：
-     *   - 进入 CLI 时把玩家加入 cliActive（Set<String> 按玩家名，与 MenuManager 一致）
-     *   - 聊天输入只拦截"精确等于已签协议 key、数字 1~N、prev/next/back/quit"，其它聊天放行
-     *   - 普通聊天不 cancel，只提示 /rules 查看方式（不吞消息）
+     * ★ 125 续15l：/rules 聊天输入。仅 CLI 分页模式且玩家确实在模式内才处理；
+     * 只拦 数字 / 精确协议名 / prev|next|back|quit，其它一律放行（不打招呼、不 cancel、不吞）。
      * @param p 玩家
      * @param msg 聊天消息（已 trim）
      */
     public void onChat(Player p, String msg) {
         String name = p.getName();
         if (!cliActive.contains(name)) return;
-        msg = msg.trim();
-        if (msg.isEmpty()) return;
-        String low = msg.toLowerCase();
-
-        // quit / q → 退出 CLI
-        if (low.equals("quit") || low.equals("q")) {
-            cliActive.remove(name);
-            p.sendMessage(Component.text("§7已退出协议查看模式。"));
-            return;
-        }
-        // prev / next / back
-        if (low.equals("prev")) {
-            movePage(p, -1);
-            return;
-        }
-        if (low.equals("next")) {
-            movePage(p, +1);
-            return;
-        }
-        if (low.equals("back")) {
-            closeViewer(p);
-            return;
-        }
-        // 数字 1~N → 跳协议
-        if (msg.matches("\\d+")) {
-            openAgreement(p, msg, 1);
-            return;
-        }
-        // 精确等于已签协议 key → 跳协议
+        String m = msg.trim();
+        if (m.isEmpty()) return;
+        String low = m.toLowerCase();
+        if (low.equals("quit") || low.equals("q")) { exitCliMode(p, "§7已结束协议分页模式。"); return; }
+        if (low.equals("prev")) { movePage(p, -1); restartCliTimer(p); return; }
+        if (low.equals("next")) { movePage(p, +1); restartCliTimer(p); return; }
+        if (low.equals("back")) { closeViewer(p); restartCliTimer(p); return; }
+        if (m.matches("\\d+")) { openAgreement(p, m, 1); restartCliTimer(p); return; }
         LinkedHashMap<String, String> signed = listSignedAgreements(name);
-        boolean isKnown = false;
+        boolean known = false;
         for (String k : signed.keySet()) {
-            if (msg.equalsIgnoreCase(k) || msg.equals(k + ".md") || msg.equals("公告:" + k)) {
-                isKnown = true;
+            if (m.equalsIgnoreCase(k) || m.equals(k + ".md") || m.equals("公告:" + k)) {
+                known = true;
                 break;
             }
         }
-        if (isKnown) {
-            openAgreement(p, msg, 1);
-            return;
-        }
-        // 未知聊天 → 放行（不 cancel），只提示 /rules 查看方式
-        p.sendMessage(Component.text("§7（/rules 提示：输入 1~" + signed.size() + " 或协议名调出原文，quit 退出查看模式，普通聊天不受影响）"));
+        if (known) { openAgreement(p, m, 1); restartCliTimer(p); return; }
+        // ★ 未知聊天：直接放行（不 cancel、不打招呼）——普通聊天绝不被吞
     }
 
     /**
@@ -374,11 +272,48 @@ public class RulesCLIManager implements Listener {
         return false;
     }
 
-    /**
-     * 判断玩家是否处于 CLI 查看模式（供 Main.onChat 调用，与 MenuManager.isEditing 对齐）。
-     */
+    /** 仅 CLI 分页模式内才返回 true（普通聊天 /rules 不介入）。 */
     public boolean isViewing(String name) {
         return cliActive.contains(name);
+    }
+
+    private void closeViewer(Player p) {
+        viewing.remove(p.getUniqueId());
+        currentPage.remove(p.getUniqueId());
+        p.sendMessage(Component.text("§7已返回协议列表（仍在分页模式，15 秒无操作自动结束；quit 立即结束）。"));
+    }
+
+    /** 翻页（CLI 分页模式下）：dir=-1 上一页，+1 下一页 */
+    private void movePage(Player p, int dir) {
+        String key = viewing.get(p.getUniqueId());
+        if (key == null) {
+            p.sendMessage(Component.text("§7当前未查看任何协议，输入 1~N 调出原文。"));
+            return;
+        }
+        int cur = currentPage.getOrDefault(p.getUniqueId(), 1);
+        String content = findAgreementContent(key, p.getName());
+        int total = content == null ? 1 : paginate(content, PAGE_SIZE).size();
+        int next = cur + dir;
+        if (next < 1 || next > total) {
+            p.sendMessage(Component.text("§7已是第 " + (next < 1 ? "1" : String.valueOf(total)) + " 页（共 " + total + " 页），无法" + (dir < 0 ? "往前" : "往后") + "翻页。"));
+            return;
+        }
+        currentPage.put(p.getUniqueId(), next);
+        p.sendMessage(Component.text("§d§l[用户协议] §f「" + key + "」 §7(" + next + "/" + total + " 页)"));
+        List<String> pages = paginate(content, PAGE_SIZE);
+        String text = pages.get(next - 1);
+        for (String line : text.split("\n")) {
+            if (line.isEmpty()) continue;
+            p.sendMessage(Component.text("§f" + line));
+        }
+        p.sendMessage(Component.text("§7prev 上一页 | next 下一页 | back 返回列表 | quit 退出 | 普通聊天不受影响"));
+    }
+
+    private String findAgreementContent(String key, String playerName) {
+        LinkedHashMap<String, String> signed = listSignedAgreements(playerName);
+        String path = signed.get(key);
+        if (path == null) return null;
+        return readFile(new File(path));
     }
 
     /** 分页：每页最多 pageSize 字，按行切分（一行不跨页） */
@@ -390,8 +325,8 @@ public class RulesCLIManager implements Listener {
         }
         StringBuilder cur = new StringBuilder();
         int curLen = 0;
-        for (String line : content.split("\\n")) {
-            int addLen = line.length() + 1; // +1 换行
+        for (String line : content.split("\n")) {
+            int addLen = line.length() + 1;
             if (curLen + addLen > pageSize && cur.length() > 0) {
                 pages.add(cur.toString().trim());
                 cur.setLength(0);
@@ -410,11 +345,11 @@ public class RulesCLIManager implements Listener {
         return pages;
     }
 
-    // ==================== GUI（书与笔） ====================
+    // ==================== GUI（成书阅读：书与笔）====================
 
     /**
-     * 打开 GUI：每个已签协议一个 WRITABLE_BOOK 物品（lore = 协议名 + 前 100 字预览）。
-     * 点 BOOK → 打开书与笔（WRITABLE_BOOK 全屏阅读，可翻页/合上），Java 版 + 基岩版都可用。
+     * 打开 GUI：每个已签协议一个 BOOK 图标，点击 → 直接开 书与笔 成书 UI 阅读全文。
+     * 不再用聊天框打印内容；内容在成书 UI 内阅读（Java 版 + 基岩版都支持）。
      */
     public void openGUI(Player p) {
         LinkedHashMap<String, String> signed = listSignedAgreements(p.getName());
@@ -425,14 +360,14 @@ public class RulesCLIManager implements Listener {
             if (slot >= size) break;
             String content = readFile(new File(signed.get(key)));
             String preview = truncatePreview(content, 100);
-            ItemStack book = new ItemStack(Material.WRITABLE_BOOK, 1);
+            ItemStack book = new ItemStack(Material.BOOK, 1);
             ItemMeta meta = book.getItemMeta();
             meta.setDisplayName("§e§l📜 " + key);
             List<String> lore = new ArrayList<>();
             lore.add("§7协议原文前 100 字预览：");
             lore.add("§f" + (preview != null ? preview : "（空）"));
             lore.add("");
-            lore.add("§a点击 打开书与笔 阅读全文");
+            lore.add("§a点击 打开 书与笔 成书 UI 阅读全文");
             lore.add("§7可翻页 / 合上 / 随时返回菜单");
             meta.setLore(lore);
             meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
@@ -440,12 +375,11 @@ public class RulesCLIManager implements Listener {
             inv.setItem(slot, book);
             slot++;
         }
-        // 空槽提示
         if (signed.isEmpty()) {
             ItemStack hint = new ItemStack(Material.BARRIER, 1);
             ItemMeta hm = hint.getItemMeta();
             hm.setDisplayName("§c§l未签收任何协议");
-            hm.setLore(java.util.Arrays.asList("§7先完成用户协议签收流程，再 /rules gui 查看原文。"));
+            hm.setLore(java.util.Arrays.asList("§7先完成用户协议签收流程，再 /rules 查看原文。"));
             hint.setItemMeta(hm);
             inv.setItem(0, hint);
         }
@@ -459,7 +393,7 @@ public class RulesCLIManager implements Listener {
         return content.substring(0, maxChars) + "…";
     }
 
-    /** GUI 点击：点 BOOK → 打开书与笔（WRITABLE_BOOK 全屏阅读） */
+    /** GUI 点击：点 BOOK → 直接开 书与笔 成书 UI（不再用聊天框打印内容） */
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onGuiClick(InventoryClickEvent e) {
         String title = e.getView().getTitle();
@@ -467,14 +401,13 @@ public class RulesCLIManager implements Listener {
         if (!(e.getWhoClicked() instanceof Player)) return;
         Player p = (Player) e.getWhoClicked();
         int raw = e.getRawSlot();
-        if (raw < 0) return; // 玩家自身物品栏
+        if (raw < 0) return;
         ItemStack clicked = e.getView().getTopInventory().getItem(raw);
-        if (clicked == null || clicked.getType() != Material.WRITABLE_BOOK) return;
+        if (clicked == null || clicked.getType() != Material.BOOK) return;
         e.setCancelled(true);
         ItemMeta meta = clicked.getItemMeta();
         String display = meta.getDisplayName();
         if (display == null) return;
-        // 去掉 color code 与「§e§l📜 」前缀
         String key = display
                 .replaceAll("§e§l", "")
                 .replaceAll("📜", "")
@@ -483,32 +416,62 @@ public class RulesCLIManager implements Listener {
         openBook(p, key);
     }
 
-    /** 打开书与笔（Material.BOOK 可读 + Player.openBook 全屏阅读，Geyser 基岩版也兼容） */
+    /** 调出指定协议：打开成书 UI（书与笔）。 */
+    private void openAgreement(Player p, String target, int page) {
+        String name = p.getName();
+        LinkedHashMap<String, String> signed = listSignedAgreements(name);
+        if (signed.isEmpty()) {
+            p.sendMessage(Component.text("§c您尚未签收任何协议。"));
+            return;
+        }
+        String key = null;
+        if (target.matches("\\d+")) {
+            int idx = Integer.parseInt(target) - 1;
+            List<String> keys = new ArrayList<>(signed.keySet());
+            if (idx >= 0 && idx < keys.size()) key = keys.get(idx);
+        } else {
+            key = target;
+            if (!signed.containsKey(key) && !key.startsWith("公告:")) {
+                key = "公告:" + key;
+                if (!signed.containsKey(key)) key = null;
+            }
+        }
+        if (key == null || !signed.containsKey(key)) {
+            p.sendMessage(Component.text("§c未找到协议「" + target + "」。当前已签：" + signed.keySet()));
+            return;
+        }
+        openBook(p, key);
+    }
+
+    /**
+     * 打开 书与笔（成书 UI）：Material.BOOK 的 BookMeta + Player.openBook 全屏阅读。
+     * ★ 125 续15l：GUI/CLI 主通道都是直接开成书 UI，内容不在聊天框打印；
+     * 仅当 openBook 异常时，才回退到把全文贴进聊天（兜底，正常不会触发）。
+     */
     private void openBook(Player p, String key) {
         String content = findAgreementContent(key, p.getName());
         if (content == null) {
             p.sendMessage(Component.text("§c协议原文「" + key + "」读取失败。"));
             return;
         }
-        // ★ 125 续15i：new ItemStack(BOOK).getItemMeta() 在新版 Paper 里返回 BookMeta（Material.BOOK 专属 meta 类型）。
-        //   若拿不到 BookMeta → 走聊天全文兜底（不卡）。
-        ItemStack bookItem = new ItemStack(Material.BOOK, 1);
-        ItemMeta rawMeta = bookItem.getItemMeta();
-        if (rawMeta instanceof BookMeta) {
-            BookMeta bm = (BookMeta) rawMeta;
-            bm.setTitle("§6" + key);
-            bm.setAuthor("Sdf1_login");
-            List<String> pages = paginate(content, 380);
-            bm.setPages(pages);
-            p.openBook(bm);
-            p.sendMessage(Component.text("§a已打开书与笔「" + key + "」（共 " + pages.size() + " 页），右键翻页，合上后再次右键可继续。"));
-        } else {
-            // 终极兜底：聊天贴全文（不卡）
-            p.sendMessage(Component.text("§c书与笔元数据创建失败（Material.BOOK 的 ItemMeta 不是 BookMeta），改用聊天展示："));
-            for (String pg : paginate(content, 150)) {
-                p.sendMessage(Component.text("§7" + pg));
+        try {
+            ItemStack bookItem = new ItemStack(Material.BOOK, 1);
+            ItemMeta rawMeta = bookItem.getItemMeta();
+            if (rawMeta instanceof BookMeta) {
+                BookMeta bm = (BookMeta) rawMeta;
+                bm.setTitle("§6" + key);
+                bm.setAuthor("Sdf1_login");
+                List<String> pages = paginate(content, 380);
+                bm.setPages(pages);
+                p.openBook(bm);
+                p.sendMessage(Component.text("§a已打开 书与笔「" + key + "」（共 " + pages.size() + " 页），右键翻页，合上后再次右键可继续。"));
+                return;
             }
+            p.sendMessage(Component.text("§c书与笔元数据创建失败（Material.BOOK 的 ItemMeta 不是 BookMeta）。"));
+        } catch (Exception ex) {
+            plugin.getLogger().warning("[用户协议] openBook 失败 " + key + ": " + ex.getMessage());
+            p.sendMessage(Component.text("§c书与笔打开失败，改用聊天展示原文："));
+            for (String pg : paginate(content, 150)) p.sendMessage(Component.text("§7" + pg));
         }
     }
 }
-

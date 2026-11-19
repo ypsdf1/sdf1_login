@@ -6866,18 +6866,19 @@ public class Main extends JavaPlugin
             return;
         }
 
-        // ★ 125 续15j 领地 CLI 范式：/rules 聊天输入（数字/协议名/prev/next/back/quit）
-        //   与 MenuManager 对齐：玩家处于 /rules CLI 查看模式时，拦截数字/协议名/翻页命令；
-        //   其它普通聊天不 cancel（rulesCLIManager.onChat 内部判断）。
+        // ★ 125 续15l：/rules 聊天输入。仅当玩家显式进入「/rules cli」分页模式（cliActive）时接管；
+        //   拦截 数字 / 精确协议名 / prev|next|back|quit，其它普通聊天一律放行（不 cancel、不 return、不吞）。
+        //   15s 无操作自动退出分页模式（RulesCLIManager.restartCliTimer），避免永久吞聊天。
         if (rulesCLIManager != null && rulesCLIManager.isViewing(p.getName())) {
             String low = msg.trim().toLowerCase();
             boolean isRulesCmd = low.equals("quit") || low.equals("q") || low.equals("prev")
-                    || low.equals("next") || low.equals("back") || msg.trim().matches("\\d+");
+                    || low.equals("next") || low.equals("back") || msg.trim().matches("[0-9]+");
             if (isRulesCmd || rulesCLIManager.matchesSignedAgreement(p.getName(), msg.trim())) {
                 e.setCancelled(true);
+                rulesCLIManager.onChat(p, msg);
+                return;
             }
-            rulesCLIManager.onChat(p, msg);
-            return;
+            // 非精确匹配 → 普通聊天放行，不打招呼
         }
 
         // ===== 聊天输入流程（改密码/绑邮箱等） =====
