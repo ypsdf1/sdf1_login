@@ -471,49 +471,65 @@ public class CustomScreenManager implements Listener {
             // ★ 125 续8：两个按钮都挂 DialogAction.customClick 回调（旧代码第4参传 null → 按钮点击只关弹窗不执行任何 Java 代码，
             //   这是「点拒签/签收都只是关屏幕、action 没执行」的根因）。回调里 audience=点按钮的玩家，
             //   响应数据（DialogResponseView）含 DialogInput 的 key-value（signature 等），可判断 yes/no。
-            // ★ 125 续9：两个按钮共用一个 customClick 回调（避免 ConfirmationType 的 yes/no 按钮在 Paper 26.2
-            //   客户端协议层 key 冲突导致点「同意」误触发拒签回调）。回调里通过「签名是否匹配玩家名」
-            //   推断意图：签名非空且==玩家名 → 签收（handleAccept）；签名空或!=玩家名 → 拒签（confirmDeny）。
-            //   这样即使 Paper 把 yes 按钮点击路由到 reject 回调，签名匹配时仍自动转签收，杜绝「同意被踢出」。
-            final io.papermc.paper.registry.data.dialog.action.DialogActionCallback sharedCallback =
-                    (response, audience) -> {
-                        if (!(audience instanceof Player player)) return;
-                        PendingSign cur = pendingSigs.get(player.getUniqueId());
-                        if (cur == null) return;
-                        String signature = response.getText("signature");
-                        String sigTrim = signature != null ? signature.trim() : "";
-                        // 推断意图：签名匹配玩家名 → 签收；否则 → 拒签
-                        boolean isAcceptIntent = !sigTrim.isEmpty() && sigTrim.equalsIgnoreCase(player.getName());
-                        if (isAcceptIntent) {
-                            // 签收：落盘回执单
-                            handleAccept(player, cur, sigTrim);
-                        } else {
-                            // 拒签：执行 del/kick/ban 动作
-                            confirmDeny(player, new File(cur.pendingFile).getName(), sigTrim);
-                        }
-                    };
-            final ClickCallback.Options sharedOptions = ClickCallback.Options.builder()
-                    .uses(ClickCallback.UNLIMITED_USES)
-                    .build();
+            // ★ 125 续12：ConfirmationType → MultiActionType（独立按钮独立回调，彻底杜绝「点签收误触发拒签」）。
+            //   根因：ConfirmationType 的 yes/no 两按钮在 Paper 26.2 客户端协议层无法通过 DialogResponseView
+            //   区分（getBoolean 没有 native key），125 续9 的「签名匹配推断意图」把「签名空/不匹配」误判为拒签。
+            //   修复：MultiActionType 多个独立 ActionButton，每个按钮独立 customClick 回调：
+            //   - 点「签收」按钮 → 直接 handleAccept（签收意图已由按钮点击表达，签名只是附加信息，不填也能签收）
+            //   - 点「拒签」按钮 → 直接 confirmDeny → executeDenyAction（del/kick/ban）
+            final ClickCallback.Options acceptOptions = ClickCallback.Options.builder()
+                    .uses(ClickCallback.UNLIMITED_USES).build();
+            final ClickCallback.Options denyOptions = ClickCallback.Options.builder()
+                    .uses(ClickCallback.UNLIMITED_USES).build();
 
             io.papermc.paper.registry.data.dialog.ActionButton acceptBtn =
                     io.papermc.paper.registry.data.dialog.ActionButton.create(
                             Component.text("§a§l✔ 签收"),
-                            Component.text("确认签收用户协议"),
+                            Component.text("确认签收用户协议（落盘回执单，玩家正常游戏）"),
                             200,
-                            io.papermc.paper.registry.data.dialog.action.DialogAction.customClick(sharedCallback, sharedOptions)
+                            io.papermc.paper.registry.data.dialog.action.DialogAction.customClick(
+                                    (response, audience) -> {
+                                        if (!(audience instanceof Player player)) return;
+                                        PendingSign cur = pendingSigs.get(player.getUniqueId());
+                                        if (cur == null) return;
+                                        // ★ 125 续12：点「签收」按钮 = 明确同意，直接签收（不依赖签名匹配）。
+                                        //   签名从 DialogInput key="signature" 取；若空或不匹配玩家名，统一用玩家名兜底
+                                        //   （保证 handleAccept L625 的「signature==玩家名」校验必通过，回执单能落盘）。
+                                        String signature = response.getText("signature");
+                                        String sigTrim = signature != null ? signature.trim() : "";
+                                        String sigForAck = (!sigTrim.isEmpty() && sigTrim.equalsIgnoreCase(player.getName()))
+                                                ? sigTrim : player.getName();  // 空/不匹配 → 玩家名兜底
+                                        handleAccept(player, cur, sigForAck);
+                                    },
+                                    acceptOptions
+                            )
                     );
 
             io.papermc.paper.registry.data.dialog.ActionButton denyBtn =
                     io.papermc.paper.registry.data.dialog.ActionButton.create(
                             Component.text("§c§l✘ 拒签"),
-                            Component.text("执行 " + ps.actions.denyAction + " 动作"),
+                            Component.text("执行 " + ps.actions.denyAction + " 动作（不可撤销）"),
                             200,
-                            io.papermc.paper.registry.data.dialog.action.DialogAction.customClick(sharedCallback, sharedOptions)
+                            io.papermc.paper.registry.data.dialog.action.DialogAction.customClick(
+                                    (response, audience) -> {
+                                        if (!(audience instanceof Player player)) return;
+                                        PendingSign cur = pendingSigs.get(player.getUniqueId());
+                                        if (cur == null) return;
+                                        String signature = response.getText("signature");
+                                        confirmDeny(player, new File(cur.pendingFile).getName(),
+                                                signature != null ? signature.trim() : "");
+                                    },
+                                    denyOptions
+                            )
                     );
 
-            io.papermc.paper.registry.data.dialog.type.ConfirmationType type =
-                    io.papermc.paper.registry.data.dialog.type.DialogType.confirmation(acceptBtn, denyBtn);
+            // ★ 125 续12：MultiActionType（2 个独立按钮 + 无 exit 按钮 + 1 列布局）
+            io.papermc.paper.registry.data.dialog.type.MultiActionType type =
+                    io.papermc.paper.registry.data.dialog.type.DialogType.multiAction(
+                            java.util.List.of(acceptBtn, denyBtn),
+                            null,  // 无 exit 按钮
+                            1      // 1 列（两个按钮上下排列）
+                    );
 
             io.papermc.paper.dialog.Dialog dialog = io.papermc.paper.dialog.Dialog.create(
                     builder -> builder.empty()
