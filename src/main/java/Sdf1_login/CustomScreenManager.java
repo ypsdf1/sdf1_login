@@ -720,7 +720,20 @@ public class CustomScreenManager implements Listener {
 
     private void executeDenyAction(Player p, ActionConfig actions) {
         String action = normalizeAction(actions.denyAction);
-        plugin.getLogger().info("[自定义屏幕] 玩家 " + p.getName() + " 拒签，执行动作: " + action);
+        plugin.getLogger().info("[自定义屏幕] 玩家 " + p.getName() + " 拒签，执行动作: " + action
+                + "（原始 deny 值: " + actions.denyAction + "）");
+        // ★ 125 续10：诊断日志——把 action.json 原文打出来，坐实插件视角上到底加载了什么
+        try {
+            File diagJson = new File(plugin.getDataFolder(), AGREEMENT_DIR + "/action.json");
+            if (diagJson.exists()) {
+                String raw = new String(Files.readAllBytes(diagJson.toPath()));
+                plugin.getLogger().warning("[自定义屏幕][诊断] action.json 原文（路径: " + diagJson.getAbsolutePath() + "）:\n" + raw);
+            } else {
+                plugin.getLogger().warning("[自定义屏幕][诊断] action.json 不存在（路径: " + diagJson.getAbsolutePath() + "）");
+            }
+        } catch (Exception ex) {
+            plugin.getLogger().warning("[自定义屏幕][诊断] 读取 action.json 失败: " + ex.getMessage());
+        }
         Main main = (Main) plugin;
         switch (action) {
             case "del":
@@ -797,12 +810,37 @@ public class CustomScreenManager implements Listener {
             parseJsonConfig(json, config);
         } else {
             // 用户协议场景：从 action.json 文件读取
+            // ★ 125 续10：修复「action.json 读取失败静默吞异常 → deny 值始终是默认 kick（不删 DB）」
+            //   旧代码 L805 catch (IOException ignored) 没打日志，读取失败时完全不知道，
+            //   玩家点拒签只被 kick（账号还在 login.db），whois 仍能查到（"口头删除"）。
             if (fileName.contains(AGREEMENT_DIR)) {
                 File actionJson = new File(plugin.getDataFolder(), AGREEMENT_DIR + "/action.json");
+                boolean loaded = false;
                 try {
                     String json = new String(Files.readAllBytes(actionJson.toPath()));
                     parseJsonConfig(json, config);
-                } catch (IOException ignored) {}
+                    loaded = true;
+                    plugin.getLogger().info("[自定义屏幕] 已加载 action.json: " + actionJson.getAbsolutePath()
+                            + "（deny=" + config.denyAction + ", accept=" + config.acceptAction + "）");
+                } catch (IOException ex) {
+                    // ★ 125 续10：不再静默吞，大声 warning + 兜底用绝对路径重读
+                    plugin.getLogger().warning("[自定义屏幕] 读取 action.json 失败: " + ex.getMessage()
+                            + "（尝试路径: " + actionJson.getAbsolutePath() + "），deny 保持默认 " + config.denyAction);
+                    // 兜底：getDataFolder() 可能因 Paper 版本差异返回非预期路径，用绝对路径重读
+                    String absPath = plugin.getDataFolder().getAbsolutePath()
+                            + java.io.File.separator + AGREEMENT_DIR + java.io.File.separator + "action.json";
+                    try {
+                        String json2 = new String(Files.readAllBytes(java.nio.file.Paths.get(absPath)));
+                        parseJsonConfig(json2, config);
+                        loaded = true;
+                        plugin.getLogger().info("[自定义屏幕] 兜底路径加载 action.json 成功: " + absPath
+                                + "（deny=" + config.denyAction + "）");
+                    } catch (IOException ex2) {
+                        plugin.getLogger().severe("[自定义屏幕] 兜底路径也读取失败: " + ex2.getMessage()
+                                + "，action.json 未生效，deny 动作保持默认 kick（不删 DB，仅踢出）。"
+                                + "请检查 用户协议/action.json 是否存在且 JSON 合法。");
+                    }
+                }
             }
         }
         return config;
