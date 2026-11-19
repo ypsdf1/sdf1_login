@@ -10,6 +10,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerChatEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -235,12 +236,12 @@ public class CustomScreenManager implements Listener {
 
         // slot 4: 签收（绿）
         ItemStack signItem = new ItemStack(Material.LIME_STAINED_GLASS_PANE, 1);
-        signItem.setItemMeta(buildMeta("§a§l✔ 签收", "点击确认签收（需先右键书输入签名）"));
+        signItem.setItemMeta(buildMeta(Material.LIME_STAINED_GLASS_PANE, "§a§l✔ 签收", "点击确认签收（需先右键书输入签名）"));
         gui.setItem(4, signItem);
 
         // slot 5: 拒签（红）
         ItemStack denyItem = new ItemStack(Material.RED_STAINED_GLASS_PANE, 1);
-        denyItem.setItemMeta(buildMeta("§c§l✘ 拒签", "点击拒绝（将执行拒签动作）"));
+        denyItem.setItemMeta(buildMeta(Material.RED_STAINED_GLASS_PANE, "§c§l✘ 拒签", "点击拒绝（将执行拒签动作）"));
         gui.setItem(5, denyItem);
 
         p.openInventory(gui);
@@ -296,21 +297,18 @@ public class CustomScreenManager implements Listener {
         PendingSign ps = pendingSigs.get(p.getUniqueId());
         if (ps == null) return;
 
-        // 检查关闭的是哪个 GUI
+        // 只对基岩版 GUI 做死循环重弹（Java 版用 TextDialog + 聊天确认，不需要 GUI 死循环）
+        if (!isBedrock(p)) return;
+
         org.bukkit.inventory.Inventory gui = e.getInventory();
         if (gui.getSize() == 9 && gui.getHolder() == null) {
-            // 9 槽 GUI（无 holder）
             String title = p.getOpenInventory().getTitle().toString();
             if (title.contains("【待签收】") || title.contains("【拒签确认】")) {
-                // 死循环：关闭后 1 tick 重新弹出
+                // 死循环：关闭后 1 tick 重新弹出（仅基岩版）
                 plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
                     if (!p.isOnline()) return;
-                    if (pendingSigs.containsKey(p.getUniqueId())) {
-                        if (isBedrock(p)) {
-                            showBedrockSign(p, ps.pendingFile, ps.ackFileName, ps.content, ps.actions);
-                        } else {
-                            showCustomScreen(p, ps.pendingFile, ps.ackFileName, ps.content, ps.actions);
-                        }
+                    if (pendingSigs.containsKey(p.getUniqueId()) && isBedrock(p)) {
+                        showBedrockSign(p, ps.pendingFile, ps.ackFileName, ps.content, ps.actions);
                     }
                 }, 1L);
             }
@@ -379,17 +377,17 @@ public class CustomScreenManager implements Listener {
 
         // slot 3: 拒签后果信息
         ItemStack info = new ItemStack(Material.RED_STAINED_GLASS_PANE, 1);
-        info.setItemMeta(buildMeta("§c§l拒签后果", "执行动作：" + ps.actions.denyAction + "\n请慎重考虑"));
+        info.setItemMeta(buildMeta(Material.RED_STAINED_GLASS_PANE, "§c§l拒签后果", "执行动作：" + ps.actions.denyAction + "\n请慎重考虑"));
         gui.setItem(3, info);
 
         // slot 4: 确认拒签（红）
         ItemStack confirm = new ItemStack(Material.RED_STAINED_GLASS_PANE, 1);
-        confirm.setItemMeta(buildMeta("§c§l确认拒签", "点击执行拒签动作（不可撤销）"));
+        confirm.setItemMeta(buildMeta(Material.RED_STAINED_GLASS_PANE, "§c§l确认拒签", "点击执行拒签动作（不可撤销）"));
         gui.setItem(4, confirm);
 
         // slot 5: 取消（绿）
         ItemStack cancel = new ItemStack(Material.LIME_STAINED_GLASS_PANE, 1);
-        cancel.setItemMeta(buildMeta("§a§l取消", "返回继续签收流程"));
+        cancel.setItemMeta(buildMeta(Material.LIME_STAINED_GLASS_PANE, "§a§l取消", "返回继续签收流程"));
         gui.setItem(5, cancel);
 
         p.openInventory(gui);
@@ -428,35 +426,38 @@ public class CustomScreenManager implements Listener {
      * 注：Paper 1.21+ 的 Dialog API 底层仍用数据包实现，为保持灵活性（动态内容），
      * 改用 Inventory GUI + 书与笔（完整协议塞入书页），死循环弹窗强制表态。
      */
+    /**
+     * Java 版玩家：聊天确认（输入签名 → 回复 sign 签收 / deny 拒签）。
+     * Paper 26.x Dialog API 需 Registry + builder，无法动态创建实例，改用聊天流。
+     * 死循环：未表态前每次上线都重新提示。
+     */
     private void showCustomScreen(Player p, String pendingFile, String ackFileName, String content, ActionConfig actions) {
         PendingSign ps = new PendingSign(pendingFile, ackFileName, content, actions);
         pendingSigs.put(p.getUniqueId(), ps);
 
-        // 创建一个 9 槽 GUI：slot3=书（完整协议）、slot4=签收、slot5=拒签
-        org.bukkit.inventory.Inventory gui = Bukkit.createInventory(null, 9, "§6【待签收】" + new File(pendingFile).getName());
+        // 分块发送协议内容（每段 5 行）
+        String[] lines = content.split("\\n");
+        int chunk = 5;
+        for (int i = 0; i < lines.length; i += chunk) {
+            int end = Math.min(i + chunk, lines.length);
+            StringBuilder sb = new StringBuilder();
+            for (int j = i; j < end; j++) {
+                sb.append(lines[j]);
+                if (j < end - 1) sb.append("\n");
+            }
+            p.sendMessage(Component.text(sb.toString()).color(net.kyori.adventure.text.format.NamedTextColor.GRAY));
+        }
 
-        // slot 3: 书与笔（完整协议内容）
-        ItemStack book = createBookItem(content, new File(pendingFile).getName());
-        gui.setItem(3, book);
-
-        // slot 4: 签收（绿）
-        ItemStack signItem = new ItemStack(Material.LIME_STAINED_GLASS_PANE, 1);
-        signItem.setItemMeta(buildMeta("§a§l✔ 签收", "点击确认签收（需先右键书输入签名）"));
-        gui.setItem(4, signItem);
-
-        // slot 5: 拒签（红）
-        ItemStack denyItem = new ItemStack(Material.RED_STAINED_GLASS_PANE, 1);
-        denyItem.setItemMeta(buildMeta("§c§l✘ 拒签", "点击拒绝（将执行拒签动作）"));
-        gui.setItem(5, denyItem);
-
-        p.openInventory(gui);
-        p.sendMessage(Component.text("§6【签收】请右键书输入您的游戏ID作为签名，再点绿色按钮签收或红色按钮拒签。关闭弹窗后会立即重新弹出，必须表态。"));
+        p.sendMessage(Component.text(""));
+        p.sendMessage(Component.text("§6§l【待签收】" + new File(pendingFile).getName()));
+        p.sendMessage(Component.text("§7请输入您的游戏ID作为签名，然后回复："));
+        p.sendMessage(Component.text("  §a/sign§r = 签收  |  §c/deny§r = 拒签（执行 " + ps.actions.denyAction + "）"));
+        p.sendMessage(Component.text("§e未表态前每次上线都会重新提示，必须表态"));
+        plugin.getLogger().info("[自定义屏幕] " + p.getName() + " Java版聊天确认已启动: " + new File(pendingFile).getName());
     }
 
-    private org.bukkit.inventory.meta.ItemMeta buildMeta(String displayName, String lore) {
-        org.bukkit.inventory.meta.ItemMeta meta = plugin.getServer().getItemFactory().getItemMeta(Material.LIME_STAINED_GLASS_PANE);
-        if (meta == null) meta = plugin.getServer().getItemFactory().getItemMeta(Material.GRAY_STAINED_GLASS_PANE);
-        if (meta == null) meta = plugin.getServer().getItemFactory().getItemMeta(Material.WHITE_STAINED_GLASS_PANE);
+    private org.bukkit.inventory.meta.ItemMeta buildMeta(Material mat, String displayName, String lore) {
+        org.bukkit.inventory.meta.ItemMeta meta = plugin.getServer().getItemFactory().getItemMeta(mat);
         if (meta != null) {
             meta.setDisplayName(displayName);
             java.util.List<Component> lores = new java.util.ArrayList<>();
@@ -526,7 +527,7 @@ public class CustomScreenManager implements Listener {
      */
     private void handleAccept(Player p, PendingSign ps, String signature) {
         if (signature == null || signature.isEmpty()) {
-            p.sendMessage(Component.text("§c请先点书（slot 0）输入您的签名（游戏ID）再签收"));
+            p.sendMessage(Component.text("§c请先右键书（slot 3）输入您的游戏ID作为签名再签收"));
             return;
         }
         if (!signature.equalsIgnoreCase(p.getName())) {
@@ -721,51 +722,92 @@ public class CustomScreenManager implements Listener {
         } catch (Exception ignored) {}
     }
 
-    // ==================== 命令支持 ====================
+    // ==================== 聊天命令支持（Java 版 TextDialog 后续确认）====================
 
     /**
-     * 处理 /sdf1_login sign <title> [signature] 命令（基岩版 / 自定义屏幕备用）。
+     * 监听聊天：Java 版玩家在 TextDialog 输入签名后，回复 sign/deny 确认。
+     */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onChat(PlayerChatEvent e) {
+        Player p = e.getPlayer();
+        PendingSign ps = pendingSigs.get(p.getUniqueId());
+        if (ps == null) return;
+
+        String msg = e.getMessage().trim().toLowerCase();
+        String draft = draftSignatures.get(p.getUniqueId());
+
+        // 第一阶段：玩家输入签名（游戏ID）
+        if (draft == null || draft.isEmpty()) {
+            // 检查是否想拒签（直接输入 deny/拒签）
+            if (msg.equals("deny") || msg.equals("d") || msg.equals("拒签")) {
+                confirmDeny(p, new File(ps.pendingFile).getName(), "");
+                e.setCancelled(true);
+                return;
+            }
+            // 否则视为签名输入
+            if (!msg.equals("sign") && !msg.equals("s") && !msg.equals("签收")) {
+                draftSignatures.put(p.getUniqueId(), e.getMessage().trim());
+                p.sendMessage(Component.text("§a已记录签名：" + e.getMessage().trim()));
+                p.sendMessage(Component.text("§e回复 §l/sign§r 签收 或 §l/deny§r 拒签（执行 " + ps.actions.denyAction + "）"));
+                e.setCancelled(true);
+                return;
+            }
+            // 输入了 sign/s/签收 但还没签名
+            p.sendMessage(Component.text("§c请先输入您的游戏ID作为签名，再回复 sign 签收"));
+            e.setCancelled(true);
+            return;
+        }
+
+        // 第二阶段：已有签名，等确认
+        if (msg.equals("sign") || msg.equals("s") || msg.equals("签收")) {
+            if (!draft.equalsIgnoreCase(p.getName())) {
+                p.sendMessage(Component.text("§c签名「" + draft + "」与您的游戏ID不匹配，请重新上线"));
+                e.setCancelled(true);
+                return;
+            }
+            handleAccept(p, ps, draft);
+            e.setCancelled(true);
+            return;
+        }
+
+        if (msg.equals("deny") || msg.equals("d") || msg.equals("拒签")) {
+            confirmDeny(p, new File(ps.pendingFile).getName(), draft);
+            e.setCancelled(true);
+            return;
+        }
+    }
+
+    /**
+     * 处理 /sdf1_login sign [signature] 命令（备用，无需指定标题——自动匹配当前待签收）。
      * @return true 已处理，false 未处理（非签收命令）
      */
     public boolean handleSignCommand(Player p, String[] args) {
-        if (args.length < 1) return false;
-        String title = args[0];
-        String signature = args.length > 1 ? args[1] : "";
         PendingSign ps = pendingSigs.get(p.getUniqueId());
         if (ps == null) {
             p.sendMessage(Component.text("§c未找到待签收通知，请重新上线"));
             return true;
         }
-        if (!new File(ps.pendingFile).getName().contains(title)) {
-            p.sendMessage(Component.text("§c标题不匹配，当前待签收：" + new File(ps.pendingFile).getName()));
-            return true;
-        }
+        String signature = args.length > 0 ? args[0] : draftSignatures.getOrDefault(p.getUniqueId(), "");
         handleAccept(p, ps, signature);
         return true;
     }
 
     /**
-     * 处理 /sdf1_login deny <title> 命令。
+     * 处理 /sdf1_login deny 命令（备用，自动匹配当前待签收）。
      * @return true 已处理，false 未处理
      */
     public boolean handleDenyCommand(Player p, String[] args) {
-        if (args.length < 1) return false;
-        String title = args[0];
         PendingSign ps = pendingSigs.get(p.getUniqueId());
         if (ps == null) {
             p.sendMessage(Component.text("§c未找到待签收通知"));
             return true;
         }
-        if (!new File(ps.pendingFile).getName().contains(title)) {
-            p.sendMessage(Component.text("§c标题不匹配"));
-            return true;
-        }
-        handleDeny(p, ps);
+        confirmDeny(p, new File(ps.pendingFile).getName(), draftSignatures.get(p.getUniqueId()));
         return true;
     }
 
     /**
-     * 处理 /sdf1_login confirm deny <title> 命令（二次确认）。
+     * 处理 /sdf1_login confirm deny <title> 命令（二次确认，备用）。
      */
     public void handleConfirmDeny(Player p, String[] args) {
         if (args.length < 2) {
