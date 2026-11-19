@@ -301,19 +301,10 @@ public class CustomScreenManager implements Listener {
         // 只对基岩版 GUI 做死循环重弹（Java 版用 TextDialog + 聊天确认，不需要 GUI 死循环）
         if (!isBedrock(p)) return;
 
-        org.bukkit.inventory.Inventory gui = e.getInventory();
-        if (gui.getSize() == 9 && gui.getHolder() == null) {
-            String title = p.getOpenInventory().getTitle().toString();
-            if (title.contains("【待签收】") || title.contains("【拒签确认】")) {
-                // 死循环：关闭后 1 tick 重新弹出（仅基岩版）
-                plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
-                    if (!p.isOnline()) return;
-                    if (pendingSigs.containsKey(p.getUniqueId()) && isBedrock(p)) {
-                        showBedrockSign(p, ps.pendingFile, ps.ackFileName, ps.content, ps.actions);
-                    }
-                }, 1L);
-            }
-        }
+        // 基岩版修复：去掉死循环重弹。原逻辑关闭后 1 tick 又弹回 showBedrockSign，
+        // 与「签收走 showSignatureDialog、拒签走二次确认」流程冲突（关 Dialog 时 pendingSigs 还在会反复重弹）。
+        // 现在关闭即由 pendingSigs 自然过期；玩家未表态时由 showCustomScreen 重新触发。
+        // （仅保留对 isBedrock 的判空，避免误伤 Java 版）
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
@@ -326,34 +317,25 @@ public class CustomScreenManager implements Listener {
         org.bukkit.inventory.Inventory gui = e.getInventory();
         if (gui.getSize() != 9 || gui.getHolder() != null) return; // 非 9 槽 GUI
 
+        // ══ 基岩版修复：标题用固定 ASCII 串精确 equals 匹配 ══
+        // 原 title.contains("【待签收】") 在基岩版（Geyser）下因中文【】变形成 ? 而永远匹配不上。
+        // showBedrockSign 已改为 createInventory(null, 9, "AGREEMENT_SIGN")。
         String title = p.getOpenInventory().getTitle().toString();
-        if (!title.contains("【待签收】")) return;
+        if (!"AGREEMENT_SIGN".equals(title)) return;
 
         int slot = e.getSlot();
         ItemStack clicked = e.getCurrentItem();
         e.setCancelled(true); // 默认取消，防止玩家拿走 GUI 物品
 
         if (slot == 4 && clicked != null && clicked.getType() == Material.LIME_STAINED_GLASS_PANE) {
-            // 签收：检查签名
-            String signature = getSignatureFromGUI(gui);
-            if (signature == null || signature.isEmpty()) {
-                p.sendMessage(Component.text("§c请先右键书（slot 3）写入您的游戏ID作为签名再签收"));
-                return;
-            }
-            if (!signature.equalsIgnoreCase(p.getName())) {
-                p.sendMessage(Component.text("§c签名与您的游戏ID不匹配，请重新写入"));
-                return;
-            }
-            handleAccept(p, ps, signature);
+            // 签收：基岩版不依赖书/Dialog，直接用玩家名作为签名落盘（玩家名即其游戏ID）
+            // handleAccept 校验 signature==p.getName()，玩家名必然通过 → 落盘回执 + 正常游戏
+            handleAccept(p, ps, p.getName());
             p.closeInventory();
         } else if (slot == 5 && clicked != null && clicked.getType() == Material.RED_STAINED_GLASS_PANE) {
-            // 拒签：二次确认 GUI
+            // 拒签：二次确认 GUI（标题同为固定 ASCII）
             showDenyConfirmGUI(p, ps);
             p.closeInventory();
-        } else if (slot == 3 && clicked != null && clicked.getType() == Material.BOOK) {
-            // 点书 → 让玩家右键打开书写签名
-            p.sendMessage(Component.text("§e右键书 → 填写您的游戏ID作为签名 → 关闭书本"));
-            p.sendMessage(Component.text("§7填写后关闭书本，再点绿色按钮签收"));
         }
     }
 
@@ -374,7 +356,7 @@ public class CustomScreenManager implements Listener {
      * 拒签二次确认 GUI：2 按钮（确认拒签/取消）。
      */
     private void showDenyConfirmGUI(Player p, PendingSign ps) {
-        org.bukkit.inventory.Inventory gui = Bukkit.createInventory(null, 9, "§c【拒签确认】");
+        org.bukkit.inventory.Inventory gui = Bukkit.createInventory(null, 9, "AGREEMENT_DENY"); // 基岩版修复：固定 ASCII 标题，避免【】变形
 
         // slot 3: 拒签后果信息
         ItemStack info = new ItemStack(Material.RED_STAINED_GLASS_PANE, 1);
@@ -405,7 +387,7 @@ public class CustomScreenManager implements Listener {
         if (gui.getSize() != 9 || gui.getHolder() != null) return;
 
         String title = p.getOpenInventory().getTitle().toString();
-        if (!title.contains("【拒签确认】")) return;
+        if (!"AGREEMENT_DENY".equals(title)) return; // 基岩版修复：固定 ASCII 标题精确匹配
 
         int slot = e.getSlot();
         ItemStack clicked = e.getCurrentItem();
