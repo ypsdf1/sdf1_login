@@ -16,7 +16,8 @@
       "Numes",
       "coarena",
       "七牛云",
-      "优云胜算"
+      "优云胜算",
+      "zenmux"
     ],
     "混合类型": [
       "opencode",
@@ -107,7 +108,7 @@
       },
       "蚂蚁集团": {
         "蚂蚁百灵": "https://api.ant-ling.com/v1",
-        "数字科技大模型服务平台": "https://maas-api.antdigital.com/v1/"
+        "数字科技大模型服务平台": "https://maas-api.antdigital.com/v1"
       },
       "魔搭社区": "https://api-inference.modelscope.cn/v1"
     },
@@ -165,9 +166,9 @@
   },
   "非国产": {
     "OpenAI": "https://api.openai.com/v1",
-    "Claude(Anthropic)": "https://api.anthropic.com/v1/",
+    "Claude(Anthropic)": "https://api.anthropic.com/v1",
     "推特": "https://api.x.ai/v1",
-    "Gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "Gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
     "agnes": {
       "国际版": "https://apihub.agnes-ai.com/v1",
       "中国版": "https://apihub.agnes-ai.cn/v1",
@@ -226,7 +227,8 @@
         "2": "meta负责托管muse的模型",
         "3": "建议从meta官方获取"
       }
-    }
+    },
+    "zenmux": "https://zenmux.ai/api/v1"
   },
   "芯片厂商": {
     "nvidia": "https://integrate.api.nvidia.com/v1",
