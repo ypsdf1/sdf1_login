@@ -5020,6 +5020,7 @@ public class Main extends JavaPlugin
                     // 封禁 / 改判 / 注销
                     "tempban", "tempbanip", "banip", "banget", "whois", "clear",
                     "cleartake", "清空队列",
+                    "resumequeue", "恢复队列",
                     // 在线玩家列表 / 查封禁（32批最小化信息披露：非 OP 走近似建议流）
                     "who", "banget",
                     // 账号管理
@@ -10269,6 +10270,21 @@ public class Main extends JavaPlugin
             }
             String clearSummary = webManager.clearQueue();
             sender.sendMessage("§a已清空DB队列: §f" + clearSummary);
+            sender.sendMessage("§e已冻结周期喂入，需 /sdf1_login resumequeue 恢复（PHP 恢复后执行）");
+            return true;
+        }
+        // ===== 恢复队列 / resumequeue — 解除清空队列的喂入冻结（125 续15l-19）=====
+        if (cmdName.equals("恢复队列") || cmdName.equals("resumequeue")) {
+            if (!isAdmin(sender)) {
+                sender.sendMessage("§c权限不足");
+                return true;
+            }
+            if (webManager == null) {
+                sender.sendMessage("§cWeb通信管理器未初始化");
+                return true;
+            }
+            String resumeSummary = webManager.resumeQueue();
+            sender.sendMessage("§a" + resumeSummary);
             return true;
         }
         // /menu 开关雪球菜单

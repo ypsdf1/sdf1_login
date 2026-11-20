@@ -712,6 +712,16 @@ public class WebManager {
             noteWebDisabledOnce(name);
             return;
         }
+        // ★ 125 续15l-19：队列冻结闸（清空队列后置 true，周期/sync 类任务跳过，关键登录任务放行）
+        //   冻结期间周期 Timer 不再往队列塞任务，"清空队列"才真清掉（不会 5~30 秒后堆回来）。
+        //   需 resumeQueue 手动解除。关键任务（登录/商店，不含周期/sync/pull/push 字样）不受冻结影响。
+        if (queueFrozen && !bypassSslCheck) {
+            String isCycle = (name.contains("TimerA") || name.contains("周期") || name.contains("sync")
+                    || name.contains("poll") || name.contains("push") || name.contains("pull"));
+            if (isCycle) {
+                return;   // 周期/sync 任务冻结时静默跳过（不刷日志，避免日志洪泛）
+            }
+        }
         // ★ SSL断路器：断路期间跳过所有HTTP相关任务（除非指定绕过）
         if (!bypassSslCheck && isCircuitOpen()) {
             plugin.getLogger().warning("[DB队列] SSL断路器开启，跳过任务: " + name);
@@ -754,6 +764,19 @@ public class WebManager {
         }
     }
 
+    /** ★ 125 续15l-19：清空队列冻结标志。清空时置 true 暂停周期 Timer 喂入（否则清完 5~30 秒
+     *  内 Timer 又把任务塞回队列，看起来"清了没用"）。需 /sdf1_login resume queue 手动恢复。
+     *  冻结期间 submitDbTask 对周期/sync 类任务直接跳过（关键登录任务不受冻结影响）。 */
+    private volatile boolean queueFrozen = false;
+
+    /** ★ 125 续15l-19：手动恢复队列喂入（清空队列冻结后调用）。 */
+    public String resumeQueue() {
+        boolean was = queueFrozen;
+        queueFrozen = false;
+        plugin.getLogger().info("[DB队列] 队列喂入恢复（此前冻结=" + was + "）");
+        return "队列喂入已恢复（此前冻结=" + was + "），周期 Timer 重新提交任务";
+    }
+
     /**
      * ★ 清空DB队列中所有未回应的web同步任务
      *   （清空队列/cleartake 命令调用）
@@ -763,6 +786,8 @@ public class WebManager {
      *       现在增加两件事：
      *         ① 复位本地"已处理"标记与TimerA在途计数（避免清完后仍被跳过/卡死）
      *         ② 异步调用 PHP clear_pending_web_logins，把服务端 pending 一并清理
+     *   ★ 125 续15l-19：清空同时冻结周期 Timer 喂入（queueFrozen=true），
+     *     否则清完瞬间 Timer 又把任务塞回来，"清了没用"。需 resumeQueue 手动恢复。
      */
     public String clearQueue() {
         int count = 0;
@@ -780,10 +805,12 @@ public class WebManager {
         }
         // ★ 复位轮询在途标记：队列里的任务被丢弃后，finally不会执行，必须手工复位
         processedWebLoginRequests.clear();
-        plugin.getLogger().info("[DB队列] 清空队列: 丢弃 " + count + " 个未回应web任务，联动清理PHP待处理请求...");
+        // ★ 125 续15l-19：冻结周期 Timer 喂入（防清完立刻堆回来），需 resumeQueue 恢复
+        queueFrozen = true;
+        plugin.getLogger().info("[DB队列] 清空队列: 丢弃 " + count + " 个未回应web任务，联动清理PHP待处理请求 + 已冻结喂入(需 resume queue 恢复)...");
         // ★ 联动清理 PHP 侧 pending（异步，不阻塞命令线程）
         purgePhpPendingWebLogins(count);
-        return "丢弃 " + count + " 个未回应web任务 + 联动清理PHP待处理登录请求";
+        return "丢弃 " + count + " 个未回应web任务 + 联动清理PHP + 已冻结喂入（/sdf1_login resume queue 恢复）";
     }
 
     /**
