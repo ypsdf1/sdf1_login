@@ -171,7 +171,7 @@
         "新版": "https://moma.cmecloud.cn/v1",
         "旧版": "https://zhenze-huhehaote.cmecloud.cn/v1",
         "VIP": "https://vip.moma.cmecloud.cn/v1",
-        "moma自服务":"https://moma.cmecloud.cn/cmt"
+        "moma自服务": "https://moma.cmecloud.cn/cmt"
       },
       "coding-plan": {
         "呼和浩特": "https://zhenze-huhehaote.cmecloud.cn/api/coding/v1",
@@ -185,7 +185,9 @@
         "因为根据第三方资料，移动有上面N个url",
         "因此建议谨慎使用。",
         "而且有coling plan和token plan两种计划套餐，key不通用。url也没明确",
-        "因此建议优先选用其它供应商"
+        "虽然调用方式支持\"chat/completions\"、\"v1/messages\"和\"v1/message\"3种接口",
+        "但调用特别麻烦，实测发现curl、python直接请求能回调200",
+        "agent回调端点不可用"
       ]
     },
     "联通云": {

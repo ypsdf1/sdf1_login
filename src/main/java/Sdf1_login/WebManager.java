@@ -739,11 +739,11 @@ public class WebManager {
                 }
             }
         }
-        // ★ 125 续15l-18：同类型任务上限 3→8（止血：CF 抖动致 PHP 偶发 10s 卡住时，
-        //   周期性 Timer 5s 喂入 → 旧上限 3 瞬间满 → 后续全丢弃。提到 8 让堆积不被丢弃，
-        //   PHP 响应恢复后队列自然消化。根治=Java 直连源站绕 CF，本批先止血不堆积丢弃）
-        if (sameTypeCount >= 8 && !bypassSslCheck) {
-            plugin.getLogger().warning("[DB队列] 同类型任务已满(8): " + taskType + "，丢弃: " + name);
+        // ★ 125 续15l-18/15l-20：同类型任务上限（CF 抖动致 PHP 偶发 10s 卡住时，
+        //   周期性 Timer 5s 喂入 → 旧上限 3 瞬间满 → 后续全丢弃。提到 10 让堆积不被丢弃，
+        //   PHP 响应恢复后队列自然消化。15l-20 用户定论：限到 10）
+        if (sameTypeCount >= 10 && !bypassSslCheck) {
+            plugin.getLogger().warning("[DB队列] 同类型任务已满(10): " + taskType + "，丢弃: " + name);
             return;
         }
         DbTask task = new DbTask(priority, name, action);
@@ -764,16 +764,36 @@ public class WebManager {
         }
     }
 
-    /** ★ 125 续15l-19：清空队列冻结标志。清空时置 true 暂停周期 Timer 喂入（否则清完 5~30 秒
-     *  内 Timer 又把任务塞回队列，看起来"清了没用"）。需 /sdf1_login resume queue 手动恢复。
-     *  冻结期间 submitDbTask 对周期/sync 类任务直接跳过（关键登录任务不受冻结影响）。 */
+    /** ★ 125 续15l-19/15l-20：清空队列冻结标志。清空时置 true 暂停周期 Timer 喂入（否则清完 5~30 秒
+     *  内 Timer 又把任务塞回队列，看起来"清了没用"）。15l-20：不再需手动 resume——清空后 15s 自动恢复
+     *  （给 PHP 清理留时间，15s 后喂入重启）。冻结期间 submitDbTask 对周期/sync 类任务直接跳过（关键登录任务不受冻结影响）。 */
     private volatile boolean queueFrozen = false;
+    /** ★ 15l-20：清空队列的 15s 自动恢复任务句柄（避免重复清空时挂多个恢复任务）。 */
+    private org.bukkit.scheduler.BukkitTask queueAutoResumeTask;
 
-    /** ★ 125 续15l-19：手动恢复队列喂入（清空队列冻结后调用）。 */
+    /** ★ 125 续15l-20：15s 自动恢复队列喂入（清空后给 PHP 留 15s 清理时间，到期自动解冻）。
+     *  调用 clearQueue 触发；重复清空先取消上一个未触发的自动恢复任务。 */
+    private void scheduleQueueAutoResume() {
+        if (queueAutoResumeTask != null) {
+            queueAutoResumeTask.cancel();
+            queueAutoResumeTask = null;
+        }
+        queueAutoResumeTask = Bukkit.getScheduler().runTaskLaterAsynchronously(plugin, () -> {
+            queueFrozen = false;
+            queueAutoResumeTask = null;
+            plugin.getLogger().info("[DB队列] 15秒空闲自动恢复：队列喂入已自动重启（周期 Timer 重新提交任务）");
+        }, 15L * 20L); // 15秒 = 300 tick
+    }
+
+    /** ★ 125 续15l-19/15l-20：手动恢复队列喂入（提前解冻；正常路径 15s 自动恢复，无需手动）。 */
     public String resumeQueue() {
         boolean was = queueFrozen;
         queueFrozen = false;
-        plugin.getLogger().info("[DB队列] 队列喂入恢复（此前冻结=" + was + "）");
+        if (queueAutoResumeTask != null) {
+            queueAutoResumeTask.cancel();
+            queueAutoResumeTask = null;
+        }
+        plugin.getLogger().info("[DB队列] 队列喂入手动恢复（此前冻结=" + was + "）");
         return "队列喂入已恢复（此前冻结=" + was + "），周期 Timer 重新提交任务";
     }
 
@@ -786,8 +806,8 @@ public class WebManager {
      *       现在增加两件事：
      *         ① 复位本地"已处理"标记与TimerA在途计数（避免清完后仍被跳过/卡死）
      *         ② 异步调用 PHP clear_pending_web_logins，把服务端 pending 一并清理
-     *   ★ 125 续15l-19：清空同时冻结周期 Timer 喂入（queueFrozen=true），
-     *     否则清完瞬间 Timer 又把任务塞回来，"清了没用"。需 resumeQueue 手动恢复。
+     *   ★ 125 续15l-19/15l-20：清空同时冻结周期 Timer 喂入（queueFrozen=true，防清完立刻堆回来）。
+     *     15l-20：不再需手动 resume——清空后 15s 自动恢复喂入（给 PHP 清理留时间，到期自动解冻）。
      */
     public String clearQueue() {
         int count = 0;
@@ -805,12 +825,13 @@ public class WebManager {
         }
         // ★ 复位轮询在途标记：队列里的任务被丢弃后，finally不会执行，必须手工复位
         processedWebLoginRequests.clear();
-        // ★ 125 续15l-19：冻结周期 Timer 喂入（防清完立刻堆回来），需 resumeQueue 恢复
+        // ★ 125 续15l-20：冻结周期 Timer 喂入 + 15s 自动恢复（给 PHP 清理留 15s，到期自动解冻，无需手动）
         queueFrozen = true;
-        plugin.getLogger().info("[DB队列] 清空队列: 丢弃 " + count + " 个未回应web任务，联动清理PHP待处理请求 + 已冻结喂入(需 resume queue 恢复)...");
+        scheduleQueueAutoResume();
+        plugin.getLogger().info("[DB队列] 清空队列: 丢弃 " + count + " 个未回应web任务，联动清理PHP待处理请求 + 已冻结喂入(15秒后自动恢复)...");
         // ★ 联动清理 PHP 侧 pending（异步，不阻塞命令线程）
         purgePhpPendingWebLogins(count);
-        return "丢弃 " + count + " 个未回应web任务 + 联动清理PHP + 已冻结喂入（/sdf1_login resume queue 恢复）";
+        return "丢弃 " + count + " 个未回应web任务 + 联动清理PHP + 已冻结喂入（15秒后自动恢复，无需手动）";
     }
 
     /**
