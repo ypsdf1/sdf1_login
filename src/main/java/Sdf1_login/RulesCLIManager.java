@@ -383,8 +383,10 @@ public class RulesCLIManager implements Listener {
 
     /**
      * 分页：每页最多 pageSize 字。
-     * ★ 125 续15l-4：先做"软折行"——把每个超长行按字数折成多段（不跨页），
-     * 再按页累积。避免「一行超长被整行甩到下一页 / 上一页大片空白」的截断怪象。
+     * ★ 125 续15l-9：改"语义边界切"——长行优先在最近的句号/分号/问号/叹号处断句，
+     *   退而求其次在空格/换行处断，最后才按字数硬切。一条 bullet / 一句话尽量整条进同一页，
+     *   避免"投票规则详见第六章第3节"这种半句被劈到下一页的断续感。
+     *   （MC 成书按页切行，它不知道哪是句子边界，故我们在喂书前自己按语义切好）
      */
     private List<String> paginate(String content, int pageSize) {
         List<String> pages = new ArrayList<>();
@@ -392,40 +394,102 @@ public class RulesCLIManager implements Listener {
             pages.add("（空协议原文）");
             return pages;
         }
-        // 1) 软折行：把每个逻辑行切成 ≤pageSize 的短段（中文/英文按字符数均分，留 2 字余量）
+        // 1) 语义切分：每个逻辑行（trim 后）若超长，优先在最近的句子标点处断
         List<String> segs = new ArrayList<>();
         for (String line : content.split("\n", -1)) {
             String l = line.trim();
-            if (l.isEmpty()) { segs.add(""); continue; }   // 空行保留（章节间距），不折
+            if (l.isEmpty()) { segs.add(""); continue; }
             if (l.length() <= pageSize) { segs.add(l); continue; }
-            // 长行按 pageSize 切段，段间加换行
-            int step = Math.max(1, pageSize - 2);
-            for (int i = 0; i < l.length(); i += step) {
-                segs.add(l.substring(i, Math.min(l.length(), i + step)));
+            // 长行：在 [0, pageSize) 范围内从后往前找最近的句子边界标点（。！？；；、），在其后断
+            int cut = findSemanticCut(l, pageSize);
+            StringBuilder built = new StringBuilder();
+            String remain = l;
+            while (remain.length() > 0) {
+                if (remain.length() <= pageSize) {
+                    built.append(remain);
+                    remain = "";
+                } else {
+                    int c = findSemanticCut(remain, pageSize);
+                    built.append(remain, 0, c).append('\n');
+                    remain = remain.substring(c);
+                }
+            }
+            // 把 built 按 \n 拆回多段（已保证每段 ≤ pageSize）
+            for (String s : built.toString().split("\n")) {
+                if (!s.isEmpty()) segs.add(s.trim());
             }
         }
-        // 2) 按页累积段
+        // 2) 按页累积段 + 章节粘连：封页时若下一页首段是 bullet/编号项，回找当前页最近的章节标题，
+        //    把该标题移到下一页首行，让"标题与其下属条目同页"，避免玩家翻到下一页看到孤儿 bullet
         StringBuilder cur = new StringBuilder();
         int curLen = 0;
         for (String seg : segs) {
             if (seg.isEmpty()) continue;
             int addLen = seg.length() + 1;
             if (curLen + addLen > pageSize && cur.length() > 0) {
-                pages.add(cur.toString().trim());
-                cur.setLength(0);
-                curLen = 0;
+                String curText = cur.toString().trim();
+                // 下一页首段是否"条目型"（bullet / 编号 / 章节标题）
+                boolean nextIsEntry = seg.startsWith("- ") || seg.matches("^\\d+\\..*")
+                        || seg.matches("^#{1,6}\\s.*") || seg.matches("^第[一二三四五六七八九十]+、.*");
+                if (nextIsEntry) {
+                    // 回找当前页内最近一个章节标题行（# / ### / N. / 第X、），把它移到下一页
+                    String[] curLines = curText.split("\n");
+                    int titleIdx = -1;
+                    for (int li = curLines.length - 1; li >= 0; li--) {
+                        String t = curLines[li].trim();
+                        if (t.matches("^#{1,6}\\s.*") || t.matches("^\\d+\\.\\s.*")
+                                || t.matches("^第[一二三四五六七八九十]+、.*")) {
+                            titleIdx = li;
+                            break;
+                        }
+                    }
+                    if (titleIdx >= 0 && curLines.length > 1) {
+                        StringBuilder pageBody = new StringBuilder();
+                        for (int li = 0; li < titleIdx; li++) {
+                            if (!curLines[li].trim().isEmpty()) {
+                                pageBody.append(curLines[li]).append('\n');
+                            }
+                        }
+                        String bodyText = pageBody.toString().trim();
+                        if (!bodyText.isEmpty()) {
+                            pages.add(bodyText);
+                        }
+                        // 新页 = 最近标题 + 空行（让标题与后续条目之间有间隔）
+                        String movedTitle = curLines[titleIdx].trim();
+                        cur.setLength(0);
+                        cur.append(movedTitle).append("\n\n");
+                        curLen = movedTitle.length() + 2;
+                    } else {
+                        pages.add(curText);
+                        cur.setLength(0);
+                        curLen = 0;
+                    }
+                } else {
+                    pages.add(curText);
+                    cur.setLength(0);
+                    curLen = 0;
+                }
             }
             cur.append(seg).append('\n');
             curLen += addLen;
-            if (curLen >= pageSize) {
-                pages.add(cur.toString().trim());
-                cur.setLength(0);
-                curLen = 0;
-            }
         }
         if (cur.length() > 0) pages.add(cur.toString().trim());
         if (pages.isEmpty()) pages.add("（空协议原文）");
         return pages;
+    }
+
+    /** 在 [0, limit) 内从后往前找最近的句子边界标点（。！？；；、），返回其下一位作为切点；找不到返回 limit。 */
+    private int findSemanticCut(String s, int limit) {
+        int scanEnd = Math.min(s.length(), limit);
+        // 从后往前找最近的语义边界（句号/分号/问号/叹号/逗号 + 空格）
+        for (int i = scanEnd - 1; i >= limit / 2; i--) {
+            char ch = s.charAt(i);
+            if (ch == '。' || ch == '！' || ch == '？' || ch == '；' || ch == '、' || ch == '.') {
+                return i + 1;   // 在标点后切（标点归前半句）
+            }
+        }
+        // 退而求其次：在 limit 处硬切（保留句子完整性靠上面已尽力）
+        return Math.min(limit, s.length());
     }
 
     // ==================== GUI（按钮式：选协议 + 翻页，领地范式）====================
