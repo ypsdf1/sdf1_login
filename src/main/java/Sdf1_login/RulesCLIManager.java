@@ -478,38 +478,18 @@ public class RulesCLIManager implements Listener {
         return pages;
     }
 
-    /** 在 [0, limit) 内从后往前找最近的句末标点，返回其下一位作为切点；找不到则在 limit 处硬切。
-     *  ★ 125 续15l-12：扫描下界放宽（强句末 [limit*0.5, limit) / 弱句末 [limit*0.3, limit) /
-     *  最弱逗号 [0, limit)）。15l-11 下界统一 limit/2 会漏掉短句中靠前位置的冒号/逗号
-     *  （如「重大利害关系条款提示：」冒号在 limit/2 之前 → 扫不到 → 落 limit 硬切劈成「重大利」）。
-     *  越弱的标点越往整段前找（允许切点离 limit 较远，优先保证句子完整 > 页填满）。 */
+    /** ★ 125 续15l-16：成书切法改「固定字数硬切 + 残句续下一页」。
+     *  不再在句末标点切（那样切点在句子边界，下一页从下一个完整词开新句，读着像断章/两篇，
+     *  玩家反馈"插件截断后不能像复制粘贴那样续写"）。
+     *  现在：在 limit 处按字数硬切（保留 5 字余量到 limit-5，防成书 UI 竖排一行约 15 字符
+     *  折行溢出），残句（limit-5 之后）直接续到下一页开头。整篇读着像连续段落，无断章感，
+     *  等同用户手动复制粘贴的连续阅读体验。方法名/签名不变，调用点无需改。 */
     private int findSemanticCut(String s, int limit) {
         int scanEnd = Math.min(s.length(), limit);
-        // 强句末（。！？.）：在 [limit*0.5, limit) 找，靠近 limit 优先
-        int strongFloor = (int) (limit * 0.5);
-        for (int i = scanEnd - 1; i >= strongFloor; i--) {
-            char ch = s.charAt(i);
-            if (ch == '。' || ch == '！' || ch == '？' || ch == '.') {
-                return i + 1;
-            }
-        }
-        // 弱句末（分号；/冒号：）：放宽到 [limit*0.3, limit)
-        int midFloor = (int) (limit * 0.3);
-        for (int i = scanEnd - 1; i >= midFloor; i--) {
-            char ch = s.charAt(i);
-            if (ch == '；' || ch == '：') {
-                return i + 1;
-            }
-        }
-        // 最弱（中文逗号，）：放宽到整段 [0, limit)
-        for (int i = scanEnd - 1; i >= 0; i--) {
-            char ch = s.charAt(i);
-            if (ch == '，') {
-                return i + 1;
-            }
-        }
-        // 退而求其次：在 limit 处硬切
-        return Math.min(limit, s.length());
+        if (scanEnd <= 0) return 0;
+        // 固定字数切：limit-5 余量（防 UI 竖排折行溢出），至少 1 字
+        int cut = scanEnd - 5;
+        return Math.max(1, cut);
     }
 
     /** ★ 125 续15l-10b：判断一行（清洗后）是否为章节标题，用于章节粘连分页。
