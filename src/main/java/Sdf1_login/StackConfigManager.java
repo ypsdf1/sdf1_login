@@ -321,11 +321,11 @@ public class StackConfigManager implements Listener {
             return 0;
         }
         // 炸开：本槽保留 vanillaMax，剩余依次填入相邻空槽（同堆叠类型），并全部 resetData
-        // ★ 124批34续根治（用户 12-14 明令「炸是必须炸，但不能伤玩家背包」）：
-        //   0信任必须炸开（防玩家主动合并回 64），但空槽不足时【绝不 dropToGround 掉地上】
-        //   —— 掉地上 = 伤玩家背包（物品散落、丢失风险）。改：空槽装不下的剩余部分
-        //   【保留在原地不拆】（本槽维持原数量，只删组件交还原版，vanilla 规则下无法再堆），
-        //   宁可让该物品「暂不炸」也不掉地上。有足够空槽才正常炸开到多槽。
+        // ★ 124批34续根治（用户 12-21 终版明令「空槽不足就丢地上，绝不能让超原版上限物品残留背包，
+        //   完全不信任玩家，强制要求炸开」）：
+        //   0信任语义 = 任何超 vanilla 上限的物品必须被炸开到底。
+        //   能装进空槽的部分炸到空槽；装不下的剩余 dropToGround 丢到玩家脚下（不掉地上=允许，
+        //   因为「残留超上限物品在背包」才是 0信任要防的，掉地上物品玩家可拾取回背包但不超限）。
         int leftover = amount - vanillaMax;
         final int MAIN_PACK_SIZE = 36; // 玩家主背包 36 格（slot 0-35）
         int emptySlots = 0;
@@ -335,24 +335,19 @@ public class StackConfigManager implements Listener {
             if (cur == null || cur.getType() == Material.AIR) emptySlots++;
         }
         int neededSlots = (leftover + vanillaMax - 1) / vanillaMax; // 拆分所需空槽数
-        // ★ 124批34续根治：空槽不足 → 本槽保留原数量不炸（不 dropToGround），只删组件交还原版
-        if (emptySlots < neededSlots) {
-            // 不拆数量，只把本槽物品删组件（交还原版堆叠规则），物品保持原样不丢失
-            forceVanillaStackSize(item, vanillaMax);
-            inv.setItem(slot, item);
-            plugin.getLogger().info("[物品堆叠][诊断] " + item.getType() + " x" + amount
-                    + " vanillaMax=" + vanillaMax + " emptySlots=" + emptySlots
-                    + " neededSlots=" + neededSlots + " → 空槽不足，保留原数量不炸(不掉地上)，仅删组件交还原版");
-            return 0;
-        }
-        int toEmptySlots = leftover; // 空槽足够 → 全部拆到空槽
-        int dropToGroundAmount = 0;   // ★ 124批34续根治：不再掉地上（保护背包完整）
+        // 主背包能装下的部分：min(leftover, 空槽数*vanillaMax)；剩余 drop 到地上（强制炸开，不残留超上限）
+        int toEmptySlots = (emptySlots < neededSlots)
+                ? Math.min(leftover, emptySlots * vanillaMax)
+                : leftover;
+        int dropToGroundAmount = leftover - toEmptySlots; // 落地部分（强制炸开：装不下的丢地上）
         int leftoverInSlots = toEmptySlots;
         // ★ 续32 诊断日志
         plugin.getLogger().info("[物品堆叠][诊断] " + item.getType() + " x" + amount
                 + " vanillaMax=" + vanillaMax + " emptySlots=" + emptySlots
-                + " neededSlots=" + neededSlots + " → 炸开" + (neededSlots) + "格(不掉地上)");
+                + " neededSlots=" + neededSlots + " toEmptySlots=" + toEmptySlots
+                + " dropToGroundAmount=" + dropToGroundAmount + "（0信任强制炸开）");
         item.setAmount(vanillaMax);
+        // 删组件交还原版（forceVanillaStackSize 已改为 unsetData 删组件，不写 16 值）
         forceVanillaStackSize(item, vanillaMax);
         inv.setItem(slot, item);
         int newStacks = 0;
@@ -368,7 +363,8 @@ public class StackConfigManager implements Listener {
                 if (cur == null || cur.getType() == Material.AIR) { target = n; break; }
             }
             if (target < 0) {
-                // ★ 124批34续根治：空槽意外不足（并发）→ 剩余保留在原地不炸（不 dropToGround）
+                // 空槽意外不足（并发）→ 剩余 drop 到地上（强制炸开，不残留超上限）
+                dropToGround(inv, item, leftoverInSlots);
                 leftoverInSlots = 0;
                 break;
             }
@@ -376,7 +372,12 @@ public class StackConfigManager implements Listener {
             newStacks++;
             leftoverInSlots -= take;
         }
-        // ★ 124批34续根治：不再 dropToGround 掉地上（保护玩家背包完整）
+        // ★ 124批34续根治（用户 12-21 终版明令「空槽不足就丢地上，强制炸开」）：
+        //   主背包空槽装不下的剩余部分 drop 到玩家脚下（强制炸开，不残留超 vanilla 上限物品在背包）。
+        //   掉地上的物品带 vanilla 上限组件，玩家可拾取但不超限，符合 0信任语义。
+        if (dropToGroundAmount > 0) {
+            dropToGround(inv, item, dropToGroundAmount);
+        }
         return newStacks;
     }
 
