@@ -4570,21 +4570,39 @@ public class WebManager {
                         // PHP 端（网页）注册的新用户：先建骨架，密码由 credentials 类别拉回补上
                         dbMgr.createUser(name, "", "");
                     }
-                    dbMgr.setField(name, "register_time", longOf(row.get("register_time")));
-                    dbMgr.setField(name, "last_login_time", longOf(row.get("last_login_time")));
-                    // ★ 第59批（邮箱事故修复）：email 非空才写本地。
-                    //   对账收回时若 PHP 侧 email 为空（镜像本就不该有值），不得抹掉 Java 权威 db 已绑定的邮箱，
-                    //   否则一次 PHP 通信抖动 + 网络恢复首轮全量收回就会把全服玩家邮箱批量清空（2026-11-18 08:50:48 事故根因）。
-                    //   空值跳过 setField，保留本地既有值；只有 PHP 侧 email 非空才覆盖本地。
+                    // ★ 125 续15m（数据误改事故止血，2026-11-20）：register_time / points / total_online_time
+                    //   拉回值 = 0/空 时【不得】裸覆盖 Java 权威库——PHP 镜像本就不存这些权威值（points 权威在 Java），
+                    //   一次对账抖动 + 恢复首轮全量收回就会把全服 register_time 刷成"收回那一刻"、points 拉平清零
+                    //   （2026-11-18 02:33 事故根因：694 人 register_time 统一刷成 11/18、359 人 points 清零）。
+                    //   改 COALESCE 语义：仅当拉回值 > 0 才写本地；拉回值为 0/空 则保留本地既有值。
+                    long pulledRegTime = longOf(row.get("register_time"));
+                    if (pulledRegTime > 0) {
+                        dbMgr.setField(name, "register_time", pulledRegTime);
+                    }
+                    long pulledLastLogin = longOf(row.get("last_login_time"));
+                    if (pulledLastLogin > 0) {
+                        dbMgr.setField(name, "last_login_time", pulledLastLogin);
+                    }
+                    // email：沿用第59批「非空才写」范式
                     String pulledEmail = strOf(row.get("email"));
                     if (!pulledEmail.isEmpty()) {
                         dbMgr.setField(name, "email", pulledEmail);
                     } else if (dbMgr.userExists(name) && !strOf(dbMgr.getField(name, "email")).isEmpty()) {
                         plugin.getLogger().info("[对账] users: " + name + " PHP侧email为空，保留本地已绑定邮箱不覆盖（防邮箱被误清）");
                     }
-                    dbMgr.setField(name, "points", intOf(row.get("points")));
-                    dbMgr.setField(name, "gift_stage", intOf(row.get("gift_stage")));
-                    dbMgr.setField(name, "total_online_time", intOf(row.get("total_online_time")));
+                    // points / gift_stage / total_online_time：拉回值 > 0 才写，0/空保留本地（防清零）
+                    int pulledPoints = intOf(row.get("points"));
+                    if (pulledPoints > 0) {
+                        dbMgr.setField(name, "points", pulledPoints);
+                    }
+                    int pulledGiftStage = intOf(row.get("gift_stage"));
+                    if (pulledGiftStage > 0) {
+                        dbMgr.setField(name, "gift_stage", pulledGiftStage);
+                    }
+                    int pulledTotalOnline = intOf(row.get("total_online_time"));
+                    if (pulledTotalOnline > 0) {
+                        dbMgr.setField(name, "total_online_time", pulledTotalOnline);
+                    }
                     return true;
                 }
                 case "credentials": {
@@ -4633,7 +4651,12 @@ public class WebManager {
                     String name = strOf(row.get("player_name"));
                     if (name.isEmpty()) return false;
                     int amount = intOf(row.get("amount"));
+                    // ★ 125 续15m（数据误改事故止血，2026-11-20）：债券拉回只允许「增量上调」，
+                    //   绝不把 Java 权威 bond.db 的高值拉平清零/削低——PHP 镜像债券低值若直接 setBonds
+                    //   会绕过 bond_log 抹掉 Java 权威值（2026-11-18 事故：51 人债券净减 918,523）。
+                    //   仅当 PHP 拉回值严格大于本地当前值才写（多退少补里的「少」补回），相等或更低一律跳过。
                     if (bondMgr.getBonds(name) == amount) return false;   // 没变就别动，避免无谓写库
+                    if (amount <= bondMgr.getBonds(name)) return false;  // ★ 只升不降：防 PHP 低值抹 Java 高值
                     bondMgr.setBonds(name, amount);
                     return true;
                 }
