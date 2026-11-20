@@ -716,7 +716,7 @@ public class WebManager {
         //   冻结期间周期 Timer 不再往队列塞任务，"清空队列"才真清掉（不会 5~30 秒后堆回来）。
         //   需 resumeQueue 手动解除。关键任务（登录/商店，不含周期/sync/pull/push 字样）不受冻结影响。
         if (queueFrozen && !bypassSslCheck) {
-            String isCycle = (name.contains("TimerA") || name.contains("周期") || name.contains("sync")
+            boolean isCycle = (name.contains("TimerA") || name.contains("周期") || name.contains("sync")
                     || name.contains("poll") || name.contains("push") || name.contains("pull"));
             if (isCycle) {
                 return;   // 周期/sync 任务冻结时静默跳过（不刷日志，避免日志洪泛）
