@@ -6117,10 +6117,15 @@ function _rulesFingerprint($raw) {
     return $raw === null ? '' : sha1($raw);
 }
 
-// 取 rules_ack 表连接并保证表存在（rules_ack 建在 java 侧库 caoyuanjava，与 users 同源；
-// 用 getDB() 自动路由到正确侧别）
+// 取 rules_ack 表连接并保证表存在。
+// ★ 125 续15l-10 修复：原用 getDB()（SdfDbRouter 自动判侧）导致「前后端不互通」——
+//   router 的会话粘性侧($this->last)在 rulesMark(INSERT) 与 rulesContent(SELECT) 之间
+//   可能不一致：写判到 web.db、读判到 Java.db（或反之）→ 后端永远读到 0 人。
+//   且 rules_ack 不在 dbJavaTables 清单（dbPickSide fallback='web'），注释原写「建在 java 侧」
+//   与实际判侧矛盾。现显式 getDB('web') 返回单侧连接（非 router），建表/写/读全走 web.db，
+//   彻底消除侧别漂移。
 function _rulesAckDb() {
-    $db = getDB();
+    $db = getDB('web');
     $db->exec("CREATE TABLE IF NOT EXISTS rules_ack (
         player_name TEXT NOT NULL,
         signed_at INTEGER DEFAULT 0,
