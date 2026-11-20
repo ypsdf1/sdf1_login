@@ -487,11 +487,28 @@ public class RulesCLIManager implements Listener {
         //   玩家翻页读到半句。退而求其次在 limit/2 处硬切，保句子尽量完整。
         for (int i = scanEnd - 1; i >= limit / 2; i--) {
             char ch = s.charAt(i);
+            // ★ 125 续15l-11：句末标点分级——强句末（。！？.）优先；找不到时退到弱句末
+            //   （分号；/冒号：/中文逗号，）；再找不到才硬切。真实 bullet 大量用
+            //   「平等；本服务器没有…」的分号/逗号连接，旧版只认 。！？. 会把一条
+            //   bullet 硬劈成半句（玩家翻页读到「未在投票有效期内参与」就跳下一页）。
+            //   分号是子句边界，比逗号更适合作切点，故扫描顺序：强→分号/冒号→逗号。
             if (ch == '。' || ch == '！' || ch == '？' || ch == '.') {
-                return i + 1;   // 在句末标点后切（标点归前半句）
+                return i + 1;   // 强句末
             }
         }
-        // 退而求其次：在 limit 处硬切（保留句子完整性靠上面已尽力）
+        for (int i = scanEnd - 1; i >= limit / 2; i--) {
+            char ch = s.charAt(i);
+            if (ch == '；' || ch == '：') {
+                return i + 1;   // 弱句末（分号/冒号）
+            }
+        }
+        for (int i = scanEnd - 1; i >= limit / 2; i--) {
+            char ch = s.charAt(i);
+            if (ch == '，') {
+                return i + 1;   // 最弱（中文逗号）
+            }
+        }
+        // 退而求其次：在 limit 处硬切
         return Math.min(limit, s.length());
     }
 
