@@ -669,7 +669,10 @@ public class RulesCLIManager implements Listener {
             }
             bm.setTitle("§6" + key);
             bm.setAuthor("Sdf1_login");
-            List<String> pages = paginate(content, 380);
+            // ★ 125 续15l-17：成书 pageSize 380→150——成书 UI 一屏竖排实际只显示约 150~155 字，
+            //   380 远超 UI 视口容量，超出部分被 UI 裁掉（玩家看不到，残句未续写）。改 150 让每页=UI 一屏，
+            //   残句自然续下一页，整篇连贯无截断。
+            List<String> pages = paginate(content, 150);
             bm.setPages(pages);
             p.openBook(bm);
             p.sendMessage(Component.text("§a已打开成书「" + key + "」（共 " + pages.size() + " 页），右键翻页，合上后再次右键可继续。"));
