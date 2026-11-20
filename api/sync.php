@@ -1866,7 +1866,8 @@ function syncLogin() {
             $oldEmail = '';
             $oldRegisterTime = 0;
             $oldPoints = 0;
-            $sel = $db->prepare("SELECT email, register_time, points FROM users WHERE player_name = :selName");
+            $oldLastLoginTime = 0;
+            $sel = $db->prepare("SELECT email, register_time, points, last_login_time FROM users WHERE player_name = :selName");
             $sel->bindValue(':selName', $name, SQLITE3_TEXT);
             $sel->execute();
             $selRow = $sel->fetchArray(SQLITE3_ASSOC);
@@ -1874,6 +1875,7 @@ function syncLogin() {
                 $oldEmail = (string)($selRow['email'] ?? '');
                 $oldRegisterTime = (int)($selRow['register_time'] ?? 0);
                 $oldPoints = (int)($selRow['points'] ?? 0);
+                $oldLastLoginTime = (int)($selRow['last_login_time'] ?? 0);
             }
             $finalEmail = ($incomingEmail !== '') ? $incomingEmail : $oldEmail;
             // ★ 125 续15m（数据误改事故止血，2026-11-20）：register_time / points 同 email 范式 COALESCE——
@@ -1881,11 +1883,12 @@ function syncLogin() {
             //   拉回值 > 0 才覆盖；为 0 则沿用旧值。
             $finalRegisterTime = ($registerTime > 0) ? $registerTime : $oldRegisterTime;
             $finalPoints = ((int)($user['points'] ?? 0) > 0) ? (int)($user['points']) : $oldPoints;
+            $finalLastLoginTime = ($lastLoginTime > 0) ? $lastLoginTime : $oldLastLoginTime;
 
             $stmt = $db->prepare("INSERT OR REPLACE INTO users (player_name, register_time, last_login_time, email, points, gift_stage, total_online_time, credit_score) VALUES (:name, :rt, :lt, :email, :pts, :gs, :tot, :cs)");
             $stmt->bindValue(':name', $name, SQLITE3_TEXT);
             $stmt->bindValue(':rt', $finalRegisterTime, SQLITE3_INTEGER);
-            $stmt->bindValue(':lt', $lastLoginTime, SQLITE3_INTEGER);
+            $stmt->bindValue(':lt', $finalLastLoginTime, SQLITE3_INTEGER);  // ★ 15m: last_login_time COALESCE（同 register_time/points 范式，防全表被刷/清零）
             $stmt->bindValue(':email', $finalEmail, SQLITE3_TEXT);
             $stmt->bindValue(':pts', $finalPoints, SQLITE3_INTEGER);
             $stmt->bindValue(':gs', (int)($user['gift_stage'] ?? 0), SQLITE3_INTEGER);
