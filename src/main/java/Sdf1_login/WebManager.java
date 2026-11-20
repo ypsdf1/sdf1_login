@@ -369,7 +369,7 @@ public class WebManager {
     //   实测 10 次握手：TCP 连接稳定 0.2 秒，TLS 握手却约 20% 概率挂到 20 秒以上才断；
     //   JDK 的 connectTimeout 覆盖 TCP+TLS 握手（用「收下连接但不回握手」的服务端实测验证过），
     //   所以把 10 秒压到 4 秒 → 挂起的握手 4 秒判死 → 调用方立刻换连接重试 → 10 秒硬预算内拿到结果。
-    private static final int HTTP_CONNECT_TIMEOUT_S = 4;     // 连接（含TLS握手）超时秒数
+    private static final int HTTP_CONNECT_TIMEOUT_S = 10;     // 连接（含TLS握手）超时秒数 ★ 125批：4→10（关CF直连源站跨网抖动，4s太短判死→熔断；10s扛住偶发慢连接）
     private static final int GET_REQUEST_TIMEOUT_S = 15;     // GET 响应超时（原30秒：链路挂起时白等30秒还刷屏）
     private static final int CONNECT_RETRY_MAX = 1;          // 连接阶段失败后的立即重试次数
     // 旁路线程池：超时的HTTP请求挪到这里继续等，不占DB队列的门（最多8个慢请求同时挂着）

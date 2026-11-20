@@ -166,3 +166,6 @@ test.*
 
 # 临时 commit message 文件（120批教训：勿入库）
 .gitcommit_msg_*
+
+# 敏感凭证（禁入git）
+account.json
