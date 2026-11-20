@@ -558,6 +558,8 @@ public class Main extends JavaPlugin
         chatFilter.loadIllegalDomains(); // 加载非法域名后缀
         // ★ 98批：加载机翻屏蔽关键词（mod 客户端/模组相关，命中不发机翻，省 API）
         MaterialTranslator.loadModKeywords(getDataFolder());
+        // ★ 125 续15l-14：加载 uapis.cn 翻译源 key（机器翻译/key.txt，未填走免费配额）
+        MaterialTranslator.loadUapisKey(getDataFolder());
         // ★ 第123批再续10：注入插件实例（解码可疑时落盘 _translate_debug/ 用）
         MaterialTranslator.setPlugin(this);
         chatFilter.loadMutes(); // 启动加载持久化禁言（muted_until 字段）
@@ -10718,6 +10720,8 @@ public class Main extends JavaPlugin
             if (config != null) config.syncAllResourceTemplates();
             // ★ 98批：重载后同步刷新机翻屏蔽关键词（mod_keywords.txt 改动即时生效）
             MaterialTranslator.loadModKeywords(getDataFolder());
+            // ★ 125 续15l-14：重载后同步刷新 uapis key（机器翻译/key.txt 改动即时生效）
+            MaterialTranslator.loadUapisKey(getDataFolder());
             // ★ 第42批：整份重载后把垃圾站启停应用到运行态
             if (garbage != null) garbage.applyEnabledState();
             if (areaProtection != null) areaProtection.reload();

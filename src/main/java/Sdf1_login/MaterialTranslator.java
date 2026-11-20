@@ -36,12 +36,14 @@ public class MaterialTranslator {
             .connectTimeout(Duration.ofSeconds(3))
             .build();
 
-    // 翻译源优先级（第123批再续8 用户定调，2026-11-20 125续15l 移除停运的简心）：
-    // 有道 aa1.cn 排第一（用户给定的官方接口，准确度没问题但故障率略高），
+    // 翻译源优先级（第123批再续8 用户定调，2026-11-20 125续15l 移除停运的简心 + 15l-14 新增 uapis）：
+    // uapis.cn 排第一（质量稳、有免费配额；填 key.txt 的 key 则走付费 Bearer，未填走免费配额）。
+    // 有道 aa1.cn 排第二（用户给定的官方接口，准确度没问题但故障率略高），
     // Google 殿后（对非英语语种质量差，仅兜底）。
     // 必应 HTML 接口服务端取不到 SPA 译文，不在 fallback 链里，
     // 只在 translateChatText 的 isLowQualityTranslation 兜底路径调用
     private static final List<TranslationSource> SOURCES = Arrays.asList(
+            TranslationSource.UAPIS,
             TranslationSource.YOUDAO,
             TranslationSource.GOOGLE
     );
@@ -50,6 +52,7 @@ public class MaterialTranslator {
      * 翻译源枚举
      */
     private enum TranslationSource {
+        UAPIS("UAPIs翻译"),
         YOUDAO("有道翻译"),
         GOOGLE("Google翻译"),
         BING("必应翻译");
@@ -147,6 +150,9 @@ public class MaterialTranslator {
             try {
                 String result = null;
                 switch (source) {
+                    case UAPIS:
+                        result = translateViaUapis(text);
+                        break;
                     case YOUDAO:
                         result = translateViaYoudao(text);
                         break;
@@ -169,6 +175,103 @@ public class MaterialTranslator {
     }
 
     // ==================== 翻译源实现 ====================
+
+    /** uapis.cn 账户 key（125 续15l-14：从 插件数据目录/机器翻译/key.txt 读「key=xxx」，
+     *  空=未填→走 uapis 免费配额（方可）；非空→Bearer 付费请求。volatile 缓存，热重载友好。 */
+    private static volatile String uapisKey = null;
+    private static volatile boolean uapisKeyLoaded = false;
+
+    /** 读取插件数据目录 机器翻译/key.txt 的 key（Main.onEnable 调用，dataFolder 传入）。
+     *  文件格式（用户给定）：# 注释行 + key=xxx。无 key= 行或 key 为空 → uapisKey=null（走免费配额）。
+     *  允许重复调用刷新（热重载）。 */
+    public static void loadUapisKey(File dataFolder) {
+        try {
+            String val = null;
+            if (dataFolder != null) {
+                File f = new File(dataFolder, "机器翻译" + java.io.File.separator + "key.txt");
+                if (f.exists()) {
+                    try (BufferedReader br = new BufferedReader(
+                            new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = br.readLine()) != null) {
+                            line = line.trim();
+                            if (line.isEmpty() || line.startsWith("#")) continue;
+                            int eq = line.indexOf('=');
+                            if (eq > 0 && line.substring(0, eq).trim().equalsIgnoreCase("key")) {
+                                val = line.substring(eq + 1).trim();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            uapisKey = (val == null || val.isEmpty()) ? null : val;
+            uapisKeyLoaded = true;
+            if (Bukkit.getLogger() != null) {
+                Bukkit.getLogger().info("[机翻] uapis key 加载完成: " + (uapisKey == null ? "未填(走免费配额)" : "已填" + uapisKey.length() + "位"));
+            }
+        } catch (Exception e) {
+            Bukkit.getLogger().warning("[机翻] 读取 机器翻译/key.txt 失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * uapis.cn 翻译 API（125 续15l-14）
+     * POST https://uapis.cn/api/v1/translate/text?to_lang=zh
+     * body: {"text":"原文"}
+     * 响应: {"translate":"译文","text":"原文"}
+     * 认证: 填了 key 则 Bearer key（付费），未填走免费配额（方可）。
+     * 质量稳 + 100+ 语种，作主翻译源。
+     */
+    private static String translateViaUapis(String text) {
+        try {
+            String body = "{\"text\":" + escapeJson(text) + "}";
+            HttpRequest.Builder b = HttpRequest.newBuilder()
+                    .uri(URI.create("https://uapis.cn/api/v1/translate/text?to_lang=zh"))
+                    .header("Content-Type", "application/json")
+                    .header("User-Agent", "Mozilla/5.0")
+                    .timeout(Duration.ofSeconds(5))
+                    .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+            if (uapisKey != null && !uapisKey.isEmpty()) {
+                b.header("Authorization", "Bearer " + uapisKey);
+            }
+            HttpResponse<byte[]> resp = http.send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
+            if (resp.statusCode() == 200) {
+                String json = decodeBody(resp);
+                String t = parseJsonField(json, "translate");
+                if (t != null && !t.isEmpty()) return t;
+            } else if (resp.statusCode() == 401 || resp.statusCode() == 402) {
+                // 401/402 = key 无效或余额不足 → 本源失败，走下一源（有道/Google）
+                sourceTraces.get().add("UAPIs翻译=状态码" + resp.statusCode());
+            }
+        } catch (Exception e) {
+            // 静默降级（translateWithFallback 已记录）
+        }
+        return null;
+    }
+
+    /** JSON 字符串转义（供 uapis POST body 用；text 含引号/反斜杠/换行需转义）。 */
+    private static String escapeJson(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder("\"");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                default:
+                    if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+                    else sb.append(c);
+            }
+        }
+        sb.append('"');
+        return sb.toString();
+    }
 
     /**
      * 有道翻译API
