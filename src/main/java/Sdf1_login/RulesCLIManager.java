@@ -478,34 +478,34 @@ public class RulesCLIManager implements Listener {
         return pages;
     }
 
-    /** 在 [0, limit) 内从后往前找最近的句末标点（。！？.，★15l-10b 不再认分号/顿号），返回其下一位作为切点；找不到则在 limit 处硬切。 */
+    /** 在 [0, limit) 内从后往前找最近的句末标点，返回其下一位作为切点；找不到则在 limit 处硬切。
+     *  ★ 125 续15l-12：扫描下界放宽（强句末 [limit*0.5, limit) / 弱句末 [limit*0.3, limit) /
+     *  最弱逗号 [0, limit)）。15l-11 下界统一 limit/2 会漏掉短句中靠前位置的冒号/逗号
+     *  （如「重大利害关系条款提示：」冒号在 limit/2 之前 → 扫不到 → 落 limit 硬切劈成「重大利」）。
+     *  越弱的标点越往整段前找（允许切点离 limit 较远，优先保证句子完整 > 页填满）。 */
     private int findSemanticCut(String s, int limit) {
         int scanEnd = Math.min(s.length(), limit);
-        // ★ 125 续15l-10b：只认句末标点 。！？.（句号/叹号/问号/英文句点），
-        //   不再认 ；、（分号/顿号）——分号/顿号是条内停顿而非句末，认它们会把一条
-        //   bullet 劈成「前半句+后半句」跨页（如「所有玩家一律平等；本服务器没有…」被劈），
-        //   玩家翻页读到半句。退而求其次在 limit/2 处硬切，保句子尽量完整。
-        for (int i = scanEnd - 1; i >= limit / 2; i--) {
+        // 强句末（。！？.）：在 [limit*0.5, limit) 找，靠近 limit 优先
+        int strongFloor = (int) (limit * 0.5);
+        for (int i = scanEnd - 1; i >= strongFloor; i--) {
             char ch = s.charAt(i);
-            // ★ 125 续15l-11：句末标点分级——强句末（。！？.）优先；找不到时退到弱句末
-            //   （分号；/冒号：/中文逗号，）；再找不到才硬切。真实 bullet 大量用
-            //   「平等；本服务器没有…」的分号/逗号连接，旧版只认 。！？. 会把一条
-            //   bullet 硬劈成半句（玩家翻页读到「未在投票有效期内参与」就跳下一页）。
-            //   分号是子句边界，比逗号更适合作切点，故扫描顺序：强→分号/冒号→逗号。
             if (ch == '。' || ch == '！' || ch == '？' || ch == '.') {
-                return i + 1;   // 强句末
+                return i + 1;
             }
         }
-        for (int i = scanEnd - 1; i >= limit / 2; i--) {
+        // 弱句末（分号；/冒号：）：放宽到 [limit*0.3, limit)
+        int midFloor = (int) (limit * 0.3);
+        for (int i = scanEnd - 1; i >= midFloor; i--) {
             char ch = s.charAt(i);
             if (ch == '；' || ch == '：') {
-                return i + 1;   // 弱句末（分号/冒号）
+                return i + 1;
             }
         }
-        for (int i = scanEnd - 1; i >= limit / 2; i--) {
+        // 最弱（中文逗号，）：放宽到整段 [0, limit)
+        for (int i = scanEnd - 1; i >= 0; i--) {
             char ch = s.charAt(i);
             if (ch == '，') {
-                return i + 1;   // 最弱（中文逗号）
+                return i + 1;
             }
         }
         // 退而求其次：在 limit 处硬切
