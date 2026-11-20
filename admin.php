@@ -4491,7 +4491,7 @@ async function loadRules(el) {
         });
         const data = await res.json();
         if (!data.success || !data.data) {
-            el.innerHTML = '<div class="card" style="padding:24px">❌ 加载失败：' + esc(data.message || '未知错误') + '</div>';
+            el.innerHTML = '<div class="card" style="padding:24px">❌ 加载失败：' + escAdmHtml(data.message || '未知错误') + '</div>';
             return;
         }
         const d = data.data;
@@ -4523,8 +4523,8 @@ async function loadRules(el) {
 
         // 协议元信息
         html += '<div class="card" style="margin-bottom:16px"><h3 style="margin:0 0 10px;font-size:14px">当前协议</h3>';
-        html += `<p style="color:var(--text);font-size:13px">协议标题：${esc(d.title || '（无）')}<br>`;
-        html += `<span style="color:var(--dim);font-size:12px">版本指纹：${esc(d.fingerprint || '')} ｜ 共 ${d.line_count || 0} 行</span></p>`;
+        html += `<p style="color:var(--text);font-size:13px">协议标题：${escAdmHtml(d.title || '（无）')}<br>`;
+        html += `<span style="color:var(--dim);font-size:12px">版本指纹：${escAdmHtml(d.fingerprint || '')} ｜ 共 ${d.line_count || 0} 行</span></p>`;
         html += `<p style="color:var(--dim);font-size:12px;margin-top:8px">玩家端可通过登录页「查看协议原文」或 /rules 阅读正文；后台此处仅监控签署进度。</p>`;
         html += '</div>';
 
@@ -4540,7 +4540,7 @@ async function loadRules(el) {
                 const verBadge = r.current_version
                     ? '<span style="color:var(--green)">✔ 当前版本</span>'
                     : '<span style="color:var(--yellow)">⚠ 旧版本（协议已更新，需重签）</span>';
-                html += `<tr><td style="padding:8px;border-bottom:1px solid var(--border);color:var(--text);font-weight:600">${esc(r.player)}</td>`
+                html += `<tr><td style="padding:8px;border-bottom:1px solid var(--border);color:var(--text);font-weight:600">${escAdmHtml(r.player)}</td>`
                      + `<td style="padding:8px;border-bottom:1px solid var(--border);color:var(--dim)">${when}</td>`
                      + `<td style="padding:8px;border-bottom:1px solid var(--border)">${verBadge}</td></tr>`;
             }
@@ -4550,7 +4550,7 @@ async function loadRules(el) {
 
         el.innerHTML = html;
     } catch (e) {
-        el.innerHTML = '<div class="card" style="padding:24px;color:var(--red)">加载失败：' + esc(e.message) + '</div>';
+        el.innerHTML = '<div class="card" style="padding:24px;color:var(--red)">加载失败：' + escAdmHtml(e.message) + '</div>';
     }
 }
 
