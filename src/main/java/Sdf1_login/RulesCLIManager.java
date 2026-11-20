@@ -428,42 +428,32 @@ public class RulesCLIManager implements Listener {
             int addLen = seg.length() + 1;
             if (curLen + addLen > pageSize && cur.length() > 0) {
                 String curText = cur.toString().trim();
-                // 下一页首段是否"条目型"（bullet / 编号 / 章节标题）
-                boolean nextIsEntry = seg.startsWith("- ") || seg.matches("^\\d+\\..*")
-                        || seg.matches("^#{1,6}\\s.*") || seg.matches("^第[一二三四五六七八九十]+、.*");
-                if (nextIsEntry) {
-                    // 回找当前页内最近一个章节标题行（# / ### / N. / 第X、），把它移到下一页
-                    String[] curLines = curText.split("\n");
-                    int titleIdx = -1;
-                    for (int li = curLines.length - 1; li >= 0; li--) {
-                        String t = curLines[li].trim();
-                        if (t.matches("^#{1,6}\\s.*") || t.matches("^\\d+\\.\\s.*")
-                                || t.matches("^第[一二三四五六七八九十]+、.*")) {
-                            titleIdx = li;
-                            break;
+                // ★ 125 续15l-10：章节粘连放宽——不依赖「下一页首段是否条目」（清洗后 bullet 已无 "- " 前缀），
+                //   改为「当前页末段是章节标题（N. / 第X、 / ###）且剩余空间装不下下一条」时，
+                //   把该标题整行移到下一页，让标题与下属条目同页，避免玩家翻页看到孤儿条目
+                String[] curLines = curText.split("\n");
+                int lastIdx = curLines.length - 1;
+                String lastLine = curLines[lastIdx].trim();
+                boolean lastIsTitle = lastLine.matches("^\\d+\\.\\s.*")
+                        || lastLine.matches("^#{1,6}\\s.*")
+                        || lastLine.matches("^第[一二三四五六七八九十]+、.*")
+                        || lastLine.matches("^[一二三四五六七八九十]+、.*");
+                if (lastIsTitle && curLines.length > 1) {
+                    // 当前页末段是标题 → 把标题移到下一页（标题后空一行），正文封当前页
+                    StringBuilder pageBody = new StringBuilder();
+                    for (int li = 0; li < lastIdx; li++) {
+                        if (!curLines[li].trim().isEmpty()) {
+                            pageBody.append(curLines[li]).append('\n');
                         }
                     }
-                    if (titleIdx >= 0 && curLines.length > 1) {
-                        StringBuilder pageBody = new StringBuilder();
-                        for (int li = 0; li < titleIdx; li++) {
-                            if (!curLines[li].trim().isEmpty()) {
-                                pageBody.append(curLines[li]).append('\n');
-                            }
-                        }
-                        String bodyText = pageBody.toString().trim();
-                        if (!bodyText.isEmpty()) {
-                            pages.add(bodyText);
-                        }
-                        // 新页 = 最近标题 + 空行（让标题与后续条目之间有间隔）
-                        String movedTitle = curLines[titleIdx].trim();
-                        cur.setLength(0);
-                        cur.append(movedTitle).append("\n\n");
-                        curLen = movedTitle.length() + 2;
-                    } else {
-                        pages.add(curText);
-                        cur.setLength(0);
-                        curLen = 0;
+                    String bodyText = pageBody.toString().trim();
+                    if (!bodyText.isEmpty()) {
+                        pages.add(bodyText);
                     }
+                    String movedTitle = lastLine;
+                    cur.setLength(0);
+                    cur.append(movedTitle).append("\n\n");
+                    curLen = movedTitle.length() + 2;
                 } else {
                     pages.add(curText);
                     cur.setLength(0);
