@@ -1864,21 +1864,30 @@ function syncLogin() {
             //   改为两步法：先读旧 email，本次推送 email 非空才覆盖；为空则沿用旧值（COALESCE 语义，空值不抹镜像已有邮箱）。
             $incomingEmail = (string)($user['email'] ?? '');
             $oldEmail = '';
-            $sel = $db->prepare("SELECT email FROM users WHERE player_name = :selName");
+            $oldRegisterTime = 0;
+            $oldPoints = 0;
+            $sel = $db->prepare("SELECT email, register_time, points FROM users WHERE player_name = :selName");
             $sel->bindValue(':selName', $name, SQLITE3_TEXT);
             $sel->execute();
             $selRow = $sel->fetchArray(SQLITE3_ASSOC);
             if ($selRow) {
                 $oldEmail = (string)($selRow['email'] ?? '');
+                $oldRegisterTime = (int)($selRow['register_time'] ?? 0);
+                $oldPoints = (int)($selRow['points'] ?? 0);
             }
             $finalEmail = ($incomingEmail !== '') ? $incomingEmail : $oldEmail;
+            // ★ 125 续15m（数据误改事故止血，2026-11-20）：register_time / points 同 email 范式 COALESCE——
+            //   Java 全量推送时若这两项为 0（镜像本就不存权威值），不得把 PHP 镜像已有值抹成 0/刷成"推送那一刻"。
+            //   拉回值 > 0 才覆盖；为 0 则沿用旧值。
+            $finalRegisterTime = ($registerTime > 0) ? $registerTime : $oldRegisterTime;
+            $finalPoints = ((int)($user['points'] ?? 0) > 0) ? (int)($user['points']) : $oldPoints;
 
             $stmt = $db->prepare("INSERT OR REPLACE INTO users (player_name, register_time, last_login_time, email, points, gift_stage, total_online_time, credit_score) VALUES (:name, :rt, :lt, :email, :pts, :gs, :tot, :cs)");
             $stmt->bindValue(':name', $name, SQLITE3_TEXT);
-            $stmt->bindValue(':rt', $registerTime, SQLITE3_INTEGER);
+            $stmt->bindValue(':rt', $finalRegisterTime, SQLITE3_INTEGER);
             $stmt->bindValue(':lt', $lastLoginTime, SQLITE3_INTEGER);
             $stmt->bindValue(':email', $finalEmail, SQLITE3_TEXT);
-            $stmt->bindValue(':pts', (int)($user['points'] ?? 0), SQLITE3_INTEGER);
+            $stmt->bindValue(':pts', $finalPoints, SQLITE3_INTEGER);
             $stmt->bindValue(':gs', (int)($user['gift_stage'] ?? 0), SQLITE3_INTEGER);
             $stmt->bindValue(':tot', (int)($user['total_online_time'] ?? 0), SQLITE3_INTEGER);
             $stmt->bindValue(':cs', (int)($user['credit_score'] ?? 100), SQLITE3_INTEGER);
