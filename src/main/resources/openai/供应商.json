@@ -170,7 +170,8 @@
       "通用": {
         "新版": "https://moma.cmecloud.cn/v1",
         "旧版": "https://zhenze-huhehaote.cmecloud.cn/v1",
-        "VIP": "https://vip.moma.cmecloud.cn/v1"
+        "VIP": "https://vip.moma.cmecloud.cn/v1",
+        "moma自服务":"https://moma.cmecloud.cn/cmt"
       },
       "coding-plan": {
         "呼和浩特": "https://zhenze-huhehaote.cmecloud.cn/api/coding/v1",
