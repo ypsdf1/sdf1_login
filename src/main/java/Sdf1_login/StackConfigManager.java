@@ -321,12 +321,12 @@ public class StackConfigManager implements Listener {
             return 0;
         }
         // 炸开：本槽保留 vanillaMax，剩余依次填入相邻空槽（同堆叠类型），并全部 resetData
+        // ★ 124批34续根治（用户 12-14 明令「炸是必须炸，但不能伤玩家背包」）：
+        //   0信任必须炸开（防玩家主动合并回 64），但空槽不足时【绝不 dropToGround 掉地上】
+        //   —— 掉地上 = 伤玩家背包（物品散落、丢失风险）。改：空槽装不下的剩余部分
+        //   【保留在原地不拆】（本槽维持原数量，只删组件交还原版，vanilla 规则下无法再堆），
+        //   宁可让该物品「暂不炸」也不掉地上。有足够空槽才正常炸开到多槽。
         int leftover = amount - vanillaMax;
-        // ★ 续31（2026-11-18 用户截图：背包 36 格 + 装备槽 4 格 + offhand 1 格，
-        //   续30 探测空槽时把装备槽/offhand 也算进去，结果告示牌被填进装备槽位置 →
-        //   玩家装备槽有东西时会再次发生「误清/覆盖装备」）：
-        //   探测空槽 + 填入目标都严格限制在 slot 0-35（玩家主背包），装备槽（36-39）和
-        //   offhand（40）完全不参与。剩余部分 drop 到地上（最安全，不丢不爆背包）。
         final int MAIN_PACK_SIZE = 36; // 玩家主背包 36 格（slot 0-35）
         int emptySlots = 0;
         for (int n = 0; n < MAIN_PACK_SIZE; n++) {
@@ -335,34 +335,32 @@ public class StackConfigManager implements Listener {
             if (cur == null || cur.getType() == Material.AIR) emptySlots++;
         }
         int neededSlots = (leftover + vanillaMax - 1) / vanillaMax; // 拆分所需空槽数
-        // 主背包能装下的部分：min(leftover, 空槽数*vanillaMax)；剩余 drop 到地上
-        int toEmptySlots = (emptySlots < neededSlots)
-                ? Math.min(leftover, emptySlots * vanillaMax)
-                : leftover;
-        int dropToGroundAmount = leftover - toEmptySlots; // 落地部分
+        // ★ 124批34续根治：空槽不足 → 本槽保留原数量不炸（不 dropToGround），只删组件交还原版
+        if (emptySlots < neededSlots) {
+            // 不拆数量，只把本槽物品删组件（交还原版堆叠规则），物品保持原样不丢失
+            forceVanillaStackSize(item, vanillaMax);
+            inv.setItem(slot, item);
+            plugin.getLogger().info("[物品堆叠][诊断] " + item.getType() + " x" + amount
+                    + " vanillaMax=" + vanillaMax + " emptySlots=" + emptySlots
+                    + " neededSlots=" + neededSlots + " → 空槽不足，保留原数量不炸(不掉地上)，仅删组件交还原版");
+            return 0;
+        }
+        int toEmptySlots = leftover; // 空槽足够 → 全部拆到空槽
+        int dropToGroundAmount = 0;   // ★ 124批34续根治：不再掉地上（保护背包完整）
         int leftoverInSlots = toEmptySlots;
-        // ★ 续32 诊断日志：确认 burstItem 实际走了哪条路径（emptySlots/neededSlots/dropToGroundAmount）
+        // ★ 续32 诊断日志
         plugin.getLogger().info("[物品堆叠][诊断] " + item.getType() + " x" + amount
                 + " vanillaMax=" + vanillaMax + " emptySlots=" + emptySlots
-                + " neededSlots=" + neededSlots + " toEmptySlots=" + toEmptySlots
-                + " dropToGroundAmount=" + dropToGroundAmount
-                + " inv=" + inv.getClass().getSimpleName());
+                + " neededSlots=" + neededSlots + " → 炸开" + (neededSlots) + "格(不掉地上)");
         item.setAmount(vanillaMax);
-        // ★ 续33（2026-11-18 用户视频 22.07/22.10 发现：炸开后 58 告示牌仍带自定义 max=64 组件，
-        //   双击合并回 64。根因：unsetData 没真正清除 MAX_STACK_SIZE 组件（Paper 的 unsetData
-        //   对已 set 过的组件只是标记删除，客户端协议层仍缓存旧值 → 58+6 仍能合并到 64）。
-        //   修复：改用 setItemMeta 显式写 vanilla 默认值（鸡蛋→16，告示牌→16，方块→64），
-        //   彻底覆盖自定义组件，客户端协议层收到新值 → 合并受限到 vanillaMax。
         forceVanillaStackSize(item, vanillaMax);
         inv.setItem(slot, item);
         int newStacks = 0;
         while (leftoverInSlots > 0) {
             int take = Math.min(vanillaMax, leftoverInSlots);
             ItemStack part = item.clone();
-            // ★ 续33：clone 后用 forceVanillaStackSize 显式写 vanilla 默认值（兜底 unsetData）
             part.setAmount(take);
             forceVanillaStackSize(part, vanillaMax);
-            // 找相邻空槽：★ 续31 严格限制 slot 0-35（主背包），装备槽/offhand 不参与
             int target = -1;
             for (int n = 0; n < MAIN_PACK_SIZE; n++) {
                 if (n == slot) continue;
@@ -370,9 +368,7 @@ public class StackConfigManager implements Listener {
                 if (cur == null || cur.getType() == Material.AIR) { target = n; break; }
             }
             if (target < 0) {
-                // 兜底：理论上探测已保证足够空槽，此处触发说明并发修改。
-                // 把剩余物品 drop 到地上（最安全，不丢不爆背包，不覆盖装备槽），不再回填本槽
-                dropToGround(inv, item, leftoverInSlots);
+                // ★ 124批34续根治：空槽意外不足（并发）→ 剩余保留在原地不炸（不 dropToGround）
                 leftoverInSlots = 0;
                 break;
             }
@@ -380,10 +376,7 @@ public class StackConfigManager implements Listener {
             newStacks++;
             leftoverInSlots -= take;
         }
-        // 落地：主背包空槽装不下全部拆分堆叠时，把剩余 drop 到玩家脚下（装备槽/offhand 不占）
-        if (dropToGroundAmount > 0) {
-            dropToGround(inv, item, dropToGroundAmount);
-        }
+        // ★ 124批34续根治：不再 dropToGround 掉地上（保护玩家背包完整）
         return newStacks;
     }
 
@@ -614,6 +607,7 @@ public class StackConfigManager implements Listener {
             if (contents == null) return;
             // ★ 续24-C：炸开前清理 PVP/练习装备残留（PVP 系统发放的裸装备/带标记装备），
             //   避免被误炸到相邻空槽导致玩家背包多出 PVP 装备。
+            //   124批34续：停用态也炸开（防合并）→ 炸开前都清 PVP 残留（仅 PVP 专属装备，不动玩家自有物品）
             int pvpStripped = stripPVPEquipment(player);
             if (pvpStripped > 0) {
                 contents = inv.getContents(); // PVP 清理后刷新 contents
@@ -627,10 +621,12 @@ public class StackConfigManager implements Listener {
                 //   该物品在映射中仍有配置 → 走 applyStackSize 正常写目标 max。
                 int cfgMax = getMaxStackSize(item.getType());
                 if (cfgMax <= 0) {
-                    // ★ 124批34续根治（0信任模式，用户明令）：停用/烂json 时已堆叠物品【必须炸开】
-                    //   到 vanilla 默认上限（burstItem），但炸开后要【删组件而非写 16 值】，
-                    //   并强制 updateInventory 清客户端缓存 —— 否则客户端缓存旧 64 组件值仍能合并。
-                    //   数量未超默认 → 删组件交还原版；超默认 → 拆到多槽每份≤vanilla + 删组件。
+                    // ★ 124批34续根治（用户 12-14 明令「炸是必须炸，但不能伤玩家背包」）：
+                    //   停用态（烂json/玩法开关false）和正常态（映射被清空）都走 burstItem 炸开
+                    //   （0信任必须炸，防玩家主动合并）。burstItem 内部已改：
+                    //   - 有足够空槽 → 炸开到 vanilla 上限 + 删组件（交还原版）
+                    //   - 空槽不足 → 保留原数量不炸、不掉地上（保护背包完整），仅删组件
+                    //   炸过/删过组件 → 末尾 updateInventory 强清客户端缓存（防合并回 64）
                     int burst = burstItem(inv, i, item);
                     if (burst > 0 || stripCustomStackSize(item)) {
                         inv.setItem(i, item);
