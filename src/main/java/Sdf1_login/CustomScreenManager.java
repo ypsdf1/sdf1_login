@@ -360,6 +360,8 @@ public class CustomScreenManager implements Listener {
      * 2. 正文先去 markdown 标记（#、**、__、*、`、>、```），保留文字；
      * 3. 封页 = 标题 + 正文前 ~350 字（避免一页只有一句话的稀疏感）；
      * 4. 正文按「段落 + 贪心填充」分页：尽量写满 ~380 字符，段落放不下则找语义边界截断。
+     * ★ 125 续15l-7f 修复：fileName 可能是回执路径（用户协议/签收回执/2111.md），
+     *   封页标题改用协议内容第一行（如「草原探险服务器玩家用户协议」）而非回执文件名。
      */
     private ItemStack createBookItem(String content, String fileName) {
         org.bukkit.inventory.ItemStack book = new org.bukkit.inventory.ItemStack(Material.WRITTEN_BOOK, 1);
@@ -368,10 +370,19 @@ public class CustomScreenManager implements Listener {
             return book;
         }
         org.bukkit.inventory.meta.BookMeta bookMeta = (org.bukkit.inventory.meta.BookMeta) meta;
-        bookMeta.setTitle("§6" + new File(fileName).getName());
+
+        // ★ 15l-7f：封页标题 = 协议内容第一行（trim 后非空），兜底 fileName
+        String firstLine = "";
+        for (String line : content.split("\\n")) {
+            String t = line.trim();
+            if (!t.isEmpty()) { firstLine = t; break; }
+        }
+        String displayTitle = firstLine.isEmpty() ? new File(fileName).getName() : firstLine;
+
+        bookMeta.setTitle("§6" + displayTitle);
         bookMeta.setAuthor("Sdf1_login");
 
-        String titleLine = new File(fileName).getName();
+        String titleLine = displayTitle;
         String body = content == null ? "" : content.trim();
 
         // 正文按行规整：去 markdown 残留、压缩空行
@@ -397,7 +408,6 @@ public class CustomScreenManager implements Listener {
             for (int i = 0; i < paragraphs.length; i++) {
                 String p = paragraphs[i];
                 if (p.isEmpty()) {
-                    // 空行：若当前页已有一定内容，保留为段落分隔；否则忽略
                     if (page.length() > 60) page.append("\n");
                     continue;
                 }
@@ -428,19 +438,26 @@ public class CustomScreenManager implements Listener {
                 // 整段放不进：在「当前页 + 段落」里找语义边界截断
                 String candidate = page.toString() + "\n" + p;
                 int cut = findSemanticCut(candidate, 380);
-                String firstHalf = candidate.substring(0, cut).trim();
-                String secondHalf = candidate.substring(cut).trim();
+                // ★ 15l-7f 修复：不 trim，保留语义边界（。！？；\n）在页内，避免吃掉前面整段
+                String firstHalf = candidate.substring(0, cut);
+                String secondHalf = candidate.substring(cut);
+                // 去掉末尾空白（但不影响中间内容）
+                while (firstHalf.endsWith("\n") || firstHalf.endsWith(" ")) firstHalf = firstHalf.substring(0, firstHalf.length() - 1);
+                while (secondHalf.startsWith("\n") || secondHalf.startsWith(" ")) secondHalf = secondTail(secondHalf);
                 pages.add(firstHalf);
                 page = new StringBuilder(secondHalf);
 
                 // 若剩余段仍超页，继续按语义截断或按句拆
                 while (page.length() > 380) {
                     int nextCut = findSemanticCut(page.toString(), 380);
-                    pages.add(page.substring(0, nextCut).trim());
-                    page = new StringBuilder(page.substring(nextCut).trim());
+                    String chunk = page.substring(0, nextCut);
+                    String remain = page.substring(nextCut);
+                    while (chunk.endsWith("\n") || chunk.endsWith(" ")) chunk = chunk.substring(0, chunk.length() - 1);
+                    while (remain.startsWith("\n") || remain.startsWith(" ")) remain = secondTail(remain);
+                    pages.add(chunk);
+                    page = new StringBuilder(remain);
                 }
                 if (page.length() == 0 && i + 1 < paragraphs.length) {
-                    // 本页被切空了，把剩余段落继续装进新页（外层循环会处理）
                     continue;
                 }
             }
@@ -462,6 +479,13 @@ public class CustomScreenManager implements Listener {
         bookMeta.setPages(pages);
         book.setItemMeta(meta);
         return book;
+    }
+
+    /** 从尾部去掉空白字符（保留内容）。 */
+    private static String secondTail(String s) {
+        int end = s.length();
+        while (end > 0 && (s.charAt(end - 1) == '\n' || s.charAt(end - 1) == ' ')) end--;
+        return s.substring(0, end);
     }
 
     /**
