@@ -323,11 +323,11 @@ public class CustomScreenManager implements Listener {
         // 拒签进二次确认 GUI（同为 ASCII 标题）。
         org.bukkit.inventory.Inventory gui = Bukkit.createInventory(null, 9, "AGREEMENT_SIGN");
 
-        // slot 3: 查看协议原文（写字板，点击打开书读全文）★ 125 续15d
-        // 基岩版此前只有 签收/拒签 两按钮，无法查看协议原文（问题1）。加此入口，
-        // 且签收被 readAgreement 门控——必须先点它查看原文，才能签收（知情同意强制层）。
-        ItemStack readItem = new ItemStack(Material.BOOK, 1);
-        readItem.setItemMeta(buildMeta(Material.BOOK, "§e§l📖 查看协议原文", "点击打开协议全文，阅读后再签收。未查看原文无法签收。"));
+        // slot 3: 查看协议原文（书写/成书，点击打开书读全文）★ 125 续15l-5
+        // Paper 26.3 里 Material.BOOK 的 ItemMeta 不是 BookMeta（新 NBT 体系），instanceof 恒 false。
+        // 改用 Material.WRITTEN_BOOK（同 WebManager 小票范式）强转 BookMeta + Player.openBook。
+        ItemStack readItem = new ItemStack(Material.WRITTEN_BOOK, 1);
+        readItem.setItemMeta(buildMeta(Material.WRITTEN_BOOK, "§e§l📖 查看协议原文", "点击打开协议全文，阅读后再签收。未查看原文无法签收。"));
         gui.setItem(3, readItem);
 
         // slot 4: 签收（绿）
@@ -347,14 +347,13 @@ public class CustomScreenManager implements Listener {
 
     /**
      * 创建书与笔（含完整协议内容）。
-     * ★ 125 续15l-4 分页优化：
-     * 1. 封页 = 标题页 + 正文首段（避免一页只有一句话的稀疏感）；
-     * 2. 按「语义边界」分页：优先在中文句号/问号/叹号/分号/段落/章节标题处换页，
-     *    避免一句被拦腰切断；
-     * 3. 单页尽量写满 ~380 字符，末尾页过短并入上一页。
+     * ★ 125 续15l-5 分页优化（Material.WRITTEN_BOOK + 封页补肉 + 语义分页）：
+     * 1. 使用 Material.WRITTEN_BOOK（同 WebManager 小票范式），BookMeta 强转 + Player.openBook 正常；
+     * 2. 封页 = 标题 + 正文首段（避免一页只有一句话的稀疏感）；
+     * 3. 按「语义边界」分页，单页尽量写满 ~380 字符，末尾页过短并入上一页。
      */
     private ItemStack createBookItem(String content, String fileName) {
-        org.bukkit.inventory.ItemStack book = new org.bukkit.inventory.ItemStack(Material.BOOK, 1);
+        org.bukkit.inventory.ItemStack book = new org.bukkit.inventory.ItemStack(Material.WRITTEN_BOOK, 1);
         org.bukkit.inventory.meta.ItemMeta meta = book.getItemMeta();
         if (!(meta instanceof org.bukkit.inventory.meta.BookMeta)) {
             return book;
@@ -376,7 +375,7 @@ public class CustomScreenManager implements Listener {
 
         java.util.List<String> pages = new java.util.ArrayList<>();
 
-        // ★ 15l-4 封页补肉：把标题和正文第一段合在封页，避免封页太空
+        // ★ 15l-5 封页补肉：把标题和正文第一段合在封页，避免封页太空
         String cover = titleLine;
         if (!body.isEmpty()) {
             String firstPara = firstNonEmptyParagraph(body);
@@ -557,8 +556,8 @@ public class CustomScreenManager implements Listener {
         e.setCancelled(true); // 默认取消，防止玩家拿走 GUI 物品
 
         // slot 3: 查看协议原文 ★ 125 续15d（知情同意门控入口）
-        if (slot == 3 && clicked != null && clicked.getType() == Material.BOOK) {
-            // 打开书写全文，标记"已查看原文"（签收前置条件）
+        if (slot == 3 && clicked != null && clicked.getType() == Material.WRITTEN_BOOK) {
+            // 打开书写全文，标记“已查看原文”（签收前置条件）
             readAgreement.add(p.getUniqueId());
             try {
                 org.bukkit.inventory.meta.ItemMeta rawMeta = createBookItem(ps.content, new File(ps.pendingFile).getName()).getItemMeta();
@@ -594,7 +593,7 @@ public class CustomScreenManager implements Listener {
     private String getSignatureFromGUI(org.bukkit.inventory.Inventory gui) {
         // 签名从书（slot 3）的 lore 读取
         ItemStack book = gui.getItem(3);
-        if (book == null || book.getType() != Material.BOOK) return "";
+        if (book == null || book.getType() != Material.WRITTEN_BOOK) return "";
         org.bukkit.inventory.meta.ItemMeta meta = book.getItemMeta();
         if (meta == null) return "";
         java.util.List<Component> lore = meta.lore();
@@ -1032,7 +1031,7 @@ public class CustomScreenManager implements Listener {
                 // 拒签：二次确认 GUI
                 showDenyConfirmGUI(p, ps);
                 p.closeInventory();
-            } else if (slot == 3 && clicked != null && clicked.getType() == Material.BOOK) {
+            } else if (slot == 3 && clicked != null && clicked.getType() == Material.WRITTEN_BOOK) {
                 // 点书 → 提示玩家右键写入签名
                 p.sendMessage(Component.text("§e右键书 → 填写您的游戏ID作为签名 → 关闭书本"));
                 p.sendMessage(Component.text("§7填写后关闭书本，再点绿色按钮签收"));

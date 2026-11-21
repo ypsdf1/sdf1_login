@@ -127,13 +127,24 @@ public class DenyListManager {
             if (p == null) continue;
             p = p.trim().toLowerCase(Locale.ROOT);
             if (p.isEmpty()) continue;
-            // 说明性文本通常包含中文或空格；纯用户名/通配模式（如 steve_*）不含空格
-            if (p.contains(" ") || p.contains("年") || p.contains("月") || p.contains("封禁")) {
+            // 说明性文本通常包含中文、空格或“年/月/封禁”等关键词；
+            // 纯用户名/通配模式（如 steve_*、2111_*）不含空格/中文/关键词，全部保留。
+            if (p.contains(" ") || p.contains("年") || p.contains("月") || p.contains("封禁")
+                    || containsChinese(p)) {
                 continue;
             }
             clean.add(p);
         }
         return clean;
+    }
+
+    /** 是否包含中文（CJK 统一表意文字范围）。 */
+    private static boolean containsChinese(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) return true;
+        }
+        return false;
     }
 
     /** 读 用户协议/deny.json 的字符串数组（支持说明文本，自动过滤）。 */
