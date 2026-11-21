@@ -44,6 +44,7 @@ import java.util.regex.Pattern;
 public class CustomScreenManager implements Listener {
 
     private final JavaPlugin plugin;
+    private final DenyListManager denyListManager;
     private final Map<UUID, PendingSign> pendingSigs = new ConcurrentHashMap<>();
     private final Map<UUID, String> draftSignatures = new ConcurrentHashMap<>();
     // ★ 125 续15d 知情同意门控：记录"已点过查看协议原文"的玩家UUID。
@@ -65,6 +66,7 @@ public class CustomScreenManager implements Listener {
 
     public CustomScreenManager(JavaPlugin plugin) {
         this.plugin = plugin;
+        this.denyListManager = new DenyListManager(plugin);
         Bukkit.getPluginManager().registerEvents(this, plugin);
         plugin.getLogger().info("[自定义屏幕] 管理器已注册（用户协议 & 公告送达）");
     }
@@ -139,6 +141,17 @@ public class CustomScreenManager implements Listener {
      * 公告/自定义屏幕目录：按 玩家名.标题.md 匹配，签收回执 = 玩家名.标题.md。
      */
     private void checkAndShowPending(Player p) {
+        // ★ 125 续15l-2 拒签集合门禁：命中 用户协议/deny.json 或 ban/通配封禁.json 的玩家
+        //   不弹任何自定义屏幕，直接按正常拒签话术踢出（沿用 用户协议/action.json 的 denyAction，默认 kick）。
+        if (denyListManager != null && denyListManager.isDenied(p)) {
+            plugin.getLogger().info("[自定义屏幕] " + p.getName() + " 命中拒签集合（deny.json/通配封禁），不弹屏，直接踢出");
+            String deny = loadAgreementDenyAction();
+            kickByDenyAction(p, deny, false);
+            pendingSigs.remove(p.getUniqueId());
+            draftSignatures.remove(p.getUniqueId());
+            return;
+        }
+
         String name = p.getName();
 
         // 1. 扫描用户协议目录（全局协议：所有 .md 对所有玩家生效）
@@ -160,7 +173,9 @@ public class CustomScreenManager implements Listener {
             return; // 无待签收
         }
 
-        // 合并所有待签收文件
+        // ★ 125 续15l-1 签收顺序铁律：用户协议（agrFiles）严格优先于自定义通知（notiFiles）。
+        //   合并后取第一个未签收的作为主弹窗；agrFiles 已排前，故玩家先签用户协议，
+        //   签完 handleAccept 会重新调用 checkAndShowPending 自动弹出剩余的自定义通知。
         String[] all = new String[agrFiles.length + notiFiles.length];
         System.arraycopy(agrFiles, 0, all, 0, agrFiles.length);
         System.arraycopy(notiFiles, 0, all, agrFiles.length, notiFiles.length);
@@ -332,44 +347,148 @@ public class CustomScreenManager implements Listener {
 
     /**
      * 创建书与笔（含完整协议内容）。
+     * ★ 125 续15l-1 分页优化：
+     * 1. 封页 = 标题页（文件名/书名），正文从第 1 页起；
+     * 2. 按「语义边界」分页：优先在中文句号/问号/叹号/分号/段落/章节标题处换页，
+     *    避免一句被拦腰切断；
+     * 3. 单页尽量写满 ~380 字符，不再一页只放一句话（解决第1页太空、总页数过多的问题）。
      */
     private ItemStack createBookItem(String content, String fileName) {
         org.bukkit.inventory.ItemStack book = new org.bukkit.inventory.ItemStack(Material.BOOK, 1);
         org.bukkit.inventory.meta.ItemMeta meta = book.getItemMeta();
-        if (meta instanceof org.bukkit.inventory.meta.BookMeta) {
-            org.bukkit.inventory.meta.BookMeta bookMeta = (org.bukkit.inventory.meta.BookMeta) meta;
-            bookMeta.setTitle("§6" + new File(fileName).getName());
-            bookMeta.setAuthor("Sdf1_login");
-            // 将协议内容分块写入（每页最多 387 字符）
-            java.util.List<String> pages = new java.util.ArrayList<>();
-            String[] lines = content.split("\\n");
+        if (!(meta instanceof org.bukkit.inventory.meta.BookMeta)) {
+            return book;
+        }
+        org.bukkit.inventory.meta.BookMeta bookMeta = (org.bukkit.inventory.meta.BookMeta) meta;
+        bookMeta.setTitle("§6" + new File(fileName).getName());
+        bookMeta.setAuthor("Sdf1_login");
+
+        String titleLine = new File(fileName).getName();
+        String body = content == null ? "" : content.trim();
+
+        // 正文按行规整：去 markdown 残留、压缩空行
+        body = body
+                .replace("**", "")
+                .replace("__", "")
+                .replace("*", "")
+                .replaceAll("(?m)^\\s*[-*+]\\s*", "• ")
+                .replaceAll("\\n{3,}", "\n\n");
+
+        java.util.List<String> pages = new java.util.ArrayList<>();
+        pages.add(titleLine); // 封页
+
+        if (!body.isEmpty()) {
+            String[] paragraphs = body.split("\\n");
             StringBuilder page = new StringBuilder();
-            for (int i = 0; i < lines.length; i++) {
-                if (page.length() + lines[i].length() > 387) {
-                    if (page.length() > 0) {
-                        pages.add(page.toString());
+            for (int i = 0; i < paragraphs.length; i++) {
+                String p = paragraphs[i];
+                if (p.isEmpty()) {
+                    // 空行：若当前页已有一定内容，保留为段落分隔；否则忽略
+                    if (page.length() > 60) page.append("\n");
+                    continue;
+                }
+
+                // 单段超长 → 按句拆
+                if (p.length() > 380) {
+                    java.util.List<String> sentences = splitSentences(p);
+                    for (String s : sentences) {
+                        if (page.length() + s.length() + 1 > 380 && page.length() > 0) {
+                            pages.add(page.toString().trim());
+                            page = new StringBuilder();
+                        }
+                        page.append(s);
+                    }
+                    continue;
+                }
+
+                // 当前行加入是否超页
+                if (page.length() + p.length() + 1 > 380) {
+                    // 超页前优先在语义边界（。！？；、章节标题）处截断
+                    int cut = findSemanticCut(page.toString(), 380);
+                    if (cut > 0) {
+                        pages.add(page.substring(0, cut).trim());
+                        page = new StringBuilder(page.substring(cut).trim());
+                    }
+                    if (page.length() + p.length() + 1 > 380) {
+                        pages.add(page.toString().trim());
                         page = new StringBuilder();
                     }
-                    if (lines[i].length() > 387) {
-                        // 超长行拆分
-                        for (int j = 0; j < lines[i].length(); j += 387) {
-                            int end = Math.min(j + 387, lines[i].length());
-                            pages.add(lines[i].substring(j, end));
-                        }
-                    } else {
-                        page.append(lines[i]).append("\n");
-                    }
-                } else {
-                    page.append(lines[i]).append("\n");
                 }
+                page.append(p);
             }
             if (page.length() > 0) {
-                pages.add(page.toString());
+                pages.add(page.toString().trim());
             }
-            bookMeta.setPages(pages);
-            book.setItemMeta(meta);
         }
+
+        // 末尾页若过短（<20 字），并入上一页，避免孤页
+        if (pages.size() > 2) {
+            String last = pages.get(pages.size() - 1);
+            String prev = pages.get(pages.size() - 2);
+            if (last.length() < 20 && (prev.length() + last.length() + 1) <= 380) {
+                pages.set(pages.size() - 2, prev + "\n" + last);
+                pages.remove(pages.size() - 1);
+            }
+        }
+
+        bookMeta.setPages(pages);
+        book.setItemMeta(meta);
         return book;
+    }
+
+    /** 把一段文字按中文/英文句界拆成短句列表。 */
+    private java.util.List<String> splitSentences(String text) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String t = text.trim();
+        int last = 0;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c == '。' || c == '！' || c == '？' || c == '；' || c == '.' || c == '!' || c == '?' || c == ';') {
+                String s = t.substring(last, i + 1).trim();
+                if (!s.isEmpty()) out.add(s);
+                last = i + 1;
+            }
+        }
+        if (last < t.length()) {
+            String tail = t.substring(last).trim();
+            if (!tail.isEmpty()) out.add(tail);
+        }
+        return out;
+    }
+
+    /** 在 limit 以内找最佳语义截断点（。！？；、章节号、行首）。 */
+    private int findSemanticCut(String s, int limit) {
+        if (s.length() <= limit) return s.length();
+        int best = -1;
+        for (int i = s.length() - 1; i >= 0; i--) {
+            char c = s.charAt(i);
+            if (c == '。' || c == '！' || c == '？' || c == '；' || c == '\n') {
+                best = i + 1;
+                break;
+            }
+            if ((c == '1' || c == '2' || c == '3' || c == '4' || c == '5'
+                    || c == '6' || c == '7' || c == '8' || c == '9')) {
+                String rest = s.substring(i + 1, Math.min(i + 3, s.length()));
+                if (rest.startsWith("、") || rest.startsWith(" ") || rest.startsWith("．")) {
+                    best = i + 1;
+                    break;
+                }
+            }
+            if (i < limit && c == '\n') {
+                best = i + 1;
+            }
+        }
+        if (best <= 0 || best > limit) {
+            // 找不到语义边界，退化为按空格/逗号切
+            for (int i = s.length() - 1; i >= 0; i--) {
+                if (s.charAt(i) == ' ' || s.charAt(i) == '，' || s.charAt(i) == ',' || s.charAt(i) == '、') {
+                    best = i + 1;
+                    break;
+                }
+            }
+        }
+        if (best <= 0 || best > limit) best = limit;
+        return best;
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
@@ -935,6 +1054,18 @@ public class CustomScreenManager implements Listener {
         cleanupUI(p);
         pendingSigs.remove(p.getUniqueId());
         draftSignatures.remove(p.getUniqueId());
+
+        // ★ 125 续15l-1 签收顺序铁律：用户协议签完后立即重查剩余待签项（通常是自定义通知）。
+        //   若还有未签协议/通知 → 延迟 1 秒自动弹出下一个；若已无 → 静默结束。
+        //   这样玩家先签用户协议，签完自动进入自定义通知，不会漏签。
+        plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+            if (!p.isOnline()) return;
+            try {
+                checkAndShowPending(p);
+            } catch (Exception ex) {
+                plugin.getLogger().warning("[自定义屏幕] " + p.getName() + " 签收后自动重弹异常: " + ex.getMessage());
+            }
+        }, 20L);
     }
 
     /**
@@ -1091,6 +1222,9 @@ public class CustomScreenManager implements Listener {
                         : "您已拒签用户协议，已被封禁 1 年。如有疑问请联系管理员。",
                     java.time.Duration.ofDays(365), "Sdf1_login", false);
                 plugin.getLogger().info("[自定义屏幕] " + p.getName() + " 已封禁 1 年（ban）");
+                if (denyListManager != null) {
+                    denyListManager.addDeny(p.getName(), "action.json 拒签动作=ban");
+                }
                 break;
             case "banip":
                 String ip = p.getAddress() != null ? p.getAddress().getAddress().getHostAddress() : "";
@@ -1102,6 +1236,9 @@ public class CustomScreenManager implements Listener {
                         p.banIp(ip, java.time.Duration.ofDays(365), "Sdf1_login", false);
                     } catch (Exception ignored) {}
                     plugin.getLogger().info("[自定义屏幕] " + p.getName() + " IP " + ip + " 已封禁 1 年（banip）");
+                    if (denyListManager != null) {
+                        denyListManager.addDeny(p.getName(), "action.json 拒签动作=banip");
+                    }
                 } else {
                     p.kick(Component.text("IP 获取失败，请重新登录并拒签。"));
                 }
@@ -1113,6 +1250,46 @@ public class CustomScreenManager implements Listener {
                 p.kick(Component.text(jsonBlockSource
                         ? "您已拒签该通知，已被踢出服务器（拒签动作未识别，已执行保底踢出）。如有疑问请联系管理员。"
                         : "您已拒签用户协议，已被踢出服务器（拒签动作未识别，已执行保底踢出）。如有疑问请联系管理员。"));
+                break;
+        }
+    }
+
+    /**
+     * 读取 用户协议/action.json 的 deny 值（默认 kick）。
+     */
+    private String loadAgreementDenyAction() {
+        try {
+            File f = new File(plugin.getDataFolder(), AGREEMENT_DIR + "/action.json");
+            if (f.exists()) {
+                String raw = new String(Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                ActionConfig cfg = new ActionConfig();
+                parseJsonConfig(raw, cfg);
+                if (cfg.denyAction != null && !cfg.denyAction.isEmpty()) {
+                    return cfg.denyAction;
+                }
+            }
+        } catch (Exception ignored) {}
+        return "kick";
+    }
+
+    /**
+     * 按指定 deny 动作踢出玩家（用于拒签集合门禁命中场景）。
+     */
+    private void kickByDenyAction(Player p, String action, boolean jsonBlockSource) {
+        action = normalizeAction(action);
+        String msg = "您已被列入拒签集合，无法进入服务器。如有疑问请联系管理员。";
+        switch (action) {
+            case "del":
+                Main main = (Main) plugin;
+                try {
+                    if (main.getDb() != null) main.getDb().deleteUser(p.getName());
+                    main.markDeletedByDeny(p.getName());
+                } catch (Exception ignored) {}
+                p.kick(Component.text(msg));
+                break;
+            case "kick":
+            default:
+                p.kick(Component.text(msg));
                 break;
         }
     }

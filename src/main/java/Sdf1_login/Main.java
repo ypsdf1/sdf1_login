@@ -237,6 +237,8 @@ public class Main extends JavaPlugin
     private ShopManager shopManager; //商店
     private CustomScreenManager customScreenManager; //用户协议 & 公告送达（第125批）
     private RulesCLIManager rulesCLIManager; //用户协议查看 /rules（125续15g CLI+GUI 双通道）
+    private DenyListManager denyListManager; //用户协议拒签集合（125续15l-2）
+    private WildcardBanManager wildcardBanManager; //通配封禁监听（125续15l-3）
     // ★ 交易记录独立库（2026-10-11 任务5：正常商店订单/二手订单/玩家出售偏好）
     private TradeLogManager tradeLog;
 
@@ -521,6 +523,10 @@ public class Main extends JavaPlugin
         customScreenManager = new CustomScreenManager(this);
         // 125 续15g：/rules 双通道（CLI + GUI，书与笔展示已签协议原文）
         rulesCLIManager = new RulesCLIManager(this);
+        // 125 续15l-2：用户协议拒签集合（deny.json + ban/通配封禁.json 懒重载）
+        denyListManager = new DenyListManager(this);
+        // 125 续15l-3：通配封禁监听（ban steve_* 等记录到 ban/通配封禁.json）
+        wildcardBanManager = new WildcardBanManager(this);
         // shopManager.loadCategories();  // 构造器内已调用，此处重复
 
         getServer().getPluginManager()
@@ -3173,6 +3179,15 @@ public class Main extends JavaPlugin
             return;
         }
 
+        // ===== 125 续15l-3 通配封禁检查：ban steve_* 记录后，玩家进入先匹配则退回 =====
+        if (wildcardBanManager != null && wildcardBanManager.isWildcardBanned(p)) {
+            e.setJoinMessage(null);
+            p.kickPlayer("§c§l[通配封禁] §f您命中通配封禁记录（如 steve_*），无法进入服务器。\n"
+                    + "§7如封禁已到期，请联系管理员刷新 ban/通配封禁.json 或稍后重试。");
+            getLogger().info("[通配封禁] 玩家 " + name + " 命中通配封禁，已被退回");
+            return;
+        }
+
         // ===== 非法URL/非法域名用户名拦截（最高优先级） =====
         if (chatFilter != null && chatFilter.isEnabled()) {
             // 每次玩家加入时热重载非法域名后缀（支持热更新）
@@ -4860,6 +4875,12 @@ public class Main extends JavaPlugin
     private boolean guardVanillaBan(CommandSender sender,
                                     String rawCommand) {
         if (rawCommand == null || rawCommand.isEmpty()) return true;
+
+        // ★ 125 续15l-3 通配封禁优先拦截：ban steve_* 等含 * 的目标直接记录，不交还原版
+        if (wildcardBanManager != null && wildcardBanManager.guardWildcardBan(sender, rawCommand)) {
+            return false;
+        }
+
         String lower = rawCommand.toLowerCase();
         // 兼容 minecraft:ban / minecraft:ban-ip 形式
         if (lower.startsWith("minecraft:")) {
@@ -6336,6 +6357,9 @@ public class Main extends JavaPlugin
         String[] parts = rawCommand.split("\\s+");
         if (parts.length < 2) return;
         String target = parts[1];
+
+        // ★ 125 续15l-3：含通配符的目标由 guardVanillaBan 记录，这里不再延迟读 BanList 广播
+        if (target.contains("*")) return;
 
         // ★ 延迟2tick执行（等Vanilla ban完成后读取BanList）
         Bukkit.getScheduler().runTaskLater(this, () -> {
