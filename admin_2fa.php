@@ -149,8 +149,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // ★ 进度条/倒计时改用【服务器时钟】：
         //   手机时间不准时，用浏览器自身时钟画进度条会误导用户（看着还剩 20 秒，
         //   服务器那边其实已经翻到下一窗格了），所以以 PHP 渲染时刻为基准推进。
-        var srvBase = <?php echo time(); ?>;              // 页面渲染时的服务器 Unix 时间
-        var srvOff  = <?php echo (new DateTime('now'))->getOffset(); ?>; // 服务器时区偏移（秒）
+        var srvBase = <?php echo time(); ?>;              // 页面渲染时的服务器 Unix 时间（时区无关，全球统一）
+        // ★ 125 续15l-7l：服务器时区偏移锁定 Asia/Shanghai(+0800)=28800 秒，不再依赖 ini date.timezone。
+        //   历史 ini=PRC 时 getOffset() 也返回 28800，行为不变；但若某次环境 ini 漂成 UTC，
+        //   旧写法会让二验页"服务器时间"显示成 UTC（慢 8 小时）误导用户。锁死 +8 根治。
+        var srvOff  = 28800; // = 8*3600，服务器固定 Asia/Shanghai（CST）
         var t0 = Date.now();
         function srvNow() { return srvBase + Math.floor((Date.now() - t0) / 1000); }
         function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -163,8 +166,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             fill.style.width = (left / 30 * 100) + '%';
             var d = new Date((s + srvOff) * 1000);
             text.textContent = left + ' 秒后动态码刷新';
-            srvBox.textContent = '服务器时间 ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds())
-                               + '（与你手机差多少秒请自行比对）';
+            // ★ 125 续15l-7l：实时算「手机时钟 vs 服务器时钟」偏差并展示，二验失败时一眼定位。
+            //   手机本地 Unix 秒 = Math.floor(Date.now()/1000)；服务器 Unix 秒 = s。
+            //   手机比服务器快 → diff>0；慢 → diff<0。±90 秒内二验正常，超了才需校准手机时间。
+            var phoneUnix = Math.floor(Date.now() / 1000);
+            var diff = phoneUnix - s; // >0 手机快，<0 手机慢
+            var diffTxt = '（你的手机与服务器时钟基本一致）';
+            if (Math.abs(diff) >= 2) {
+                diffTxt = '（你的手机比服务器' + (diff > 0 ? '快' : '慢') + ' ' + Math.abs(diff) + ' 秒'
+                         + (Math.abs(diff) <= 90 ? '，二验容错内可正常通过' : '，已超出 ±90 秒容错，请到手机「设置→时间」开自动校准」')
+                         + '）';
+            }
+            srvBox.textContent = '服务器时间 ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds()) + diffTxt;
         }
         tick();
         setInterval(tick, 300);

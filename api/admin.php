@@ -1550,12 +1550,14 @@ function adminListUsersPaginated() {
                 $start = mktime(0, 0, 0, $month, $day, $year);
                 $end = mktime(0, 0, 0, $month, $day + 1, $year);
                 $dateRange = ['start' => $start, 'end' => $end];
-                $whereClause = "WHERE register_time >= :dateRegStart AND register_time < :dateRegEnd";
+                // ★ 15l-7l 双保险：register_time 历史混存 13 位毫秒，归一折算后再比
+                $whereClause = "WHERE (CASE WHEN register_time > 1000000000000 THEN FLOOR(register_time / 1000) ELSE register_time END) >= :dateRegStart AND (CASE WHEN register_time > 1000000000000 THEN FLOOR(register_time / 1000) ELSE register_time END) < :dateRegEnd";
             } elseif ($searchType === 'date' || $searchType === 'date_keyword') {
                 // 日期搜索：转换为时间戳范围（支持"今天""昨天"关键词）
                 $dateRange = parseSearchDate($search);
                 if ($dateRange) {
-                    $whereClause = "WHERE (last_login_time >= :dateStart AND last_login_time < :dateEnd) OR (register_time >= :dateStart AND register_time < :dateEnd)";
+                    // ★ 15l-7l 双保险：register_time/last_login_time 历史混存 13 位毫秒，归一折算后再比
+                    $whereClause = "WHERE (last_login_time >= :dateStart AND last_login_time < :dateEnd) OR ((CASE WHEN register_time > 1000000000000 THEN FLOOR(register_time / 1000) ELSE register_time END) >= :dateStart AND (CASE WHEN register_time > 1000000000000 THEN FLOOR(register_time / 1000) ELSE register_time END) < :dateEnd)";
                 } else {
                     // 日期解析失败，回退到模糊搜索
                     $searchType = 'name';
@@ -2433,7 +2435,12 @@ function adminGetStatsEx() {
         $todayCount = 0;
         try {
             $todayStart = strtotime('today');
-            $stmt = $db->prepare("SELECT COUNT(*) as cnt FROM users WHERE register_time >= :cutoff");
+            // ★ 125 续15l-7l（今日注册 607 事故根治）：caoyuanjava.users.register_time 历史混存
+            //   13 位毫秒值（旧版 sync.php 未归一时 Java 全量推送灌入）与 10 位秒值。
+            //   旧 SQL `register_time >= strtotime('today')`（10 位秒）会把全部 13 位毫秒值漏进来
+            //   （13 位 > 10 位必然成立）→ 误报"今日注册 607"。
+            //   归一：毫秒值 /1000 折算成秒再比，10 位秒值原样比，零值排除。
+            $stmt = $db->prepare("SELECT COUNT(*) as cnt FROM users WHERE (CASE WHEN register_time > 1000000000000 THEN FLOOR(register_time / 1000) ELSE register_time END) >= :cutoff AND register_time > 0");
             $stmt->bindValue(':cutoff', $todayStart, SQLITE3_INTEGER);
             $r = $stmt->execute();
             if ($r) { $row = $r->fetchArray(SQLITE3_ASSOC); $todayCount = (int)($row['cnt'] ?? 0); }
