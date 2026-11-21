@@ -4876,11 +4876,11 @@ public class Main extends JavaPlugin
                                     String rawCommand) {
         if (rawCommand == null || rawCommand.isEmpty()) return true;
 
-        // ★ 125 续15l-3 通配封禁优先拦截：ban steve_* 等含 * 的目标直接记录，不交还原版
+        // ★ 125 续15l-3/7c 通配封禁优先拦截：ban steve_* 等含 * 的目标由本管理器接管，
+        // 主号（去掉 *）同步进 MC banned-players，小号靠 通配封禁.json 兜底；
+        // 直接取消事件，不交还原版（原版会报 Unknown player）。
+        // 主号封禁后由 PlayerPreLoginEvent 路径统一广播 + PHP 同步，这里不再单独 broadcastBanWarning。
         if (wildcardBanManager != null && wildcardBanManager.guardWildcardBan(sender, rawCommand)) {
-            // 通配目标（含 *）：本管理器已把主号同步进 MC banned-players，
-            // 同时已写 ban/通配封禁.json。直接取消事件，不交还原版（原版会报 Unknown player）。
-            // 封禁广播由 PlayerPreLoginEvent 路径统一兜底，这里不再单独 broadcastBanWarning。
             return false;
         }
 
