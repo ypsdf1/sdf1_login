@@ -144,7 +144,7 @@ public class CustomScreenManager implements Listener {
         // ★ 125 续15l-2 拒签集合门禁：命中 用户协议/deny.json 或 ban/通配封禁.json 的玩家
         //   不弹任何自定义屏幕，直接按正常拒签话术踢出（沿用 用户协议/action.json 的 denyAction，默认 kick）。
         if (denyListManager != null && denyListManager.isDenied(p)) {
-            plugin.getLogger().info("[自定义屏幕] " + p.getName() + " 命中拒签集合（deny.json/通配封禁），不弹屏，直接踢出");
+            plugin.getLogger().info("[自定义屏幕] " + p.getName() + " 命中拒签名单（deny.json/通配封禁），不弹屏，直接踢出");
             String deny = loadAgreementDenyAction();
             kickByDenyAction(p, deny, false);
             pendingSigs.remove(p.getUniqueId());
@@ -347,11 +347,11 @@ public class CustomScreenManager implements Listener {
 
     /**
      * 创建书与笔（含完整协议内容）。
-     * ★ 125 续15l-1 分页优化：
-     * 1. 封页 = 标题页（文件名/书名），正文从第 1 页起；
+     * ★ 125 续15l-4 分页优化：
+     * 1. 封页 = 标题页 + 正文首段（避免一页只有一句话的稀疏感）；
      * 2. 按「语义边界」分页：优先在中文句号/问号/叹号/分号/段落/章节标题处换页，
      *    避免一句被拦腰切断；
-     * 3. 单页尽量写满 ~380 字符，不再一页只放一句话（解决第1页太空、总页数过多的问题）。
+     * 3. 单页尽量写满 ~380 字符，末尾页过短并入上一页。
      */
     private ItemStack createBookItem(String content, String fileName) {
         org.bukkit.inventory.ItemStack book = new org.bukkit.inventory.ItemStack(Material.BOOK, 1);
@@ -375,7 +375,27 @@ public class CustomScreenManager implements Listener {
                 .replaceAll("\\n{3,}", "\n\n");
 
         java.util.List<String> pages = new java.util.ArrayList<>();
-        pages.add(titleLine); // 封页
+
+        // ★ 15l-4 封页补肉：把标题和正文第一段合在封页，避免封页太空
+        String cover = titleLine;
+        if (!body.isEmpty()) {
+            String firstPara = firstNonEmptyParagraph(body);
+            int titleLen = titleLine.length();
+            if (!firstPara.isEmpty()) {
+                int target = 380 - titleLen - 2; // 封页目标字符数（扣除标题+换行）
+                int consumed = Math.min(firstPara.length(), target);
+                cover = titleLine + "\n\n" + firstPara.substring(0, Math.max(0, consumed));
+                int startIdx = body.indexOf(firstPara);
+                if (startIdx >= 0) {
+                    body = body.substring(startIdx + consumed);
+                } else {
+                    body = "";
+                }
+            }
+            pages.add(cover);
+        } else {
+            pages.add(cover);
+        }
 
         if (!body.isEmpty()) {
             String[] paragraphs = body.split("\\n");
@@ -434,6 +454,15 @@ public class CustomScreenManager implements Listener {
         bookMeta.setPages(pages);
         book.setItemMeta(meta);
         return book;
+    }
+
+    /** 取正文第一段（非空行/非空段落），用于封页补肉。 */
+    private String firstNonEmptyParagraph(String body) {
+        for (String line : body.split("\\n")) {
+            String p = line.trim();
+            if (!p.isEmpty()) return p;
+        }
+        return "";
     }
 
     /** 把一段文字按中文/英文句界拆成短句列表。 */
@@ -1274,10 +1303,11 @@ public class CustomScreenManager implements Listener {
 
     /**
      * 按指定 deny 动作踢出玩家（用于拒签集合门禁命中场景）。
+     * 文案最小化信息透露：不暴露“拒签集合/通配封禁”机制，只说“已拒签用户协议”。
      */
     private void kickByDenyAction(Player p, String action, boolean jsonBlockSource) {
         action = normalizeAction(action);
-        String msg = "您已被列入拒签集合，无法进入服务器。如有疑问请联系管理员。";
+        String msg = "您已拒签用户协议，无法进入服务器。如有疑问请联系管理员。";
         switch (action) {
             case "del":
                 Main main = (Main) plugin;

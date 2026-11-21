@@ -18,7 +18,7 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * 125 续15l-2 用户协议拒签集合 deny.json 管理器。
+ * 125 续15l-2 用户协议拒签名单 deny.json 管理器。
  *
  * 职责：
  * 1. 玩家进入（CustomScreenManager.checkAndShowPending 入口）时检查 用户协议/deny.json
@@ -108,7 +108,7 @@ public class DenyListManager {
         manualFp = mfp;
         wildcardFp = wfp;
         loadedOnce = true;
-        plugin.getLogger().info("[拒签集合] 懒重载完成：用户协议/deny.json + " + WILDCARD_BAN_FILE
+        plugin.getLogger().info("[拒签名单] 懒重载完成：用户协议/deny.json + " + WILDCARD_BAN_FILE
                 + "，生效手动模式 " + cachedManualPatterns.size() + " 条"
                 + "，生效通配封禁模式 " + cachedWildcardBanPatterns.size() + " 条"
                 + "（" + joinAll() + "）");
@@ -164,7 +164,7 @@ public class DenyListManager {
                 }
             }
         } catch (Exception ex) {
-            plugin.getLogger().warning("[拒签集合] 读取 " + f.getName() + " 失败: " + ex.getMessage());
+            plugin.getLogger().warning("[拒签名单] 读取 " + f.getName() + " 失败: " + ex.getMessage());
         }
         return out;
     }
@@ -217,7 +217,7 @@ public class DenyListManager {
                 }
             }
         } catch (Exception ex) {
-            plugin.getLogger().warning("[拒签集合] 读取 " + WILDCARD_BAN_FILE + " 失败: " + ex.getMessage());
+            plugin.getLogger().warning("[拒签名单] 读取 " + WILDCARD_BAN_FILE + " 失败: " + ex.getMessage());
         }
         return out;
     }
@@ -293,7 +293,7 @@ public class DenyListManager {
             LocalDateTime ldt = LocalDateTime.parse(datePart + " " + timePart, fmt);
             return ldt.toInstant(java.time.ZoneOffset.of("+8")).toEpochMilli();
         } catch (Exception ex) {
-            plugin.getLogger().fine("[拒签集合] 时间解析失败: " + s + " → " + ex.getMessage());
+            plugin.getLogger().fine("[拒签名单] 时间解析失败: " + s + " → " + ex.getMessage());
         }
         return fallback;
     }
@@ -307,19 +307,19 @@ public class DenyListManager {
         // 2) 否则写入 deny.json
         reloadWildcardBans();
         if (cachedWildcardBanPatterns.contains(entry)) {
-            plugin.getLogger().info("[拒签集合] " + entry + " 已存在于 ban/通配封禁.json（永久/10年封禁），跳过写入 用户协议/deny.json");
+            plugin.getLogger().info("[拒签名单] " + entry + " 已存在于 ban/通配封禁.json（永久/10年封禁），跳过写入 用户协议/deny.json");
             return;
         }
 
         // 读现有 deny.json，追加到数组里（保持简单字符串数组格式）
         List<String> existing = loadStringPatternsRaw(denyJson);
         if (existing.contains(entry)) {
-            plugin.getLogger().info("[拒签集合] " + entry + " 已存在于 用户协议/deny.json，跳过写入");
+            plugin.getLogger().info("[拒签名单] " + entry + " 已存在于 用户协议/deny.json，跳过写入");
             return;
         }
         existing.add(entry);
         writeDenyJson(existing, reason);
-        plugin.getLogger().info("[拒签集合] 玩家 " + entry + " 已写入 用户协议/deny.json（" + reason + "）");
+        plugin.getLogger().info("[拒签名单] 玩家 " + entry + " 已写入 用户协议/deny.json（" + reason + "）");
     }
 
     /** 读 deny.json 的原始字符串数组（不去重过滤，保留说明文本）。 */
@@ -341,7 +341,7 @@ public class DenyListManager {
                 out.add(txt); // 非数组时原样保留（避免数据丢失）
             }
         } catch (Exception ex) {
-            plugin.getLogger().warning("[拒签集合] 读取 用户协议/deny.json 原始内容失败: " + ex.getMessage());
+            plugin.getLogger().warning("[拒签名单] 读取 用户协议/deny.json 原始内容失败: " + ex.getMessage());
         }
         return out;
     }
@@ -361,7 +361,7 @@ public class DenyListManager {
             sb.append("]");
             Files.write(denyJson.toPath(), sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (IOException ex) {
-            plugin.getLogger().severe("[拒签集合] 写入 用户协议/deny.json 失败: " + ex.getMessage());
+            plugin.getLogger().severe("[拒签名单] 写入 用户协议/deny.json 失败: " + ex.getMessage());
         }
     }
 
@@ -371,9 +371,9 @@ public class DenyListManager {
         if (!denyJson.exists()) {
             try {
                 Files.write(denyJson.toPath(), new byte[0]);
-                plugin.getLogger().info("[拒签集合] 已创建空的 用户协议/deny.json");
+                plugin.getLogger().info("[拒签名单] 已创建空的 用户协议/deny.json");
             } catch (IOException ex) {
-                plugin.getLogger().warning("[拒签集合] 创建 用户协议/deny.json 失败: " + ex.getMessage());
+                plugin.getLogger().warning("[拒签名单] 创建 用户协议/deny.json 失败: " + ex.getMessage());
             }
         }
     }
@@ -385,9 +385,9 @@ public class DenyListManager {
             try {
                 Files.write(wildcardBanJson.toPath(),
                         "[\n  {\n    \"time\": \"\",\n    \"user\": \"\",\n    \"msg\": \"\",\n    \"starttime\": \"\",\n    \"endtime\": 0\n  }\n]".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                plugin.getLogger().info("[拒签集合] 已创建空的 ban/通配封禁.json 模板");
+                plugin.getLogger().info("[拒签名单] 已创建空的 ban/通配封禁.json 模板");
             } catch (IOException ex) {
-                plugin.getLogger().warning("[拒签集合] 创建 ban/通配封禁.json 失败: " + ex.getMessage());
+                plugin.getLogger().warning("[拒签名单] 创建 ban/通配封禁.json 失败: " + ex.getMessage());
             }
         }
     }

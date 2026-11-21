@@ -3182,8 +3182,8 @@ public class Main extends JavaPlugin
         // ===== 125 续15l-3 通配封禁检查：ban steve_* 记录后，玩家进入先匹配则退回 =====
         if (wildcardBanManager != null && wildcardBanManager.isWildcardBanned(p)) {
             e.setJoinMessage(null);
-            p.kickPlayer("§c§l[通配封禁] §f您命中通配封禁记录（如 steve_*），无法进入服务器。\n"
-                    + "§7如封禁已到期，请联系管理员刷新 ban/通配封禁.json 或稍后重试。");
+            p.kickPlayer("§c§l[用户协议] §f您已拒签用户协议，无法进入服务器。\n"
+                    + "§7如有疑问请联系管理员。");
             getLogger().info("[通配封禁] 玩家 " + name + " 命中通配封禁，已被退回");
             return;
         }

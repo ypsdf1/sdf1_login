@@ -173,10 +173,11 @@ public class BanBroadcastManager implements Listener {
 
     // ==================== 配置：自愈 + 双模式解析 ====================
 
-    /** 找 ban/ 目录下任意 *.json 配置文件 */
+    /** 找 ban/ 目录下任意 *.json 配置文件（排除 15l-3 通配封禁数据文件） */
     private File findJsonConfig() {
         File[] fs = banDir == null ? null : banDir.listFiles(
-                (d, n) -> n.toLowerCase(Locale.ROOT).endsWith(".json"));
+                (d, n) -> n.toLowerCase(Locale.ROOT).endsWith(".json")
+                        && !n.equals("通配封禁.json"));
         return (fs != null && fs.length > 0) ? fs[0] : null;
     }
 
@@ -913,8 +914,12 @@ public class BanBroadcastManager implements Listener {
         }
     }
 
-    /** 备份原配置文件 + 释放一份新的（自愈） */
+    /** 备份原配置文件 + 释放一份新的（自愈；通配封禁.json 为数据文件，不重置） */
     private void backupAndReset(File f, String resourceName) {
+        if (f != null && f.getName().equals("通配封禁.json")) {
+            warn("跳过备份重置通配封禁.json（该文件由 WildcardBanManager 维护，非封禁播报配置）");
+            return;
+        }
         try {
             if (f != null && f.exists()) {
                 String bak = f.getAbsolutePath() + ".bak." + System.currentTimeMillis();
