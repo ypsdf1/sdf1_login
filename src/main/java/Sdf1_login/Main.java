@@ -4878,6 +4878,9 @@ public class Main extends JavaPlugin
 
         // ★ 125 续15l-3 通配封禁优先拦截：ban steve_* 等含 * 的目标直接记录，不交还原版
         if (wildcardBanManager != null && wildcardBanManager.guardWildcardBan(sender, rawCommand)) {
+            // 通配目标（含 *）：本管理器已把主号同步进 MC banned-players，
+            // 同时已写 ban/通配封禁.json。直接取消事件，不交还原版（原版会报 Unknown player）。
+            // 封禁广播由 PlayerPreLoginEvent 路径统一兜底，这里不再单独 broadcastBanWarning。
             return false;
         }
 
