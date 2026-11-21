@@ -4,7 +4,6 @@ import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -15,7 +14,6 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -24,16 +22,19 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 125 续15l-3 通配封禁监听器：
+ * 125 续15l-6 通配封禁监听器：
  *
  * 监听原版 /ban、/ban-ip 命令（控制台 + 玩家），对形如 “steve_*” 的带通配符目标：
  * 1. 不向 MC 传通配符本身（原版 /ban 会把 “steve_*” 当成非法玩家名直接报 Unknown player）；
- * 2. 把该通配封禁完整记录到 ban/通配封禁.json（字段：time、user、msg、starttime、endtime）；
+ * 2. 把该通配封禁完整记录到 ban/通配封禁.json（字段：time、user、msg、starttime、endtime、source）；
  * 3. 玩家进入时先检查是否匹配该文件，匹配则直接退回（不弹屏、不进游戏）；
  * 4. 封禁到期（endtime>0 且已过期）后自动从 json 移除条目；endtime=0 永久封禁不移除。
  *
+ * 与 用户协议/deny.json 完全解耦：本管理器只管封号，不管用户协议。
  * 普通 “ban user msg”（user 不含 *）直接交还原版执行，不写 json、不额外处理。
  * 用户明令“不注册顶替”：不创建/校验玩家注册状态，纯封禁记录。
+ *
+ * 字段中文过滤：除 msg 字段外，user/time/starttime/endtime/source 等含中文的条目被忽略（不参与匹配）。
  */
 public class WildcardBanManager {
 
@@ -89,6 +90,9 @@ public class WildcardBanManager {
         String name = p.getName().toLowerCase(Locale.ROOT);
         for (String pattern : cachedPatterns) {
             if (matches(name, pattern)) return true;
+        }
+        for (String exact : cachedExactNames) {
+            if (name.equals(exact)) return true;
         }
         return false;
     }
@@ -157,8 +161,18 @@ public class WildcardBanManager {
         for (JsonElement el : entries) {
             if (el == null || !el.isJsonObject()) continue;
             JsonObject obj = el.getAsJsonObject();
+
+            // 除 msg 字段外，其它字段含中文 → 整条忽略
             String user = str(obj, "user");
+            String time = str(obj, "time");
+            String starttime = str(obj, "starttime");
+            String source = str(obj, "source");
+            if (containsChinese(user) || containsChinese(time) || containsChinese(starttime)
+                    || containsChinese(source)) {
+                continue;
+            }
             if (user.isEmpty()) continue;
+
             if (user.contains("*")) {
                 cachedPatterns.add(user.toLowerCase(Locale.ROOT));
             } else {
@@ -234,6 +248,15 @@ public class WildcardBanManager {
     private static String str(JsonObject obj, String key) {
         JsonElement el = obj.get(key);
         return (el == null || el.isJsonNull()) ? "" : el.getAsString();
+    }
+
+    private static boolean containsChinese(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) return true;
+        }
+        return false;
     }
 
     private static boolean matches(String name, String pattern) {

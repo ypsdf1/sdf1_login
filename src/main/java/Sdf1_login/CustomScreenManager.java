@@ -144,7 +144,7 @@ public class CustomScreenManager implements Listener {
         // ★ 125 续15l-2 拒签集合门禁：命中 用户协议/deny.json 或 ban/通配封禁.json 的玩家
         //   不弹任何自定义屏幕，直接按正常拒签话术踢出（沿用 用户协议/action.json 的 denyAction，默认 kick）。
         if (denyListManager != null && denyListManager.isDenied(p)) {
-            plugin.getLogger().info("[自定义屏幕] " + p.getName() + " 命中拒签名单（deny.json/通配封禁），不弹屏，直接踢出");
+            plugin.getLogger().info("[自定义屏幕] " + p.getName() + " 命中 用户协议/deny.json 拒签名单，不弹屏，直接踢出");
             String deny = loadAgreementDenyAction();
             kickByDenyAction(p, deny, false);
             pendingSigs.remove(p.getUniqueId());
@@ -347,10 +347,11 @@ public class CustomScreenManager implements Listener {
 
     /**
      * 创建书与笔（含完整协议内容）。
-     * ★ 125 续15l-5 分页优化（Material.WRITTEN_BOOK + 封页补肉 + 语义分页）：
+     * ★ 125 续15l-7 成书分页（Material.WRITTEN_BOOK + 封页补肉 + 去 markdown + 贪心语义分页）：
      * 1. 使用 Material.WRITTEN_BOOK（同 WebManager 小票范式），BookMeta 强转 + Player.openBook 正常；
-     * 2. 封页 = 标题 + 正文首段（避免一页只有一句话的稀疏感）；
-     * 3. 按「语义边界」分页，单页尽量写满 ~380 字符，末尾页过短并入上一页。
+     * 2. 正文先去 markdown 标记（#、**、__、*、`、>、```），保留文字；
+     * 3. 封页 = 标题 + 正文前 ~350 字（避免一页只有一句话的稀疏感）；
+     * 4. 正文按「段落 + 贪心填充」分页：尽量写满 ~380 字符，段落放不下则找语义边界截断。
      */
     private ItemStack createBookItem(String content, String fileName) {
         org.bukkit.inventory.ItemStack book = new org.bukkit.inventory.ItemStack(Material.WRITTEN_BOOK, 1);
@@ -366,31 +367,17 @@ public class CustomScreenManager implements Listener {
         String body = content == null ? "" : content.trim();
 
         // 正文按行规整：去 markdown 残留、压缩空行
-        body = body
-                .replace("**", "")
-                .replace("__", "")
-                .replace("*", "")
-                .replaceAll("(?m)^\\s*[-*+]\\s*", "• ")
-                .replaceAll("\\n{3,}", "\n\n");
+        body = markdownToPlain(body);
 
         java.util.List<String> pages = new java.util.ArrayList<>();
 
-        // ★ 15l-5 封页补肉：把标题和正文第一段合在封页，避免封页太空
+        // ★ 15l-7 封页补肉：把标题和正文前 ~350 字合在封页，避免封页太空
         String cover = titleLine;
         if (!body.isEmpty()) {
-            String firstPara = firstNonEmptyParagraph(body);
-            int titleLen = titleLine.length();
-            if (!firstPara.isEmpty()) {
-                int target = 380 - titleLen - 2; // 封页目标字符数（扣除标题+换行）
-                int consumed = Math.min(firstPara.length(), target);
-                cover = titleLine + "\n\n" + firstPara.substring(0, Math.max(0, consumed));
-                int startIdx = body.indexOf(firstPara);
-                if (startIdx >= 0) {
-                    body = body.substring(startIdx + consumed);
-                } else {
-                    body = "";
-                }
-            }
+            int target = 350;
+            int consumed = Math.min(body.length(), target);
+            cover = titleLine + "\n\n" + body.substring(0, consumed).trim();
+            body = body.substring(consumed).trim();
             pages.add(cover);
         } else {
             pages.add(cover);
@@ -407,33 +394,47 @@ public class CustomScreenManager implements Listener {
                     continue;
                 }
 
-                // 单段超长 → 按句拆
-                if (p.length() > 380) {
-                    java.util.List<String> sentences = splitSentences(p);
-                    for (String s : sentences) {
-                        if (page.length() + s.length() + 1 > 380 && page.length() > 0) {
-                            pages.add(page.toString().trim());
-                            page = new StringBuilder();
+                // 当前页为空：直接开始新段落
+                if (page.length() == 0) {
+                    if (p.length() > 380) {
+                        java.util.List<String> sentences = splitSentences(p);
+                        for (String s : sentences) {
+                            if (page.length() + s.length() + 1 > 380 && page.length() > 0) {
+                                pages.add(page.toString().trim());
+                                page = new StringBuilder();
+                            }
+                            page.append(s);
                         }
-                        page.append(s);
+                    } else {
+                        page.append(p);
                     }
                     continue;
                 }
 
-                // 当前行加入是否超页
-                if (page.length() + p.length() + 1 > 380) {
-                    // 超页前优先在语义边界（。！？；、章节标题）处截断
-                    int cut = findSemanticCut(page.toString(), 380);
-                    if (cut > 0) {
-                        pages.add(page.substring(0, cut).trim());
-                        page = new StringBuilder(page.substring(cut).trim());
-                    }
-                    if (page.length() + p.length() + 1 > 380) {
-                        pages.add(page.toString().trim());
-                        page = new StringBuilder();
-                    }
+                // 当前页已有内容：判断段落是否能整段放入
+                if (page.length() + p.length() + 1 <= 380) {
+                    page.append("\n").append(p);
+                    continue;
                 }
-                page.append(p);
+
+                // 整段放不进：在「当前页 + 段落」里找语义边界截断
+                String candidate = page.toString() + "\n" + p;
+                int cut = findSemanticCut(candidate, 380);
+                String firstHalf = candidate.substring(0, cut).trim();
+                String secondHalf = candidate.substring(cut).trim();
+                pages.add(firstHalf);
+                page = new StringBuilder(secondHalf);
+
+                // 若剩余段仍超页，继续按语义截断或按句拆
+                while (page.length() > 380) {
+                    int nextCut = findSemanticCut(page.toString(), 380);
+                    pages.add(page.substring(0, nextCut).trim());
+                    page = new StringBuilder(page.substring(nextCut).trim());
+                }
+                if (page.length() == 0 && i + 1 < paragraphs.length) {
+                    // 本页被切空了，把剩余段落继续装进新页（外层循环会处理）
+                    continue;
+                }
             }
             if (page.length() > 0) {
                 pages.add(page.toString().trim());
@@ -453,6 +454,31 @@ public class CustomScreenManager implements Listener {
         bookMeta.setPages(pages);
         book.setItemMeta(meta);
         return book;
+    }
+
+    /**
+     * 去 markdown 标记：# 标题、**加粗**、__下划线__、*斜体*、`代码`、> 引用、```代码块```。
+     * 只保留文字，避免书页里出现一堆符号。
+     */
+    private String markdownToPlain(String raw) {
+        if (raw == null) return "";
+        String s = raw;
+        // 去掉 ``` 代码块围栏本身，保留内容
+        s = s.replaceAll("(?m)^\\s*```\\s*$", "");
+        // 去掉 > 引用行首
+        s = s.replaceAll("(?m)^\\s*>\\s?", "");
+        // 去掉 # 标题行首（含多级 ##、###）
+        s = s.replaceAll("(?m)^\\s*#+\\s*", "");
+        // 去掉列表行首的 - * + （保留文字）
+        s = s.replaceAll("(?m)^\\s*[-*+]\\s*", "");
+        // 去加粗 **xxx** / __xxx__ / *xxx*
+        s = s.replace("**", "").replace("__", "");
+        s = s.replaceAll("(?<!\\*)\\*(?!\\*)", "");
+        // 去代码反引号
+        s = s.replace("`", "");
+        // 压缩 3 行以上空行
+        s = s.replaceAll("\\n{3,}", "\n\n");
+        return s;
     }
 
     /** 取正文第一段（非空行/非空段落），用于封页补肉。 */
@@ -484,7 +510,10 @@ public class CustomScreenManager implements Listener {
         return out;
     }
 
-    /** 在 limit 以内找最佳语义截断点（。！？；、章节号、行首）。 */
+    /**
+     * 在 limit 以内找最佳语义截断点（。！？；、章节号、行首）。
+     * ★ 15l-7 修复：best 初始化逻辑改为“找不到语义边界时退化按逗号/空格切，再退化硬切”。
+     */
     private int findSemanticCut(String s, int limit) {
         if (s.length() <= limit) return s.length();
         int best = -1;
@@ -494,8 +523,7 @@ public class CustomScreenManager implements Listener {
                 best = i + 1;
                 break;
             }
-            if ((c == '1' || c == '2' || c == '3' || c == '4' || c == '5'
-                    || c == '6' || c == '7' || c == '8' || c == '9')) {
+            if ((c >= '1' && c <= '9')) {
                 String rest = s.substring(i + 1, Math.min(i + 3, s.length()));
                 if (rest.startsWith("、") || rest.startsWith(" ") || rest.startsWith("．")) {
                     best = i + 1;
@@ -1250,9 +1278,6 @@ public class CustomScreenManager implements Listener {
                         : "您已拒签用户协议，已被封禁 1 年。如有疑问请联系管理员。",
                     java.time.Duration.ofDays(365), "Sdf1_login", false);
                 plugin.getLogger().info("[自定义屏幕] " + p.getName() + " 已封禁 1 年（ban）");
-                if (denyListManager != null) {
-                    denyListManager.addDeny(p.getName(), "action.json 拒签动作=ban");
-                }
                 break;
             case "banip":
                 String ip = p.getAddress() != null ? p.getAddress().getAddress().getHostAddress() : "";
@@ -1264,9 +1289,6 @@ public class CustomScreenManager implements Listener {
                         p.banIp(ip, java.time.Duration.ofDays(365), "Sdf1_login", false);
                     } catch (Exception ignored) {}
                     plugin.getLogger().info("[自定义屏幕] " + p.getName() + " IP " + ip + " 已封禁 1 年（banip）");
-                    if (denyListManager != null) {
-                        denyListManager.addDeny(p.getName(), "action.json 拒签动作=banip");
-                    }
                 } else {
                     p.kick(Component.text("IP 获取失败，请重新登录并拒签。"));
                 }
