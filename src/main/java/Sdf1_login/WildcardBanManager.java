@@ -210,7 +210,15 @@ public class WildcardBanManager {
         }
     }
 
-    /** 把主号同步进 MC 原版封禁（生命周期绑定）。走 BanList.addBan 直写 banned-players.json。 */
+    /**
+     * 把主号同步进 MC 原版封禁（生命周期绑定）。
+     * ★ 125 续15l-7d 修复：Paper 26.3 里 BanList.addBan(String, ...) 底层存的是 PlayerProfile
+     *   （不是 String），传 String 会 ClassCastException（实测日志「class java.lang.String cannot
+     *   be cast to com.destroystokyo.paper.profile.PlayerProfile」）。
+     *   改走 getConsoleSender().dispatchCommand("ban <primary> <reason>")，由原版 /ban 处理器
+     *   直接写 banned-players.json（PlayerProfile），绕开 addBan 泛型坑。
+     *   dispatchCommand 失败时降级为 bl.addBan（兼容老 Paper 版本）。
+     */
     private void banInMinecraft(String primary, String target, String reason) {
         try {
             org.bukkit.BanList bl = org.bukkit.Bukkit.getBanList(BanList.Type.NAME);
@@ -222,11 +230,28 @@ public class WildcardBanManager {
             String safeReason = (reason == null || reason.isEmpty())
                     ? "Sdf1_login 通配封禁 " + target
                     : "Sdf1_login 通配封禁 " + target + "：" + reason;
+            // 路径 A：控制台 dispatchCommand /ban（由原版处理器写 banned-players.json）
+            boolean dispatched = false;
+            try {
+                org.bukkit.command.CommandSender console =
+                        org.bukkit.Bukkit.getConsoleSender();
+                dispatched = org.bukkit.Bukkit.dispatchCommand(
+                        console, "ban " + primary + " " + safeReason);
+                if (dispatched) {
+                    plugin.getLogger().info("[通配封禁] 主号 " + primary
+                            + " 已同步进 MC 封禁（dispatchCommand /ban，" + target + "）");
+                    return;
+                }
+            } catch (Exception ex) {
+                plugin.getLogger().fine("[通配封禁] dispatchCommand /ban 失败（" + ex.getMessage()
+                        + "），降级 addBan");
+            }
+            // 路径 B：addBan 兜底（老 Paper 版本）
             bl.addBan(primary, safeReason,
                     java.time.Instant.now().plusSeconds(365L * 24 * 3600),
                     "Sdf1_login");
             plugin.getLogger().info("[通配封禁] 主号 " + primary
-                    + " 已同步进 MC 封禁（BanList.addBan，" + target + "）");
+                    + " 已同步进 MC 封禁（addBan 兜底，" + target + "）");
         } catch (Exception ex) {
             plugin.getLogger().warning("[通配封禁] 主号 " + primary + " 同步进 MC 封禁失败: " + ex.getMessage());
         }
