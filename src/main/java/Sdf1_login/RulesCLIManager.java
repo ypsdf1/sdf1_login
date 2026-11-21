@@ -652,6 +652,9 @@ public class RulesCLIManager implements Listener {
      * 打开成书 UI：Material.WRITTEN_BOOK（成书）的 BookMeta + Player.openBook 全屏阅读。
      * ★ 125 续15l-2：Paper 26.3 中 Material.BOOK 的 ItemMeta 不是 BookMeta（新 NBT 体系），
      *   改用 Material.WRITTEN_BOOK（和 WebManager 小票同范式），强转 BookMeta 成功。
+     * ★ 125 续15l-7d：统一走 CustomScreenManager.createBookItem 的贪心 380 分页
+     *   （与 GUI 书与笔同一路径，不再用本类的 paginate(150)），
+     *   否则 /rules 与 GUI 成书页数不一致（/rules 36 页 vs GUI 11 页）。
      * 仅当 openBook 异常时才回退聊天贴全文。
      */
     private void openBook(Player p, String key) {
@@ -661,21 +664,19 @@ public class RulesCLIManager implements Listener {
             return;
         }
         try {
-            ItemStack bookItem = new ItemStack(Material.WRITTEN_BOOK, 1);
-            BookMeta bm = (BookMeta) bookItem.getItemMeta();
-            if (bm == null) {
-                p.sendMessage(Component.text("§c成书元数据创建失败（WRITTEN_BOOK 的 ItemMeta 为空）。"));
+            // ★ 15l-7d：统一走 CustomScreenManager 的贪心 380 分页（与 GUI 书与笔一致）
+            org.bukkit.inventory.ItemStack book =
+                    ((CustomScreenManager) ((Main) plugin).getCustomScreenManager())
+                            .buildBookItem(content, key);
+            org.bukkit.inventory.meta.ItemMeta rawMeta = book.getItemMeta();
+            if (!(rawMeta instanceof org.bukkit.inventory.meta.BookMeta)) {
+                p.sendMessage(Component.text("§c成书元数据创建失败（WRITTEN_BOOK 的 ItemMeta 不是 BookMeta）。"));
                 return;
             }
-            bm.setTitle("§6" + key);
-            bm.setAuthor("Sdf1_login");
-            // ★ 125 续15l-17：成书 pageSize 380→150——成书 UI 一屏竖排实际只显示约 150~155 字，
-            //   380 远超 UI 视口容量，超出部分被 UI 裁掉（玩家看不到，残句未续写）。改 150 让每页=UI 一屏，
-            //   残句自然续下一页，整篇连贯无截断。
-            List<String> pages = paginate(content, 150);
-            bm.setPages(pages);
+            org.bukkit.inventory.meta.BookMeta bm = (org.bukkit.inventory.meta.BookMeta) rawMeta;
             p.openBook(bm);
-            p.sendMessage(Component.text("§a已打开成书「" + key + "」（共 " + pages.size() + " 页），右键翻页，合上后再次右键可继续。"));
+            int pageCount = ((org.bukkit.inventory.meta.BookMeta) book.getItemMeta()).getPages().size();
+            p.sendMessage(Component.text("§a已打开成书「" + key + "」（共 " + pageCount + " 页），右键翻页，合上后再次右键可继续。"));
         } catch (Exception ex) {
             plugin.getLogger().warning("[用户协议] openBook 失败 " + key + ": " + ex.getMessage());
             p.sendMessage(Component.text("§c成书打开失败，改用聊天展示原文："));

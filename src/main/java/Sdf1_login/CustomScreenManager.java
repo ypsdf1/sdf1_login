@@ -346,6 +346,14 @@ public class CustomScreenManager implements Listener {
     }
 
     /**
+     * ★ 125 续15l-7d：供 RulesCLIManager（/rules 命令路径）复用本类的贪心 380 分页。
+     * 与 GUI 书与笔 slot 3 同一条分页逻辑，避免 /rules 与 GUI 成书页数不一致。
+     */
+    public org.bukkit.inventory.ItemStack buildBookItem(String content, String fileName) {
+        return createBookItem(content, fileName);
+    }
+
+    /**
      * 创建书与笔（含完整协议内容）。
      * ★ 125 续15l-7 成书分页（Material.WRITTEN_BOOK + 封页补肉 + 去 markdown + 贪心语义分页）：
      * 1. 使用 Material.WRITTEN_BOOK（同 WebManager 小票范式），BookMeta 强转 + Player.openBook 正常；

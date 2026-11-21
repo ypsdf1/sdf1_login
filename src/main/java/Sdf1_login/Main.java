@@ -239,6 +239,9 @@ public class Main extends JavaPlugin
     private RulesCLIManager rulesCLIManager; //用户协议查看 /rules（125续15g CLI+GUI 双通道）
     private DenyListManager denyListManager; //用户协议拒签集合（125续15l-2）
     private WildcardBanManager wildcardBanManager; //通配封禁监听（125续15l-3）
+
+    /** 125 续15l-7d：供 RulesCLIManager 复用 CustomScreenManager 的贪心 380 成书分页。 */
+    public CustomScreenManager getCustomScreenManager() { return customScreenManager; }
     // ★ 交易记录独立库（2026-10-11 任务5：正常商店订单/二手订单/玩家出售偏好）
     private TradeLogManager tradeLog;
 
