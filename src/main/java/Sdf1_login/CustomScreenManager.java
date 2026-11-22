@@ -389,10 +389,17 @@ public class CustomScreenManager implements Listener {
         //   100 字 + 语义切点（。！？；）+ 残句续下一页，每页保守不劈字。
         //   ★ 15l-7k 的「投票规则详见第六章第3节；」分号容差需求，靠 findSemanticCut 的
         //   容差 limit+10=110 仍能满足（分号若落在 100~110 之间仍纳入切点）。
+        // ★ 15m 封页根治：封页切点若太稀（<60 字，标题被空行切短），不单独封页——
+        //   旧版 findSemanticCut(body,85) 在「一、协议目的」后空行切到 23 字，封页孤稀，
+        //   正文第1页又重新带标题 → 视觉「熙熙攘攘」（标题重复感+页稀）。
+        //   改：封页切点 <60 时丢弃，标题并入正文首段（正文循环自然把它填进第1页 85 字内）。
         if (!body.isEmpty()) {
             int cut = findSemanticCut(body, 85);
-            pages.add(body.substring(0, cut));
-            body = body.substring(cut);
+            if (cut >= 60) {
+                pages.add(body.substring(0, cut));
+                body = body.substring(cut);
+            }
+            // cut < 60：封页太稀，标题随正文第一页输出（不进 pages，留 body 给正文循环）
         }
 
         if (!body.isEmpty()) {
@@ -410,7 +417,16 @@ public class CustomScreenManager implements Listener {
                     if (p.length() > 85) {
                         java.util.List<String> sentences = splitSentences(p);
                         for (String s : sentences) {
-                            if (page.length() + s.length() + 1 > 100 && page.length() > 0) {
+                            // ★ 15m：单句本身超 85（长句无句末可拆）→ 硬切 85，残句进下一页
+                            while (s.length() > 85) {
+                                if (page.length() + 85 + 1 > 85 && page.length() > 0) {
+                                    pages.add(page.toString().trim());
+                                    page = new StringBuilder();
+                                }
+                                page.append(s.substring(0, 85));
+                                s = s.substring(85);
+                            }
+                            if (page.length() + s.length() + 1 > 85 && page.length() > 0) {
                                 pages.add(page.toString().trim());
                                 page = new StringBuilder();
                             }
