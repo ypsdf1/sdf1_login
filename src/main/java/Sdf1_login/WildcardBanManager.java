@@ -440,7 +440,38 @@ public class WildcardBanManager {
         if (!jsonFile.exists()) return "missing";
         try {
             byte[] bytes = Files.readAllBytes(Paths.get(jsonFile.getAbsolutePath()));
-            return jsonFile.length() + "B/" + java.util.Arrays.hashCode(bytes);
+            String fp = jsonFile.length() + "B/" + java.util.Arrays.hashCode(bytes);
+            // ★ 125 续15l-7m（pardon 后重连又命中通配 bug）：指纹必须同时纳入 MC banned-players.json。
+            //   旧指纹只哈希 通配封禁.json——pardon(unban) 主号只改 banned-players.json，
+            //   通配封禁.json 不变 → 指纹不变 → reload 短路 return → 主号已不在 MC 的通配记录没被删，
+            //   玩家重连还命中旧缓存的 2111 → 退回「命中通配封禁」。
+            //   并入 MC 封禁状态：pardon/ban 都会改 banned-players.json → 指纹变 → 重新对账删该删的。
+            // ★ 125 续15l-7m（pardon 后重连又命中通配 bug）：指纹必须同时纳入 MC banned-players.json。
+            //   旧指纹只哈希 通配封禁.json——pardon(unban) 主号只改 banned-players.json，
+            //   通配封禁.json 不变 → 指纹不变 → reload 短路 return → 主号已不在 MC 的通配记录没被删，
+            //   玩家重连还命中旧缓存的 2111 → 退回「命中通配封禁」。
+            //   读 world/banned-players.json 文件哈希（pardon/ban 都会改它 → 指纹变 → 重新对账删该删的）。
+            //   不用 BanList.getBanEntries()：Paper 26.3 泛型擦除返回 Collection<Object>，强转 BanEntry 报
+            //   ClassCastException（同 15l-7d 的 addBan 坑），读文件最稳。
+            try {
+                // 遍历所有 world（Paper 每个世界独立 banned-players.json），合并哈希——
+                //   pardon 改的是玩家所在世界那份，全量并入保证任一世界状态变化都触发 reload。
+                int mcFiles = 0;
+                int mcHash = 0;
+                for (org.bukkit.World w : org.bukkit.Bukkit.getWorlds()) {
+                    java.io.File mcBanFile = new java.io.File(w.getWorldFolder(), "banned-players.json");
+                    if (mcBanFile.exists()) {
+                        byte[] mcBytes = Files.readAllBytes(Paths.get(mcBanFile.getAbsolutePath()));
+                        mcFiles++;
+                        mcHash = 31 * mcHash + (int)(mcBanFile.length() ^ java.util.Arrays.hashCode(mcBytes));
+                    }
+                }
+                fp += "/MC" + mcFiles + "#" + mcHash;
+            } catch (Exception ex) {
+                // 读 MC 封禁文件失败不阻断（退化为旧指纹，最坏=下次 reload 时对账修正）
+                fp += "/MCerr";
+            }
+            return fp;
         } catch (Exception ex) {
             return "err:" + ex.getMessage();
         }
