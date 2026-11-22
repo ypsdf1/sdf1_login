@@ -4228,12 +4228,20 @@ public class WebManager {
         //   ★ 29批：map 增加 created_time→created —— PHP check_alignment 的 cols 已带上
         //     created_time，收回行才能携带真实封禁创建时间；hashcols 故意不含 created，
         //     指纹不变（防两端 created 精度/缺失差异恒 changed 死循环）。
+        // ★ 125 续15l-7m（用户定调「Java 只推，PHP 是显示器，PHP 多了就删、Java 多了就送回 PHP」）：
+        //   bans 改为 Java 单向权威——pull 由 true 改 false。
+        //   旧 pull=true：PHP 多的封禁（extra，Java 已 pardon 移除的残留）被 Java 拉回 ban →
+        //   pardon 形同虚设（2111/steve 日志实证：06:56:42 对账「收回 Web 端封禁 2111」把刚 pardon 的
+        //   玩家 ban 回 MC）。web_player_bans 是纯 Java 镜像（无 PHP 后台独立封禁入口），
+        //   PHP 多的封禁只可能是 Java 已移除的残留 → 正确动作是 PHP 侧清残留（见 sync.php
+        //   checkAlignment bans extra 的 DELETE），而非反向 ban 回 Java。
+        //   missing（Java 有 PHP 无）仍推送给 PHP（Java 多了就送回 PHP）；pull=false 不影响 missing 推送。
         ALIGN_CFGS.put("bans", new AlignCfg("bans",
                 new String[]{"target", "ban_type"},
                 new String[]{"target", "ban_type", "reason", "source", "expire_time"},
                 new String[]{"expire_time"},
                 alignMap("ban_type", "type", "expire_time", "expire",
-                        "created_time", "created"), true, false));
+                        "created_time", "created"), false, false));
         // —— 领地数据（PHP web_area_lands；游戏内 area_lands 为唯一权威）——
         //   pull=false：Web 后台的领地改动不回流 Java（与改造前一致）。
         //   pushOnExtra=true：PHP 多出的行（游戏里已删 / 后台自建）→ 触发一次整包推，
@@ -4616,18 +4624,22 @@ public class WebManager {
                     if (dbMgr == null) return false;
                     String name = strOf(row.get("player_name"));
                     if (name.isEmpty()) return false;
-                    if (!dbMgr.userExists(name)) {
+                    boolean isNewUser = !dbMgr.userExists(name);
+                    if (isNewUser) {
                         // PHP 端（网页）注册的新用户：先建骨架，密码由 credentials 类别拉回补上
                         dbMgr.createUser(name, "", "");
                     }
-                    // ★ 125 续15m（数据误改事故止血，2026-11-20）：register_time / points / total_online_time
-                    //   拉回值 = 0/空 时【不得】裸覆盖 Java 权威库——PHP 镜像本就不存这些权威值（points 权威在 Java），
-                    //   一次对账抖动 + 恢复首轮全量收回就会把全服 register_time 刷成"收回那一刻"、points 拉平清零
-                    //   （2026-11-18 02:33 事故根因：694 人 register_time 统一刷成 11/18、359 人 points 清零）。
-                    //   改 COALESCE 语义：仅当拉回值 > 0 才写本地；拉回值为 0/空 则保留本地既有值。
-                    long pulledRegTime = longOf(row.get("register_time"));
-                    if (pulledRegTime > 0) {
-                        dbMgr.setField(name, "register_time", pulledRegTime);
+                    // ★ 125 续15l-7l（今日注册 607 事故根治）：register_time 是 Java 权威源，
+                    //   PHP 镜像不写回 Java。15m 旧逻辑「拉回值 > 0 才覆盖」不够——
+                    //   PHP 侧 register_time 一旦被某次事故刷成「今天」（脏值但 > 0），
+                    //   Java 对账拉回就把 Java 正常 register_time 覆盖成今天 → 全表循环刷今天 →
+                    //   今日注册统计 607。改：仅「Java 侧新建用户（PHP 网页注册）」才从 PHP 拉回
+                    //   register_time（建骨架），Java 已有用户绝不拉回（权威值不被镜像覆盖）。
+                    if (isNewUser) {
+                        long pulledRegTime = longOf(row.get("register_time"));
+                        if (pulledRegTime > 0) {
+                            dbMgr.setField(name, "register_time", pulledRegTime);
+                        }
                     }
                     long pulledLastLogin = longOf(row.get("last_login_time"));
                     if (pulledLastLogin > 0) {
