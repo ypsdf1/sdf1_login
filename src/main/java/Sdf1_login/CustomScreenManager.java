@@ -390,7 +390,7 @@ public class CustomScreenManager implements Listener {
         //   ★ 15l-7k 的「投票规则详见第六章第3节；」分号容差需求，靠 findSemanticCut 的
         //   容差 limit+10=110 仍能满足（分号若落在 100~110 之间仍纳入切点）。
         if (!body.isEmpty()) {
-            int cut = findSemanticCut(body, 100);
+            int cut = findSemanticCut(body, 85);
             pages.add(body.substring(0, cut));
             body = body.substring(cut);
         }
@@ -407,7 +407,7 @@ public class CustomScreenManager implements Listener {
 
                 // 当前页为空：直接开始新段落
                 if (page.length() == 0) {
-                    if (p.length() > 100) {
+                    if (p.length() > 85) {
                         java.util.List<String> sentences = splitSentences(p);
                         for (String s : sentences) {
                             if (page.length() + s.length() + 1 > 100 && page.length() > 0) {
@@ -423,14 +423,14 @@ public class CustomScreenManager implements Listener {
                 }
 
                 // 当前页已有内容：判断段落是否能整段放入
-                if (page.length() + p.length() + 1 <= 100) {
+                if (page.length() + p.length() + 1 <= 85) {
                     page.append("\n").append(p);
                     continue;
                 }
 
                 // 整段放不进：在「当前页 + 段落」里找语义边界截断
                 String candidate = page.toString() + "\n" + p;
-                int cut = findSemanticCut(candidate, 100);
+                int cut = findSemanticCut(candidate, 85);
                 // ★ 15l-7f 修复：不 trim，保留语义边界（。！？；\n）在页内，避免吃掉前面整段
                 String firstHalf = candidate.substring(0, cut);
                 String secondHalf = candidate.substring(cut);
@@ -441,8 +441,8 @@ public class CustomScreenManager implements Listener {
                 page = new StringBuilder(secondHalf);
 
                 // 若剩余段仍超页，继续按语义截断或按句拆
-                while (page.length() > 100) {
-                    int nextCut = findSemanticCut(page.toString(), 100);
+                while (page.length() > 85) {
+                    int nextCut = findSemanticCut(page.toString(), 85);
                     String chunk = page.substring(0, nextCut);
                     String remain = page.substring(nextCut);
                     while (chunk.endsWith("\n") || chunk.endsWith(" ")) chunk = chunk.substring(0, chunk.length() - 1);
@@ -463,7 +463,7 @@ public class CustomScreenManager implements Listener {
         if (pages.size() > 2) {
             String last = pages.get(pages.size() - 1);
             String prev = pages.get(pages.size() - 2);
-            if (last.length() < 20 && (prev.length() + last.length() + 1) <= 100) {
+            if (last.length() < 20 && (prev.length() + last.length() + 1) <= 85) {
                 pages.set(pages.size() - 2, prev + "\n" + last);
                 pages.remove(pages.size() - 1);
             }

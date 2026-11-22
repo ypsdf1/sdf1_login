@@ -14285,7 +14285,32 @@ public class AreaProtection implements Listener {
     @EventHandler
     public void onPaintingPlace(
             org.bukkit.event.player.PlayerBucketEmptyEvent e) {
-        // 暂不处理
+        // ★ 125续15m：放水（倒桶）拦截——对齐 onLiquidUse（舀水）的 denyLiquidUse 权限。
+        //   旧版此方法体为空（"暂不处理"），导致「液体使用 已禁用」只拦舀水、放水畅通，
+        //   玩家在领地里随意倒水桶放水（视频 1分43秒实证）。
+        //   e.getBlock() 为水桶倒出后液体落入的方块位置（或空桶倒出时的目标方块），
+        //   按该方块定位领地；倒桶放液体（水/岩浆）才拦，倒桶放装饰画/盔甲架不受影响。
+        Player p = e.getPlayer();
+        Block tgt = e.getBlock();
+        if (tgt == null) return;
+        // 仅拦"倒液体桶"（水/岩浆）；装饰桶（装饰画）/盔甲桶不拦——按玩家主手桶内容判断
+        ItemStack held = p.getItemInHand();
+        if (held == null) return;
+        Material handMat = held.getType();
+        boolean emptyingLiquid = handMat == Material.BUCKET || handMat == Material.LAVA_BUCKET;
+        // 倒出后手会变成空桶/水→空气，但 e.getBlock() 的落点若是液体来源则必是放水
+        if (!emptyingLiquid) {
+            // 兜底：落点方块是水/岩浆且玩家主手持的是桶（任何桶），也视为放水
+            Material dropMat = tgt.getType();
+            if (!(dropMat == Material.WATER || dropMat == Material.LAVA)) return;
+        }
+        AreaConfig ac = getArea(tgt.getWorld().getName(), tgt.getX(), tgt.getY(), tgt.getZ());
+        if (ac == null) return;
+        if (getEffectiveDeny(p, ac, "denyLiquidUse")) {
+            e.setCancelled(true);
+            p.sendMessage("§c§l[区域防护] §f此领地禁止倒水/岩浆（液体使用已禁用）");
+            return;
+        }
     }
 
 
