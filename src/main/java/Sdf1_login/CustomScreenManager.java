@@ -389,17 +389,13 @@ public class CustomScreenManager implements Listener {
         //   100 字 + 语义切点（。！？；）+ 残句续下一页，每页保守不劈字。
         //   ★ 15l-7k 的「投票规则详见第六章第3节；」分号容差需求，靠 findSemanticCut 的
         //   容差 limit+10=110 仍能满足（分号若落在 100~110 之间仍纳入切点）。
-        // ★ 15m 封页根治：封页切点若太稀（<60 字，标题被空行切短），不单独封页——
-        //   旧版 findSemanticCut(body,85) 在「一、协议目的」后空行切到 23 字，封页孤稀，
-        //   正文第1页又重新带标题 → 视觉「熙熙攘攘」（标题重复感+页稀）。
-        //   改：封页切点 <60 时丢弃，标题并入正文首段（正文循环自然把它填进第1页 85 字内）。
+        // ★ 15m3 回退 15m2 的 cut<60 并入逻辑：封页正常 fill 85（标题+协议目的+长段开头）。
+        //   15m2 把封页太稀并入正文反而让页1 更短（20字），CR 修复后封页 85 字正常不孤稀。
+        //   findSemanticCut 容差+10 让切点尽量到 85~95，标题页填满。
         if (!body.isEmpty()) {
             int cut = findSemanticCut(body, 85);
-            if (cut >= 60) {
-                pages.add(body.substring(0, cut));
-                body = body.substring(cut);
-            }
-            // cut < 60：封页太稀，标题随正文第一页输出（不进 pages，留 body 给正文循环）
+            pages.add(body.substring(0, cut));
+            body = body.substring(cut);
         }
 
         if (!body.isEmpty()) {
@@ -504,6 +500,8 @@ public class CustomScreenManager implements Listener {
     private String markdownToPlain(String raw) {
         if (raw == null) return "";
         String s = raw;
+        // 15m3 根治 CRLF 残留: 去掉所有回车符, 防止成书 UI 渲染成 CR 方块
+        s = s.replace("\r", "");
         // 去掉 ``` 代码块围栏本身，保留内容
         s = s.replaceAll("(?m)^\\s*```\\s*$", "");
         // 去掉 > 引用行首
