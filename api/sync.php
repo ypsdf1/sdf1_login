@@ -1689,6 +1689,67 @@ function checkAlignment() {
             }
         }
 
+        // ★ 15l-7m「Java 单向权威」对账：bans 类 PHP 侧 self-delete
+        //   用户定调："Java 是权威数据，php 只是镜像/显示器。每次对账时 php 和 Java
+        //   一起报数，php 多了就删掉，Java 多了就（missing）送回 php"。
+        //   对账方向：
+        //     missing = Java 多 PHP 少 → PHP 把 missing 留在响应里，Java 端 applyPulledRow 补写 web_player_bans
+        //     changed = 两端都有但内容不同 → 由 Java 端（push_on_extra 触发或整包推送）覆盖 PHP
+        //     extra   = PHP 多 Java 无（Java 已 pardon/没下发过）→ 旧逻辑"拉回 Java"会把
+        //                PHP 残留的封禁重新 applyPulledRow 写回 web_player_bans，导致
+        //                15l-7m 案例里 2111/steve 解封后又命中通配（reason 带通配字样、
+        //                source=「Web后台」）的脏数据回流 MC 主号封禁的链路。
+        //   修复：bans 的 extra 不再并入 $want 交出去；直接 DELETE FROM web_player_bans
+        //   清掉 PHP 残留（与 prune_orphans 同款 DELETE 范式，但按复合键 target|ban_type 匹配，
+        //   不走 user_name）。Java 侧 alignGate 已把 AlignCfg("bans").pull 置 false，
+        //   不再拉回 extra；本端 self-delete 后下一轮 checkAlignment 差集自然收敛到 0。
+        //   三重安全闸（缺一不可，照抄 prune_orphans 的保险）：
+        //     ① 只清 $extra（Java 明确报「我没有」的 key），$missing/$changed 一律不碰
+        //     ② Java 一条记录都没报上来（count($javaHash)==0）时绝不动表，
+        //        防止 Java 库异常/被清空时把 PHP 的封禁一锅端
+        //     ③ 已过期封禁（expire_time<=now）保留在 extra 里不删 —— 它们是
+        //        「PHP 永久保留历史」的设计意图（见上方注释），self-delete 不碰过期行
+        if ($cat === 'bans' && count($extra) > 0 && count($javaHash) > 0) {
+            $deletedExtras = 0;
+            $keepExtras    = array();
+            try {
+                $delStmt = $db->prepare(
+                    'DELETE FROM web_player_bans WHERE target = :t AND ban_type = :bt'
+                );
+                foreach ($extra as $k) {
+                    // 复合键格式 'target|ban_type'（keycols 顺序）
+                    $seg = explode('|', $k, 2);
+                    if (count($seg) < 2) { $keepExtras[] = $k; continue; }
+                    $t  = $seg[0];
+                    $bt = $seg[1];
+                    // 保留「PHP 永久历史」的过期行（与上方 extra 计算同判据）
+                    if (isset($phpRows[$k]) && !empty($phpRows[$k]['expire_time'])) {
+                        $et = (int)$phpRows[$k]['expire_time'];
+                        if ($et > 1000000000000 || $et < -1000000000000) $et = (int)($et / 1000);
+                        if ($et > 0 && $et <= time()) { $keepExtras[] = $k; continue; }
+                    }
+                    $delStmt->bindValue(':t',  $t,  SQLITE3_TEXT);
+                    $delStmt->bindValue(':bt', $bt, SQLITE3_TEXT);
+                    $delStmt->execute();
+                    if ($db->changes() > 0) {
+                        $deletedExtras++;
+                        unset($phpHash[$k], $phpRows[$k]);
+                    } else {
+                        $keepExtras[] = $k;
+                    }
+                    $delStmt->reset();
+                }
+            } catch (\Throwable $e) {
+                @error_log('[checkAlignment] bans self-delete failed cat=' . $cat . ': ' . $e->getMessage());
+            }
+            // extra 只保留 PHP 仍存在的行（未删成功 + 过期保留）；已 self-delete 的不再交出去
+            $extra = $keepExtras;
+            if ($deletedExtras > 0) {
+                // 注意：$deletedExtras 是本轮删掉的条数；保留样本是 keepExtras 头部（未删的）
+                @error_log('[checkAlignment] bans self-delete: 清掉 PHP 残留 ' . $deletedExtras . ' 条，仍保留 ' . count($keepExtras) . ' 条（含过期）');
+            }
+        }
+
         // ---- 把这些 key 在 PHP 侧的完整行交出去（字段名换成 Java 侧叫法）----
         $rows = array();
         $want = array_merge($changed, $extra);
