@@ -529,7 +529,10 @@ public class Main extends JavaPlugin
         // 125 续15l-2：用户协议拒签集合（deny.json + ban/通配封禁.json 懒重载）
         denyListManager = new DenyListManager(this);
         // 125 续15l-3：通配封禁监听（ban steve_* 等记录到 ban/通配封禁.json）
+        // ★ 15l-7m：WildcardBanManager 内含 @EventHandler（监听原版 /pardon 顺手清通配封禁），
+        //   构造后必须 registerEvents 才生效。
         wildcardBanManager = new WildcardBanManager(this);
+        getServer().getPluginManager().registerEvents(wildcardBanManager, this);
         // shopManager.loadCategories();  // 构造器内已调用，此处重复
 
         getServer().getPluginManager()

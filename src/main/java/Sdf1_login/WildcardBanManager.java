@@ -7,6 +7,11 @@ import com.google.gson.JsonParser;
 import org.bukkit.BanList;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.event.Listener;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.player.PlayerCommandPreprocessEvent;
+import org.bukkit.event.server.ServerCommandEvent;
 
 import java.io.File;
 import java.io.IOException;
@@ -40,7 +45,7 @@ import java.util.regex.Pattern;
  * - `Main.onPlayerJoin` 在风控检查之后调用 {@link #isWildcardBanned}；
  *   命中则直接踢出（文案最小化，不暴露通配封禁机制，沿用「已拒签用户协议」话术）。
  */
-public class WildcardBanManager {
+public class WildcardBanManager implements org.bukkit.event.Listener {
 
     private static final String WILDCARD_BAN_FILE = "ban/通配封禁.json";
     private final JavaPlugin plugin;
@@ -59,6 +64,55 @@ public class WildcardBanManager {
         this.plugin = plugin;
         this.jsonFile = new File(plugin.getDataFolder(), WILDCARD_BAN_FILE);
         ensureJsonExists();
+    }
+
+    // =========================================================
+    // ★ 15l-7m 原版 /pardon 监听（监听 pardon 顺手清通配封禁）
+    //   高版本 MC（26.x）废除了 /unban，只保留 /ban 与 /pardon 两个命令。
+    //   pardon 主号后，本监听器自动：
+    //     ① unban 主号 + 带下划线脏名（2111、2111_）
+    //     ② 清 通配封禁.json 里主号对应的通配记录（如 2111_*）
+    //     ③ 强制 reload 让 cachedPatterns/cachedExactNames 立刻清空
+    //   玩家重连不会再命中旧通配缓存 → 「pardon 后重进又命中通配」的 bug 根治。
+    //   不监听 unban（高版本已废除）；如果老玩家还在用 /unban，原版 /unban 只清
+    //   主号、不碰 通配封禁.json，靠 15l-7g reload 懒同步兜底（主号不在 MC 封禁→清 json）。
+    // =========================================================
+
+    /** 玩家侧 /pardon 监听（优先级 LOWEST，让原版先执行 pardon 再清通配封禁）。 */
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onPlayerPardon(PlayerCommandPreprocessEvent e) {
+        if (e.isCancelled()) return;
+        String msg = e.getMessage().trim();
+        if (msg.isEmpty() || msg.charAt(0) != '/') return;
+        handlePardon(msg.substring(1));
+    }
+
+    /** 控制台侧 /pardon 监听（优先级 LOWEST）。 */
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onConsolePardon(ServerCommandEvent e) {
+        if (e.isCancelled()) return;
+        handlePardon(e.getCommand().trim());
+    }
+
+    /** pardon 命令处理核心：解析主号 → 调 pardonWildcardBan。 */
+    private void handlePardon(String raw) {
+        if (raw == null) return;
+        String lower = raw.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("minecraft:")) {
+            raw = raw.substring(10);
+            lower = lower.substring(10);
+        }
+        // 只匹配 pardon 命令（pardon / pardon <player> / minecraft:pardon）
+        if (!lower.equals("pardon") && !lower.startsWith("pardon ")) return;
+        String[] parts = raw.trim().split("\\s+");
+        if (parts.length < 2) return; // 无目标名，原版自己报"未找到玩家"
+        String target = parts[1];
+        // 通配封禁主号 = target 直接去掉 * 与尾部分隔符（与 primaryOf 同款语义）
+        String primary = primaryOf(target);
+        if (primary.isEmpty()) return;
+        plugin.getLogger().fine("[通配封禁] pardon 监听命中 /pardon " + target
+                + " → 主号 " + primary + "，开始清理通配封禁");
+        pardonWildcardBan(primary, "pardon 监听自动清理");
     }
 
     /**
@@ -367,6 +421,61 @@ public class WildcardBanManager {
         obj.addProperty("starttime", nowStr);
         obj.addProperty("endtime", 0); // 永久封禁（与 MC banned-players 同步生命周期）
         return obj;
+    }
+
+    /**
+     * ★ 15l-7m 通配封禁 pardon 入口（/sdf1_login pardon <primary> 调用）。
+     * 三步走：① unban 主号（含带下划线脏名 primary_）② 清 通配封禁.json 对应记录
+     * ③ 强制 reload 让 cachedPatterns/cachedExactNames 立刻清空（防玩家重连又命中旧缓存）。
+     * 返回 true=确实有主号/脏名被封被 unban，false=本来就没有封禁（管理员可提示"未被封禁"）。
+     */
+    public boolean pardonWildcardBan(String primary, String msg) {
+        if (primary == null || primary.isEmpty()) return false;
+        String pl = primary.toLowerCase(Locale.ROOT);
+        org.bukkit.BanList bl = org.bukkit.Bukkit.getBanList(BanList.Type.NAME);
+        int unbanCount = 0;
+        // ① unban 主号 + 带下划线脏名（15l-7f 旧逻辑误封的 2111_）
+        for (String name : new String[]{pl, pl + "_"}) {
+            if (bl.getBanEntry(name) != null) {
+                bl.pardon(name);
+                unbanCount++;
+            }
+        }
+        // ② 清 通配封禁.json 里主号对应记录
+        int removed = removeWildcardRecordsByPrimary(pl);
+        // ③ 强制 reload 清缓存
+        cachedFingerprint = "";
+        reload();
+        if (unbanCount > 0 || removed > 0) {
+            plugin.getLogger().info("[通配封禁] pardon 主号 " + primary
+                    + "：unban " + unbanCount + " 条（含脏名），清 json " + removed + " 条"
+                    + (msg != null && !msg.isEmpty() ? "（备注: " + msg + "）" : ""));
+        }
+        return unbanCount > 0 || removed > 0;
+    }
+
+    /** 从 通配封禁.json 移除主号对应的所有记录（通配模式 + 主号精确），返回移除条数。 */
+    private int removeWildcardRecordsByPrimary(String primaryLower) {
+        List<JsonElement> entries = loadRaw();
+        if (entries.isEmpty()) return 0;
+        List<JsonElement> kept = new ArrayList<>();
+        int removed = 0;
+        for (JsonElement el : entries) {
+            if (el == null || !el.isJsonObject()) { kept.add(el); continue; }
+            JsonObject obj = el.getAsJsonObject();
+            String user = str(obj, "user");
+            if (user.isEmpty()) { kept.add(el); continue; }
+            String p = primaryOf(user);
+            if (p.toLowerCase(Locale.ROOT).equals(primaryLower)) {
+                removed++;
+                continue;
+            }
+            kept.add(el);
+        }
+        if (removed > 0) {
+            writeRaw(kept);
+        }
+        return removed;
     }
 
     /** 清理 endtime>0 且已过期的通配封禁条目（目前 buildEntry 固定写 0，本方法为将来预留）。 */

@@ -382,13 +382,17 @@ public class CustomScreenManager implements Listener {
 
         java.util.List<String> pages = new java.util.ArrayList<>();
 
-        // ★ 15l-7j 封页补肉：正文前 ~380 字进封页，但必须在语义边界（。！？；\n）处切，
+        // ★ 15l-7j 封页补肉：正文前 ~150 字进封页，但必须在语义边界（。！？；\n）处切，
         //   残句续下一页（与正文分页同一套 findSemanticCut 切法）。
-        //   ★ 15l-7k：封页 limit 放宽到 400——MC 成书 UI 每屏竖排实际容 ~400 字（380 是旧
-        //   软限制），放宽让「投票规则详见第六章第3节；」这类分号（在 390 左右）能被纳入封页，
-        //   避免切在更早的句号导致「投票规则详见」整段被丢进下一页。
+        //   ★ 15l-7l 修复：limit 改回 150（与 15l-17 对齐）——MC 成书 UI 每屏竖排实际容 ~155 字，
+        //   15l-7k 把 limit 放宽到 400 是错误诊断（误以为 UI 能容 400 字），导致每页 411-420 字
+        //   被 UI 视口裁掉后半（截图实证：第2页 Java 侧 414 字完整，UI 只显示前 ~155 字，
+        //   「玩家应尊重…外挂、刷屏、刷数据」被裁）。150 字 + 语义切点（。！？；）+ 残句续下一页，
+        //   每页刚好一屏 UI 容量，不裁不丢。
+        //   ★ 15l-7k 的「投票规则详见第六章第3节；」分号容差需求，靠 findSemanticCut 的
+        //   容差 limit+20=170 仍能满足（分号若落在 150~170 之间仍纳入切点）。
         if (!body.isEmpty()) {
-            int cut = findSemanticCut(body, 400);
+            int cut = findSemanticCut(body, 150);
             pages.add(body.substring(0, cut));
             body = body.substring(cut);
         }
@@ -405,10 +409,10 @@ public class CustomScreenManager implements Listener {
 
                 // 当前页为空：直接开始新段落
                 if (page.length() == 0) {
-                    if (p.length() > 400) {
+                    if (p.length() > 150) {
                         java.util.List<String> sentences = splitSentences(p);
                         for (String s : sentences) {
-                            if (page.length() + s.length() + 1 > 400 && page.length() > 0) {
+                            if (page.length() + s.length() + 1 > 150 && page.length() > 0) {
                                 pages.add(page.toString().trim());
                                 page = new StringBuilder();
                             }
@@ -421,14 +425,14 @@ public class CustomScreenManager implements Listener {
                 }
 
                 // 当前页已有内容：判断段落是否能整段放入
-                if (page.length() + p.length() + 1 <= 400) {
+                if (page.length() + p.length() + 1 <= 150) {
                     page.append("\n").append(p);
                     continue;
                 }
 
                 // 整段放不进：在「当前页 + 段落」里找语义边界截断
                 String candidate = page.toString() + "\n" + p;
-                int cut = findSemanticCut(candidate, 400);
+                int cut = findSemanticCut(candidate, 150);
                 // ★ 15l-7f 修复：不 trim，保留语义边界（。！？；\n）在页内，避免吃掉前面整段
                 String firstHalf = candidate.substring(0, cut);
                 String secondHalf = candidate.substring(cut);
@@ -439,8 +443,8 @@ public class CustomScreenManager implements Listener {
                 page = new StringBuilder(secondHalf);
 
                 // 若剩余段仍超页，继续按语义截断或按句拆
-                while (page.length() > 400) {
-                    int nextCut = findSemanticCut(page.toString(), 400);
+                while (page.length() > 150) {
+                    int nextCut = findSemanticCut(page.toString(), 150);
                     String chunk = page.substring(0, nextCut);
                     String remain = page.substring(nextCut);
                     while (chunk.endsWith("\n") || chunk.endsWith(" ")) chunk = chunk.substring(0, chunk.length() - 1);
@@ -461,7 +465,7 @@ public class CustomScreenManager implements Listener {
         if (pages.size() > 2) {
             String last = pages.get(pages.size() - 1);
             String prev = pages.get(pages.size() - 2);
-            if (last.length() < 20 && (prev.length() + last.length() + 1) <= 400) {
+            if (last.length() < 20 && (prev.length() + last.length() + 1) <= 150) {
                 pages.set(pages.size() - 2, prev + "\n" + last);
                 pages.remove(pages.size() - 1);
             }
@@ -537,14 +541,15 @@ public class CustomScreenManager implements Listener {
      * 在 limit 以内找最佳语义截断点（。！？；、行首）。
      * ★ 15l-7i 修复：从后往前扫时只接受 i < limit 的句末标点（避免 best 落在 limit 之后
      *   导致切点越界、丢内容）。扫不到则退化按逗号/空格，再退化硬切 limit。
-     * ★ 15l-7k：句末搜索容差放宽到 limit+20——MC 成书 UI 每屏竖排实际容 ~400+ 字，
-     *   最近句末（如分号）若落在 limit~limit+20 之间，纳入切点（避免「投票规则详见…；」
-     *   被 i<limit 跳过后切到更早句号、整段丢进下一页）。超 limit+20 仍硬切 limit。
+     * ★ 15l-7l：句末搜索容差放宽到 limit+20——MC 成书 UI 每屏竖排实际容 ~155 字，
+     *   15l-17 把 limit 改成 150，容差 limit+20=170 仍能在「最近句末落在 150~170 之间」时
+     *   纳入切点（15l-7k 的「投票规则详见第六章第3节；」分号容差需求仍满足）。
+     *   超 limit+20 仍硬切 limit。
      */
     private int findSemanticCut(String s, int limit) {
         if (s.length() <= limit) return s.length();
         int best = -1;
-        int searchEnd = Math.min(s.length() - 1, limit + 20); // ★ 15l-7k 容差 +20
+        int searchEnd = Math.min(s.length() - 1, limit + 20); // ★ 15l-7k 容差 +20（15l-7l 沿用）
         for (int i = searchEnd; i >= 0; i--) {
             char c = s.charAt(i);
             if (c == '。' || c == '！' || c == '？' || c == '；' || c == '\n') {
