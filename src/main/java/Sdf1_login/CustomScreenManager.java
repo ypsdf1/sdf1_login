@@ -498,6 +498,20 @@ public class CustomScreenManager implements Listener {
             }
         }
 
+        // 15m17 成书分页诊断日志: 输出各页字数, 定位"中间页留空"根因
+        StringBuilder diag = new StringBuilder();
+        for (int di = 0; di < pages.size(); di++) {
+            String pg = pages.get(di);
+            if (pg.length() < 100) {
+                diag.append(String.format("页%d=%d字 ", di + 1, pg.length()));
+            }
+        }
+        if (diag.length() > 0) {
+            System.out.println("[成书分页] " + fileName + " 共" + pages.size() + "页, 短页: " + diag.toString().trim());
+        } else {
+            System.out.println("[成书分页] " + fileName + " 共" + pages.size() + "页, 全部满屏");
+        }
+
         bookMeta.setPages(pages);
         book.setItemMeta(meta);
         return book;
