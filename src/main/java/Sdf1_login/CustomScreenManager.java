@@ -399,7 +399,7 @@ public class CustomScreenManager implements Listener {
             int coverLimit = 115;
             // [15m8 句末切点歇着] int best=-1; for(i..) if(。！？；\n){best=i+1;break;}
             // [15m8 句末切点歇着] int cut = (best<55)? Math.min(body.length(),coverLimit) : Math.min(body.length(),best);
-            int cut = Math.min(body.length(), coverLimit);
+            int cut = protectCut(body, Math.min(body.length(), coverLimit));
             pages.add(body.substring(0, cut));
             body = body.substring(cut);
         }
@@ -448,7 +448,7 @@ public class CustomScreenManager implements Listener {
 
                 // 整段放不进：在「当前页 + 段落」里找语义边界截断
                 String candidate = page.toString() + "\n" + p;
-                int cut = findSemanticCut(candidate, 115);
+                int cut = protectCut(candidate, findSemanticCut(candidate, 115));
                 // ★ 15l-7f 修复：不 trim，保留语义边界（。！？；\n）在页内，避免吃掉前面整段
                 String firstHalf = candidate.substring(0, cut);
                 String secondHalf = candidate.substring(cut);
@@ -460,7 +460,7 @@ public class CustomScreenManager implements Listener {
 
                 // 若剩余段仍超页，继续按语义截断或按句拆
                 while (page.length() > 115) {
-                    int nextCut = findSemanticCut(page.toString(), 115);
+                    int nextCut = protectCut(page.toString(), findSemanticCut(page.toString(), 115));
                     String chunk = page.substring(0, nextCut);
                     String remain = page.substring(nextCut);
                     while (chunk.endsWith("\n") || chunk.endsWith(" ")) chunk = chunk.substring(0, chunk.length() - 1);
@@ -519,6 +519,41 @@ public class CustomScreenManager implements Listener {
         int start = 0;
         while (start < s.length() && (s.charAt(start) == '\n' || s.charAt(start) == ' ')) start++;
         return s.substring(start);
+    }
+
+    /**
+     * 15m27 整字符硬切 + 编号保护: 切点若劈到"第 N 节/章/条/款"编号中间(如"第六章第 3"被切成
+     *   "第六章第 3" + "节；"), 回退到编号前(让"节"跟数字一起进下一页)。
+     *   只保护"第X"类编号(节/章/条/款), 不影响其他整字符切点。
+     */
+    static int safeCut(int limit) {
+        return limit; // 先返回limit, 调用处拿到substring(0,cut)后检查切点
+    }
+
+    /** 15m27 编号保护: 若切点把"第X节/章/条/款"劈开(切点在"第X"与"节/章/条/款"之间), 回退到"第"前。 */
+    static int protectCut(String s, int cut) {
+        // 切点处: s[0..cut) 是本页, s[cut..] 是下页
+        // 若本页末字是"第"或数字, 且下页首字是"节/章/条/款" → 编号被劈, 回退
+        if (cut <= 0 || cut >= s.length()) return cut;
+        char lastChar = s.charAt(cut - 1);
+        char nextChar = s.charAt(cut);
+        // 下页首字是编号后缀(节/章/条/款)且本页末字是数字或"第" → 回退到"第"前
+        if ((nextChar == '节' || nextChar == '章' || nextChar == '条' || nextChar == '款')
+                && (Character.isDigit(lastChar) || lastChar == '第')) {
+            // 往回找"第"字(或数字串首), 把整段编号留到下一页
+            int rollback = cut;
+            while (rollback > 0) {
+                char c = s.charAt(rollback - 1);
+                if (c == '第' || (Character.isDigit(c) && rollback > 1 && s.charAt(rollback - 2) != ' ')) {
+                    if (c == '第') { rollback--; break; }
+                    // 数字串: 往回到数字首
+                    if (Character.isDigit(c)) rollback--;
+                    else break;
+                } else break;
+            }
+            return Math.max(rollback, cut - 10); // 最多回退10字, 防过度回退
+        }
+        return cut;
     }
 
     /**
