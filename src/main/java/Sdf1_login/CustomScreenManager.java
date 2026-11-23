@@ -394,19 +394,12 @@ public class CustomScreenManager implements Listener {
         //   封页只填 20 字孤稀。改贪心 fill 直接取前 85 字（残句续下一页），封页满屏。
         //   正文页仍用 findSemanticCut 语义切（不劈词）。
         if (!body.isEmpty()) {
-            // 15m8 封页根治"劈在句末/标题": 满屏贪心但避开孤短句末切点。
-            //   从100往回扫句末标点(。！？；\n), 若切点<55字(孤短, 如"所有玩家一律平等；")
-            //   则退化硬切100(残句续下页, 玩家能读懂), 封页不孤稀也不劈标题。
+            // 15m10 封页统一整字符硬切100(封页不再往回扫句末, 与正文页同策略):
+            //   先验证"整字符切"会不会断标点。封页/正文页都先歇着句末切点, 纯按字数切。
             int coverLimit = 100;
-            int best = -1;
-            for (int i = Math.min(body.length() - 1, coverLimit); i >= 0; i--) {
-                char c = body.charAt(i);
-                if (c == '。' || c == '！' || c == '？' || c == '；' || c == '\n') {
-                    best = i + 1;
-                    break;
-                }
-            }
-            int cut = (best < 55) ? Math.min(body.length(), coverLimit) : Math.min(body.length(), best);
+            // [15m8 句末切点歇着] int best=-1; for(i..) if(。！？；\n){best=i+1;break;}
+            // [15m8 句末切点歇着] int cut = (best<55)? Math.min(body.length(),coverLimit) : Math.min(body.length(),best);
+            int cut = Math.min(body.length(), coverLimit);
             pages.add(body.substring(0, cut));
             body = body.substring(cut);
         }
@@ -579,34 +572,22 @@ public class CustomScreenManager implements Listener {
      * ★ 15l-7m：容差收紧 limit+20→limit+10——旧 +20 把切点推到 140 字（120+20），
      *   超 MC 成书 UI 一屏竖排实际视口 ~130 字，仍劈「使用/法」。+10 时 100+10=110，
      *   安全落视口内。超 limit+10 仍硬切 limit。
-     * ★ 15m9：孤短句末退化硬切——句末标点切点若 < 55 字（孤短，如"所有玩家一律平等；"
-     *   后标题没跟上），退化成硬切 limit（残句续下页，玩家能读懂），正文页不再劈在 ；上。
+    /**
+     * 在 limit 以内找最佳语义截断点（。！？；、行首）。
+     * ★ 15l-7i/7m/9 语义切逻辑已实现, 但 15m10 先"歇着"——验证整字符硬切是否会断标点。
+     *   当前直接硬切 limit(纯按字数), 句末/逗号切点全部块注释保留(不删), 后续若整字符
+     *   也断标点(说明水还深)再启语义切。
      */
     private int findSemanticCut(String s, int limit) { return findSemanticCut(s, limit, 10); }
     private int findSemanticCut(String s, int limit, int tol) {
         if (s.length() <= limit) return s.length();
-        int searchEnd = Math.min(s.length() - 1, limit + tol); // ★ 15m4 容差参数化(默认10,封页20)
-        // 1) 句末标点(。！？；\n) 往回扫, 取第一个
-        int best = -1;
-        for (int i = searchEnd; i >= 0; i--) {
-            char c = s.charAt(i);
-            if (c == '。' || c == '！' || c == '？' || c == '；' || c == '\n') {
-                best = i + 1;
-                break;
-            }
-        }
-        // 2) ★ 15m9 孤短句末退化: 句末切点 < 55 字(孤短, 如"所有玩家一律平等；"后标题没跟上)
-        //    → 不走句末, 退化到 3) 逗号/空格; 仍无 → 4) 硬切 limit(残句续下页, 玩家能读懂)
-        if (best < 55) best = -1;
-        if (best > 0 && best <= limit + tol) return best;
-        // 3) 退化: limit 以内找逗号/空格
-        for (int i = Math.min(s.length() - 1, limit - 1); i >= 0; i--) {
-            char c = s.charAt(i);
-            if (c == '，' || c == ',' || c == '、' || c == ' ' || c == '\n') {
-                return i + 1;
-            }
-        }
-        // 4) 硬切 limit
+        // 15m10 先歇着句末/逗号语义切, 统一整字符硬切 limit:
+        //   验证"纯按字数切"会不会把标点劈到下一页。若整字符也断标点, 水还深, 再启语义切。
+        // [15m9 句末歇着] int searchEnd=Math.min(s.length()-1, limit+tol); int best=-1;
+        // [15m9 句末歇着] for(int i=searchEnd;i>=0;i--){char c=s.charAt(i);if(c=='。'||c=='！'||c=='？'||c=='；'||c=='\n'){best=i+1;break;}}
+        // [15m9 孤短退化歇着] if(best<55)best=-1; if(best>0&&best<=limit+tol)return best;
+        // [15m9 逗号退化歇着] for(int i=Math.min(s.length()-1,limit-1);i>=0;i--){char c=s.charAt(i);if(c=='，'||c==','||c=='、'||c==' '||c=='\n')return i+1;}
+        // 整字符硬切 limit
         return limit;
     }
 
