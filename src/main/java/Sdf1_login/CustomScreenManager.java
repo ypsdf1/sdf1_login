@@ -394,9 +394,12 @@ public class CustomScreenManager implements Listener {
         //   封页只填 20 字孤稀。改贪心 fill 直接取前 85 字（残句续下一页），封页满屏。
         //   正文页仍用 findSemanticCut 语义切（不劈词）。
         if (!body.isEmpty()) {
-            // 15m18 封页走 findSemanticCut 语义切(启回句末标点切, 不劈词不劈标题)
-            int coverLimit = 95;
-            int cut = findSemanticCut(body, coverLimit);
+            // 15m10 封页统一整字符硬切100(封页不再往回扫句末, 与正文页同策略):
+            //   先验证"整字符切"会不会断标点。封页/正文页都先歇着句末切点, 纯按字数切。
+            int coverLimit = 115;
+            // [15m8 句末切点歇着] int best=-1; for(i..) if(。！？；\n){best=i+1;break;}
+            // [15m8 句末切点歇着] int cut = (best<55)? Math.min(body.length(),coverLimit) : Math.min(body.length(),best);
+            int cut = Math.min(body.length(), coverLimit);
             pages.add(body.substring(0, cut));
             body = body.substring(cut);
         }
@@ -413,19 +416,19 @@ public class CustomScreenManager implements Listener {
 
                 // 当前页为空：直接开始新段落
                 if (page.length() == 0) {
-                    if (p.length() > 95) {
+                    if (p.length() > 115) {
                         java.util.List<String> sentences = splitSentences(p);
                         for (String s : sentences) {
                             // ★ 15m：单句本身超 85（长句无句末可拆）→ 硬切 85，残句进下一页
-                            while (s.length() > 95) {
-                                if (page.length() + 95 + 1 > 95 && page.length() > 0) {
+                            while (s.length() > 115) {
+                                if (page.length() + 115 + 1 > 115 && page.length() > 0) {
                                     pages.add(page.toString().trim());
                                     page = new StringBuilder();
                                 }
-                                page.append(s.substring(0, 95));
-                                s = s.substring(95);
+                                page.append(s.substring(0, 115));
+                                s = s.substring(115);
                             }
-                            if (page.length() + s.length() + 1 > 95 && page.length() > 0) {
+                            if (page.length() + s.length() + 1 > 115 && page.length() > 0) {
                                 pages.add(page.toString().trim());
                                 page = new StringBuilder();
                             }
@@ -438,14 +441,14 @@ public class CustomScreenManager implements Listener {
                 }
 
                 // 当前页已有内容：判断段落是否能整段放入
-                if (page.length() + p.length() + 1 <= 95) {
+                if (page.length() + p.length() + 1 <= 115) {
                     page.append("\n").append(p);
                     continue;
                 }
 
                 // 整段放不进：在「当前页 + 段落」里找语义边界截断
                 String candidate = page.toString() + "\n" + p;
-                int cut = findSemanticCut(candidate, 95);
+                int cut = findSemanticCut(candidate, 115);
                 // ★ 15l-7f 修复：不 trim，保留语义边界（。！？；\n）在页内，避免吃掉前面整段
                 String firstHalf = candidate.substring(0, cut);
                 String secondHalf = candidate.substring(cut);
@@ -456,8 +459,8 @@ public class CustomScreenManager implements Listener {
                 page = new StringBuilder(secondHalf);
 
                 // 若剩余段仍超页，继续按语义截断或按句拆
-                while (page.length() > 95) {
-                    int nextCut = findSemanticCut(page.toString(), 95);
+                while (page.length() > 115) {
+                    int nextCut = findSemanticCut(page.toString(), 115);
                     String chunk = page.substring(0, nextCut);
                     String remain = page.substring(nextCut);
                     while (chunk.endsWith("\n") || chunk.endsWith(" ")) chunk = chunk.substring(0, chunk.length() - 1);
@@ -478,7 +481,7 @@ public class CustomScreenManager implements Listener {
         if (pages.size() > 2) {
             String last = pages.get(pages.size() - 1);
             String prev = pages.get(pages.size() - 2);
-            if (last.length() < 20 && (prev.length() + last.length() + 1) <= 95) {
+            if (last.length() < 20 && (prev.length() + last.length() + 1) <= 115) {
                 pages.set(pages.size() - 2, prev + "\n" + last);
                 pages.remove(pages.size() - 1);
             }
@@ -488,25 +491,10 @@ public class CustomScreenManager implements Listener {
         for (int pi = 1; pi + 1 < pages.size(); pi++) {
             String cur = pages.get(pi);
             String nxt = pages.get(pi + 1);
-            // 15m16 放宽中间孤短页合并: 上限165→175, 阈值50→55(治"残句刚好50字合不了")
-            if (cur.length() < 55 && (cur.length() + nxt.length() + 1) <= 145) {
+            if (cur.length() < 50 && (cur.length() + nxt.length() + 1) <= 165) {
                 pages.set(pi + 1, cur + "\n" + nxt);
                 pages.remove(pi);
             }
-        }
-
-        // 15m17 成书分页诊断日志: 输出各页字数, 定位"中间页留空"根因
-        StringBuilder diag = new StringBuilder();
-        for (int di = 0; di < pages.size(); di++) {
-            String pg = pages.get(di);
-            if (pg.length() < 100) {
-                diag.append(String.format("页%d=%d字 ", di + 1, pg.length()));
-            }
-        }
-        if (diag.length() > 0) {
-            plugin.getLogger().info("[成书分页] " + fileName + " 共" + pages.size() + "页, 短页: " + diag.toString().trim());
-        } else {
-            plugin.getLogger().info("[成书分页] " + fileName + " 共" + pages.size() + "页, 全部满屏");
         }
 
         bookMeta.setPages(pages);
@@ -605,39 +593,16 @@ public class CustomScreenManager implements Listener {
      *   当前直接硬切 limit(纯按字数), 句末/逗号切点全部块注释保留(不删), 后续若整字符
      *   也断标点(说明水还深)再启语义切。
      */
-    /**
-     * 在 limit 以内找最佳语义截断点（。！？；、行首）。
-     * ★ 15l-7i 修复：从后往前扫时只接受 i < limit 的句末标点（避免 best 落在 limit 之后
-     *   导致切点越界、丢内容）。扫不到则退化按逗号/空格，再退化硬切 limit。
-     * ★ 15l-7m：容差收紧 limit+20→limit+10。
-     * ★ 15m9：孤短句末退化硬切——句末标点切点若 < 55 字（孤短），退化到逗号/空格，仍无→硬切 limit。
-     * ★ 15m18 启回语义切：治中间页"段短不切"留空1/4(旧整字符硬切, 段<limit不切致页短)。
-     */
     private int findSemanticCut(String s, int limit) { return findSemanticCut(s, limit, 10); }
     private int findSemanticCut(String s, int limit, int tol) {
         if (s.length() <= limit) return s.length();
-        int searchEnd = Math.min(s.length() - 1, limit + tol);
-        int best = -1;
-        // 15m24 句末切点不再认\n(换行): 标题行"二、玩家权利与义务\n"的\n被当孤短切点,
-        //   致第3/4页只有标题+一两句就切, 下面全空。只认。！？；真句末标点。
-        for (int i = searchEnd; i >= 0; i--) {
-            char c = s.charAt(i);
-            if (c == '。' || c == '！' || c == '？' || c == '；') {
-                best = i + 1;
-                break;
-            }
-        }
-        // 15m23 孤短句末退化: 阈值100→105(<105字句末切点全退化逗号/硬切, 满屏不稀疏)
-        //   UI一屏实际容量~90字, 旧100阈值让100-115区间句末切点≥100保留→仍稀疏。
-        //   105=coverLimit, <105全退化, ≥105(105-115)保留语义切。若仍稀疏→纯硬切放弃句末。
-        if (best < 95) best = -1;
-        if (best > 0 && best <= limit + tol) return best;
-        for (int i = Math.min(s.length() - 1, limit - 1); i >= 0; i--) {
-            char c = s.charAt(i);
-            if (c == '，' || c == ',' || c == '、' || c == ' ') {
-                return i + 1;
-            }
-        }
+        // 15m10 先歇着句末/逗号语义切, 统一整字符硬切 limit:
+        //   验证"纯按字数切"会不会把标点劈到下一页。若整字符也断标点, 水还深, 再启语义切。
+        // [15m9 句末歇着] int searchEnd=Math.min(s.length()-1, limit+tol); int best=-1;
+        // [15m9 句末歇着] for(int i=searchEnd;i>=0;i--){char c=s.charAt(i);if(c=='。'||c=='！'||c=='？'||c=='；'||c=='\n'){best=i+1;break;}}
+        // [15m9 孤短退化歇着] if(best<55)best=-1; if(best>0&&best<=limit+tol)return best;
+        // [15m9 逗号退化歇着] for(int i=Math.min(s.length()-1,limit-1);i>=0;i--){char c=s.charAt(i);if(c=='，'||c==','||c=='、'||c==' '||c=='\n')return i+1;}
+        // 整字符硬切 limit
         return limit;
     }
 
