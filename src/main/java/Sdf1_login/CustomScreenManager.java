@@ -530,28 +530,25 @@ public class CustomScreenManager implements Listener {
         return limit; // 先返回limit, 调用处拿到substring(0,cut)后检查切点
     }
 
-    /** 15m27 编号保护: 若切点把"第X节/章/条/款"劈开(切点在"第X"与"节/章/条/款"之间), 回退到"第"前。 */
+    /** 15m28 编号保护(放宽触发): 切点若把"第X节/章/条/款"类编号劈开, 回退到"第"前。
+     *  15m27 bug: 原触发要"末字=数字/第 且 下页首字=节/章/条/款"同时成立才回退,
+     *  实际渲染"节"被甩到下一页时 Java 切点处 lastChar 常是普通汉字(非数字), 触发不中。
+     *  放宽: 只要 末字是数字/"第"(编号主体留页) 或 下页首字是"节/章/条/款"(编号后缀甩页), 一律回退。 */
     static int protectCut(String s, int cut) {
-        // 切点处: s[0..cut) 是本页, s[cut..] 是下页
-        // 若本页末字是"第"或数字, 且下页首字是"节/章/条/款" → 编号被劈, 回退
         if (cut <= 0 || cut >= s.length()) return cut;
         char lastChar = s.charAt(cut - 1);
         char nextChar = s.charAt(cut);
-        // 下页首字是编号后缀(节/章/条/款)且本页末字是数字或"第" → 回退到"第"前
-        if ((nextChar == '节' || nextChar == '章' || nextChar == '条' || nextChar == '款')
-                && (Character.isDigit(lastChar) || lastChar == '第')) {
-            // 往回找"第"字(或数字串首), 把整段编号留到下一页
+        boolean pageEndIsNumOrDi = Character.isDigit(lastChar) || lastChar == '第';
+        boolean nextIsSuffix = (nextChar == '节' || nextChar == '章' || nextChar == '条' || nextChar == '款');
+        if (pageEndIsNumOrDi || nextIsSuffix) {
+            // 往回找编号起点: 先回数字串, 跳过空白, 再回"第"字, 把整段编号留到下一页
             int rollback = cut;
-            while (rollback > 0) {
-                char c = s.charAt(rollback - 1);
-                if (c == '第' || (Character.isDigit(c) && rollback > 1 && s.charAt(rollback - 2) != ' ')) {
-                    if (c == '第') { rollback--; break; }
-                    // 数字串: 往回到数字首
-                    if (Character.isDigit(c)) rollback--;
-                    else break;
-                } else break;
-            }
-            return Math.max(rollback, cut - 10); // 最多回退10字, 防过度回退
+            while (rollback > 0 && Character.isDigit(s.charAt(rollback - 1))) rollback--;
+            while (rollback > 0 && s.charAt(rollback - 1) == ' ') rollback--;
+            if (rollback > 0 && s.charAt(rollback - 1) == '第') rollback--;
+            int maxRollback = cut - 10;
+            if (rollback < maxRollback) rollback = maxRollback;
+            if (rollback < cut) return rollback;
         }
         return cut;
     }
