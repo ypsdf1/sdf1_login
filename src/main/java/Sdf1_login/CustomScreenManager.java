@@ -543,6 +543,9 @@ public class CustomScreenManager implements Listener {
         s = s.replaceAll("(?<!\\*)\\*(?!\\*)", "");
         // 去代码反引号
         s = s.replace("`", "");
+        // 15m14 去 emoji/非常规字符(⚠️、✅、❌ 等), 防成书 UI 渲染乱码方块
+        //   保留常见标点与中英文, 其他非 BMP 字符(emoji 区段 U+1F000~U+FFFF)直接删
+        s = s.replaceAll("[\\x{1F000}-\\x{1FFFF}\\x{2600}-\\x{27BF}\\x{2B00}-\\x{2BFF}]", "");
         // 压缩 3 行以上空行
         s = s.replaceAll("\\n{3,}", "\n\n");
         return s;
