@@ -579,12 +579,15 @@ public class CustomScreenManager implements Listener {
      * ★ 15l-7m：容差收紧 limit+20→limit+10——旧 +20 把切点推到 140 字（120+20），
      *   超 MC 成书 UI 一屏竖排实际视口 ~130 字，仍劈「使用/法」。+10 时 100+10=110，
      *   安全落视口内。超 limit+10 仍硬切 limit。
+     * ★ 15m9：孤短句末退化硬切——句末标点切点若 < 55 字（孤短，如"所有玩家一律平等；"
+     *   后标题没跟上），退化成硬切 limit（残句续下页，玩家能读懂），正文页不再劈在 ；上。
      */
     private int findSemanticCut(String s, int limit) { return findSemanticCut(s, limit, 10); }
     private int findSemanticCut(String s, int limit, int tol) {
         if (s.length() <= limit) return s.length();
-        int best = -1;
         int searchEnd = Math.min(s.length() - 1, limit + tol); // ★ 15m4 容差参数化(默认10,封页20)
+        // 1) 句末标点(。！？；\n) 往回扫, 取第一个
+        int best = -1;
         for (int i = searchEnd; i >= 0; i--) {
             char c = s.charAt(i);
             if (c == '。' || c == '！' || c == '？' || c == '；' || c == '\n') {
@@ -592,18 +595,19 @@ public class CustomScreenManager implements Listener {
                 break;
             }
         }
-        if (best <= 0 || best > limit + tol) {
-            // 退化：limit 以内找逗号/空格
-            for (int i = Math.min(s.length() - 1, limit - 1); i >= 0; i--) {
-                char c = s.charAt(i);
-                if (c == '，' || c == ',' || c == '、' || c == ' ' || c == '\n') {
-                    best = i + 1;
-                    break;
-                }
+        // 2) ★ 15m9 孤短句末退化: 句末切点 < 55 字(孤短, 如"所有玩家一律平等；"后标题没跟上)
+        //    → 不走句末, 退化到 3) 逗号/空格; 仍无 → 4) 硬切 limit(残句续下页, 玩家能读懂)
+        if (best < 55) best = -1;
+        if (best > 0 && best <= limit + tol) return best;
+        // 3) 退化: limit 以内找逗号/空格
+        for (int i = Math.min(s.length() - 1, limit - 1); i >= 0; i--) {
+            char c = s.charAt(i);
+            if (c == '，' || c == ',' || c == '、' || c == ' ' || c == '\n') {
+                return i + 1;
             }
         }
-        if (best <= 0 || best > limit + tol) best = limit;
-        return best;
+        // 4) 硬切 limit
+        return limit;
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
