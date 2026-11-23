@@ -394,12 +394,9 @@ public class CustomScreenManager implements Listener {
         //   封页只填 20 字孤稀。改贪心 fill 直接取前 85 字（残句续下一页），封页满屏。
         //   正文页仍用 findSemanticCut 语义切（不劈词）。
         if (!body.isEmpty()) {
-            // 15m10 封页统一整字符硬切100(封页不再往回扫句末, 与正文页同策略):
-            //   先验证"整字符切"会不会断标点。封页/正文页都先歇着句末切点, 纯按字数切。
+            // 15m18 封页走 findSemanticCut 语义切(启回句末标点切, 不劈词不劈标题)
             int coverLimit = 105;
-            // [15m8 句末切点歇着] int best=-1; for(i..) if(。！？；\n){best=i+1;break;}
-            // [15m8 句末切点歇着] int cut = (best<55)? Math.min(body.length(),coverLimit) : Math.min(body.length(),best);
-            int cut = Math.min(body.length(), coverLimit);
+            int cut = findSemanticCut(body, coverLimit);
             pages.add(body.substring(0, cut));
             body = body.substring(cut);
         }
@@ -608,16 +605,35 @@ public class CustomScreenManager implements Listener {
      *   当前直接硬切 limit(纯按字数), 句末/逗号切点全部块注释保留(不删), 后续若整字符
      *   也断标点(说明水还深)再启语义切。
      */
+    /**
+     * 在 limit 以内找最佳语义截断点（。！？；、行首）。
+     * ★ 15l-7i 修复：从后往前扫时只接受 i < limit 的句末标点（避免 best 落在 limit 之后
+     *   导致切点越界、丢内容）。扫不到则退化按逗号/空格，再退化硬切 limit。
+     * ★ 15l-7m：容差收紧 limit+20→limit+10。
+     * ★ 15m9：孤短句末退化硬切——句末标点切点若 < 55 字（孤短），退化到逗号/空格，仍无→硬切 limit。
+     * ★ 15m18 启回语义切：治中间页"段短不切"留空1/4(旧整字符硬切, 段<limit不切致页短)。
+     */
     private int findSemanticCut(String s, int limit) { return findSemanticCut(s, limit, 10); }
     private int findSemanticCut(String s, int limit, int tol) {
         if (s.length() <= limit) return s.length();
-        // 15m10 先歇着句末/逗号语义切, 统一整字符硬切 limit:
-        //   验证"纯按字数切"会不会把标点劈到下一页。若整字符也断标点, 水还深, 再启语义切。
-        // [15m9 句末歇着] int searchEnd=Math.min(s.length()-1, limit+tol); int best=-1;
-        // [15m9 句末歇着] for(int i=searchEnd;i>=0;i--){char c=s.charAt(i);if(c=='。'||c=='！'||c=='？'||c=='；'||c=='\n'){best=i+1;break;}}
-        // [15m9 孤短退化歇着] if(best<55)best=-1; if(best>0&&best<=limit+tol)return best;
-        // [15m9 逗号退化歇着] for(int i=Math.min(s.length()-1,limit-1);i>=0;i--){char c=s.charAt(i);if(c=='，'||c==','||c=='、'||c==' '||c=='\n')return i+1;}
-        // 整字符硬切 limit
+        int searchEnd = Math.min(s.length() - 1, limit + tol);
+        int best = -1;
+        for (int i = searchEnd; i >= 0; i--) {
+            char c = s.charAt(i);
+            if (c == '。' || c == '！' || c == '？' || c == '；' || c == '\n') {
+                best = i + 1;
+                break;
+            }
+        }
+        // 15m9 孤短句末退化: 句末切点 < 55 字(孤短) → 退化到逗号/空格
+        if (best < 55) best = -1;
+        if (best > 0 && best <= limit + tol) return best;
+        for (int i = Math.min(s.length() - 1, limit - 1); i >= 0; i--) {
+            char c = s.charAt(i);
+            if (c == '，' || c == ',' || c == '、' || c == ' ' || c == '\n') {
+                return i + 1;
+            }
+        }
         return limit;
     }
 
