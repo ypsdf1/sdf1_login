@@ -625,9 +625,10 @@ public class CustomScreenManager implements Listener {
                 break;
             }
         }
-        // 15m22 孤短句末退化: 阈值90→100(<100字句末切点全退化逗号/硬切, 满屏不稀疏;
-        //   100字以上句末切点保留语义切不劈词。UI一屏~100字, <100必稀疏)。
-        if (best < 100) best = -1;
+        // 15m23 孤短句末退化: 阈值100→105(<105字句末切点全退化逗号/硬切, 满屏不稀疏)
+        //   UI一屏实际容量~90字, 旧100阈值让100-115区间句末切点≥100保留→仍稀疏。
+        //   105=coverLimit, <105全退化, ≥105(105-115)保留语义切。若仍稀疏→纯硬切放弃句末。
+        if (best < 105) best = -1;
         if (best > 0 && best <= limit + tol) return best;
         for (int i = Math.min(s.length() - 1, limit - 1); i >= 0; i--) {
             char c = s.charAt(i);
