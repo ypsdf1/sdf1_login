@@ -394,9 +394,9 @@ public class CustomScreenManager implements Listener {
         //   封页只填 20 字孤稀。改贪心 fill 直接取前 85 字（残句续下一页），封页满屏。
         //   正文页仍用 findSemanticCut 语义切（不劈词）。
         if (!body.isEmpty()) {
-            // 15m4 封页贪心 fill 85: 残句续第2页, 封页满屏不稀疏
-            //   (往前扫遇长段早停23字孤稀, 改贪心满屏; 末字劈词可接受, 残句续下页玩家能读懂)
-            int cut = Math.min(body.length(), 85);
+            // 15m6 封页贪心 fill 95: 85满屏后用户要再大一点点(一次加10, 慢慢找合适大小)
+            //   残句续第2页, 末字劈词可接受, 残句交中间孤短页合并130兜底
+            int cut = Math.min(body.length(), 95);
 
             pages.add(body.substring(0, cut));
             body = body.substring(cut);
