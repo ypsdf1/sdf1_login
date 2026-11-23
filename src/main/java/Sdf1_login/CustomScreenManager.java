@@ -425,8 +425,10 @@ public class CustomScreenManager implements Listener {
                                     pages.add(page.toString().trim());
                                     page = new StringBuilder();
                                 }
-                                page.append(s.substring(0, 115));
-                                s = s.substring(115);
+                                // 15m28: 115 硬切前套 protectCut, 防劈"第N节/章/条/款"编号
+                                int hardCut = protectCut(s, 115);
+                                page.append(s.substring(0, hardCut));
+                                s = s.substring(hardCut);
                             }
                             if (page.length() + s.length() + 1 > 115 && page.length() > 0) {
                                 pages.add(page.toString().trim());
