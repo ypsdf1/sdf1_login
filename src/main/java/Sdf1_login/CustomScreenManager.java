@@ -504,9 +504,9 @@ public class CustomScreenManager implements Listener {
             }
         }
         if (diag.length() > 0) {
-            System.out.println("[成书分页] " + fileName + " 共" + pages.size() + "页, 短页: " + diag.toString().trim());
+            plugin.getLogger().info("[成书分页] " + fileName + " 共" + pages.size() + "页, 短页: " + diag.toString().trim());
         } else {
-            System.out.println("[成书分页] " + fileName + " 共" + pages.size() + "页, 全部满屏");
+            plugin.getLogger().info("[成书分页] " + fileName + " 共" + pages.size() + "页, 全部满屏");
         }
 
         bookMeta.setPages(pages);
