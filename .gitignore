@@ -120,6 +120,9 @@ test.*
 *.py
 # 屏蔽其它文件
 /*.md
+/*.htm
+/*.html
+/test*.*
 # 过滤readme和配置文件
 !readme.md
 /破甲提示词
@@ -169,4 +172,3 @@ test.*
 
 # 敏感凭证（禁入git）
 account.json
-
