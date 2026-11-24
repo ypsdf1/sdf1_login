@@ -385,12 +385,13 @@ public class RulesCLIManager implements Listener {
                 StringBuffer lb = new StringBuffer();
                 while (lm.find()) {
                     String text = lm.group(1), url = lm.group(2);
+                    // 15m41 成书UI竖排短词, 对齐 CustomScreenManager (长英文地址必劈, 用短词+聊天补完整url)
                     String src;
-                    if (!webHost.isEmpty() && url.contains(webHost)) src = "插件PHP工单";
-                    else if (url.contains("gitee.com")) src = "Gitee issue";
-                    else if (url.contains("gitcode.com")) src = "GitCode issue";
-                    else if (url.contains("github.com")) src = "GitHub issue";
-                    else if (url.startsWith("mailto:")) src = "邮箱";
+                    if (!webHost.isEmpty() && url.contains(webHost)) src = "官方工单";
+                    else if (url.contains("gitee.com")) src = "官方工单(Gitee)";
+                    else if (url.contains("gitcode.com")) src = "官方工单(GitCode)";
+                    else if (url.contains("github.com")) src = "官方工单(GitHub)";
+                    else if (url.startsWith("mailto:")) src = "官方邮箱";
                     else src = "";
                     String rep = src.isEmpty() ? text : text + "（" + src + "）";
                     lm.appendReplacement(lb, java.util.regex.Matcher.quoteReplacement(rep));
@@ -740,10 +741,33 @@ public class RulesCLIManager implements Listener {
             p.openBook(bm);
             int pageCount = ((org.bukkit.inventory.meta.BookMeta) book.getItemMeta()).getPages().size();
             p.sendMessage(Component.text("§a已打开成书「" + key + "」（共 " + pageCount + " 页），右键翻页，合上后再次右键可继续。"));
+            // 15m41 成书里链接只放短词(官方工单/官方邮箱, 竖排不劈), 完整地址这里聊天补(横排不劈), 读者成书看短词聊天看完整
+            List<String> urls = extractLinkUrls(content);
+            if (!urls.isEmpty()) {
+                StringBuilder tip = new StringBuilder("§e[申诉渠道完整地址] §7");
+                for (int k = 0; k < urls.size(); k++) {
+                    if (k > 0) tip.append(" §7| ");
+                    tip.append("§f").append(urls.get(k));
+                }
+                p.sendMessage(Component.text(tip.toString()));
+            }
         } catch (Exception ex) {
             plugin.getLogger().warning("[用户协议] openBook 失败 " + key + ": " + ex.getMessage());
             p.sendMessage(Component.text("§c成书打开失败，改用聊天展示原文："));
             for (String pg : paginate(content, 150)) p.sendMessage(Component.text("§7" + pg));
         }
+    }
+
+    /** 15m41 提取 markdown 内容里所有 [text](url) 的 url(去重保序), 供开成书时聊天补完整地址. */
+    private java.util.List<String> extractLinkUrls(String rawContent) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (rawContent == null) return out;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\[([^\\]]*)\\]\\(([^)]*)\\)").matcher(rawContent);
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        while (m.find()) {
+            String url = m.group(2).trim();
+            if (!url.isEmpty() && !url.equals("#") && seen.add(url)) out.add(url);
+        }
+        return out;
     }
 }

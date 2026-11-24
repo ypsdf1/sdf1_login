@@ -615,13 +615,15 @@ public class CustomScreenManager implements Listener {
             StringBuffer buf = new StringBuffer();
             while (lm.find()) {
                 String text = lm.group(1), url = lm.group(2);
+                // 15m41 成书UI竖排每列~7-8字, 长英文地址必劈. 成书里只放短词(官方工单/官方邮箱, 4字不劈),
+                //   完整 url 由 openBook 时聊天框补提示(横排不劈). 读者成书看短词, 聊天看完整地址.
                 String src;
-                if (!webHost.isEmpty() && url.contains(webHost)) src = "插件PHP工单";   // 命中插件自己的工单地址
-                else if (url.contains("gitee.com")) src = "Gitee issue";
-                else if (url.contains("gitcode.com")) src = "GitCode issue";
-                else if (url.contains("github.com")) src = "GitHub issue";
-                else if (url.startsWith("mailto:")) src = "邮箱";
-                else if (url.startsWith("http://") || url.startsWith("https://")) src = "网页链接";
+                if (!webHost.isEmpty() && url.contains(webHost)) src = "官方工单";   // 命中插件自己的工单地址
+                else if (url.contains("gitee.com")) src = "官方工单(Gitee)";
+                else if (url.contains("gitcode.com")) src = "官方工单(GitCode)";
+                else if (url.contains("github.com")) src = "官方工单(GitHub)";
+                else if (url.startsWith("mailto:")) src = "官方邮箱";
+                else if (url.startsWith("http://") || url.startsWith("https://")) src = "网页";
                 else src = "";
                 String rep = src.isEmpty() ? text : text + "（" + src + "）";
                 lm.appendReplacement(buf, java.util.regex.Matcher.quoteReplacement(rep));
