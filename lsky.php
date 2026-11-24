@@ -30,21 +30,68 @@ if (!defined('LSKY_ALLOWED_HOST_PREFIX')) {
  *   - type = GitHub → 走 GitHub issue（本期不实现，返回 easy=false）
  * 文件缺失/解析失败 → 全空（调用方按"未配置"兜底 LSKY_ALLOWED_HOST_PREFIX）。
  */
+/**
+ * 加载 img.json（15m44j 改读新格式 + 每次调用重新读文件=懒重载, 不缓存）。
+ *
+ * 新格式（用户 2026-11-24 定调）：
+ *   api.baseurl / api.key       — EasyImages2.0 图床地址+密钥
+ *   图像/附件支持.附件支持      — 总开关（false 时整段禁用图片上传）
+ *   图像/附件支持.最大图片数量  — 单工单最多几张（默认 3）
+ *   图像/附件支持.最大大小      — 单张大小上限, 单位 MB（默认 2）
+ *   图像/附件支持.后缀格式      — 允许的后缀数组（默认 ["jpg","jpeg","png"]）
+ *   模式.type                   — 留空=图床, GitHub=issue（本期不做）
+ *
+ * 返回结构（统一）：
+ *   ['type','baseurl','key','easy',
+ *    'attach_enabled','max_images','max_size_mb','allowed_exts']
+ * 文件缺失/解析失败 → 全默认值（调用方按"未配置"兜底）。
+ */
 function loadImgJson() {
-    $cfg = ['type' => '', 'baseurl' => '', 'key' => ''];
+    // 默认值（文件缺失/解析失败时用）
+    $cfg = [
+        'type' => '',
+        'baseurl' => '',
+        'key' => '',
+        'easy' => false,
+        'attach_enabled' => true,
+        'max_images' => 3,
+        'max_size_mb' => 2,
+        'allowed_exts' => ['jpg', 'jpeg', 'png'],
+    ];
     $file = __DIR__ . '/img.json';
-    if (is_readable($file)) {
-        $j = json_decode((string)@file_get_contents($file), true);
-        if (is_array($j)) {
-            // 模式.type: 留空=走图床, GitHub=走 issue(本期不做, 仍回退图床)
-            $t = isset($j['模式']['type']) ? trim((string)$j['模式']['type']) : '';
-            $cfg['type'] = $t;
-            $cfg['baseurl'] = isset($j['baseurl']) ? trim((string)$j['baseurl']) : '';
-            $cfg['key'] = isset($j['key']) ? trim((string)$j['key']) : '';
-        }
+    if (!is_readable($file)) return $cfg;
+    $j = json_decode((string)@file_get_contents($file), true);
+    if (!is_array($j)) return $cfg;
+
+    // 模式.type
+    $cfg['type'] = isset($j['模式']['type']) ? trim((string)$j['模式']['type']) : '';
+
+    // api.baseurl / api.key（新格式：嵌套在 api 对象下；兼容旧格式：顶层 baseurl/key）
+    if (isset($j['api']) && is_array($j['api'])) {
+        $cfg['baseurl'] = isset($j['api']['baseurl']) ? trim((string)$j['api']['baseurl']) : '';
+        $cfg['key'] = isset($j['api']['key']) ? trim((string)$j['api']['key']) : '';
+    } else {
+        // 兼容旧格式（生产 img.json 还没同步时）
+        $cfg['baseurl'] = isset($j['baseurl']) ? trim((string)$j['baseurl']) : '';
+        $cfg['key'] = isset($j['key']) ? trim((string)$j['key']) : '';
     }
-    // easy = 走 EasyImages2.0（type 非 GitHub 且有 baseurl+key）
-    $cfg['easy'] = ($cfg['type'] !== 'GitHub' && $cfg['baseurl'] !== '' && $cfg['key'] !== '');
+
+    // 图像/附件支持 嵌套对象（新格式）；兼容旧格式：顶层布尔
+    $attach = $j['图像/附件支持'] ?? null;
+    if (is_array($attach)) {
+        $cfg['attach_enabled'] = !empty($attach['附件支持']);
+        $cfg['max_images'] = isset($attach['最大图片数量']) && is_numeric($attach['最大图片数量']) ? (int)$attach['最大图片数量'] : 3;
+        $cfg['max_size_mb'] = isset($attach['最大大小']) && is_numeric($attach['最大大小']) ? (int)$attach['最大大小'] : 2;
+        if (isset($attach['后缀格式']) && is_array($attach['后缀格式'])) {
+            $cfg['allowed_exts'] = array_map(function($e) { return strtolower(trim((string)$e)); }, $attach['后缀格式']);
+        }
+    } elseif (is_bool($attach)) {
+        // 旧格式：顶层布尔（true/false）
+        $cfg['attach_enabled'] = $attach;
+    }
+
+    // easy = 走 EasyImages2.0（type 非 GitHub 且有 baseurl+key 且附件支持开）
+    $cfg['easy'] = ($cfg['type'] !== 'GitHub' && $cfg['baseurl'] !== '' && $cfg['key'] !== '' && $cfg['attach_enabled']);
     return $cfg;
 }
 

@@ -16,24 +16,28 @@
       "备注": "仓库类型2选1，同时双开默认public"
     }
   },
-  "图像/附件支持": true,
-  "图片大小(单位KB)": 2048,
-  "图片备注": "仅使用图床时填写，GitHub可不填",
-  "baseurl": "https://example.com/",
-  "key": "example",
-  "后缀格式": {
-    "写法标准": "1行1个",
-    "建议": "仅开放常见格式，比如jpg、png等",
-    "type": [
+  "图像/附件支持": {
+    "附件支持": true,
+    "最大图片数量": 3,
+    "最大大小": 3,
+    "备注": [
+      "1. 最大大小默认是MB",
+      "2. 后缀格式1行1个"
+    ],
+    "后缀格式": [
       "jpg",
       "png",
       "bmp",
       "jpeg"
     ]
   },
-  "说明": [
-    "1. 默认支持简单图床EasyImages2.0",
-    "2. 记得在设置-图床安全-API上传点上",
-    "3. 部署后把 baseurl/key 改成真实值(单文件直接改, 不建template不gitignore)"
-  ]
+  "api": {
+    "baseurl": "https://example.com/",
+    "key": "example",
+    "说明": [
+      "1. key和API地址都要填",
+      "2. 如果附件支持为true但api没配置自动退回false",
+      "3. 记得在EasyImages2.0后台-图床安全里，开启API上传"
+    ]
+  }
 }

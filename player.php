@@ -3960,26 +3960,36 @@ if ($currentVersion !== $BUILD_VERSION) {
 
     // ===== 工单附件图：15m44d 改为"选中暂存, 提交工单时一并上传图床"=====
     //   旧版"选中即上传图床"的问题: 用户填单一半后悔/问题已解决, 图片却已进 API 图床
-    // 15m44i: 隐藏 input 的"选择图片"按钮触发后, 暂存 File + 清 input.value + 重渲染缩略图
+    // 15m44j: 前端暂存图 — 最大张数/单张大小/允许后缀 全部读 img.json（懒重载, 每次进工单表单 fetch）
+    //   避免硬编码 3/2048K/png|jpg 与 img.json 不同步
+    let ticketImgCfg = { max_images: 3, max_size_mb: 2, allowed_exts: ['jpg','jpeg','png','bmp'] };
+    async function loadTicketImgCfg() {
+        try {
+            const res = await fetch(API + 'img_cfg.php');
+            const data = await res.json();
+            if (data.success && data.data) ticketImgCfg = data.data;
+        } catch (e) { /* 兜底用默认值 */ }
+    }
     async function uploadTicketImage(input) {
+        await loadTicketImgCfg();   // 每次选图前懒重载 img.json
         const msg = document.getElementById('ticketImgMsg');
         if (!input.files || !input.files.length) return;
         const files = Array.from(input.files);
         input.value = '';   // 清空原生 input (防重复暂存, 也避免"未选择文件"文字误导)
+        const okExts = ['', ...ticketImgCfg.allowed_exts];
+        const maxBytes = ticketImgCfg.max_size_mb * 1024 * 1024;
         for (const file of files) {
-            if ((ticketState.files || []).length >= 3) { setImgMsg(msg, '最多只能选 3 张图片', true); break; }
-            // 前端只做轻量校验(类型/大小), 真实内容判定留给服务端 getimagesize
+            if ((ticketState.files || []).length >= ticketImgCfg.max_images) { setImgMsg(msg, '最多只能选 ' + ticketImgCfg.max_images + ' 张图片（img.json 配置）', true); break; }
             const ext = (file.name.split('.').pop() || '').toLowerCase().trim();
-            const okExt = ['', 'png', 'jpg', 'jpeg', 'jpe', 'jfif'];
-            if (!okExt.includes(ext)) { setImgMsg(msg, '仅支持 png / jpg（.jpeg 也算）：' + file.name, true); continue; }
+            if (!okExts.includes(ext)) { setImgMsg(msg, '仅支持 ' + ticketImgCfg.allowed_exts.join(' / ') + '：' + file.name, true); continue; }
             if (file.type && !file.type.startsWith('image/')) { setImgMsg(msg, '这不是图片文件：' + file.name, true); continue; }
-            if (file.size > 2048 * 1024) { setImgMsg(msg, '超过 2048K：' + file.name, true); continue; }
+            if (file.size > maxBytes) { setImgMsg(msg, '超过 ' + ticketImgCfg.max_size_mb + 'MB：' + file.name, true); continue; }
             ticketState.files = ticketState.files || [];
             ticketState.files.push(file);
             insertTicketPh('[图片' + ticketState.files.length + ']');
             renderTicketImgs();
             syncTicketImgInput();
-            setImgMsg(msg, '已暂存 ' + ticketState.files.length + '/3 张（提交工单时一并上传）', false);
+            setImgMsg(msg, '已暂存 ' + ticketState.files.length + '/' + ticketImgCfg.max_images + ' 张（提交工单时一并上传）', false);
         }
         renderTicketImgs();
         syncTicketImgInput();
@@ -4018,11 +4028,11 @@ if ($currentVersion !== $BUILD_VERSION) {
         }).join('');
     }
 
-    // 15m44i: 移除某张暂存图（同步清 ticketState.files + objectURL + 描述框占位符）
+    // 15m44j: 删某张暂存图 — 同步清 ticketState.files + objectURL + 描述框占位符
     function removeTicketImg(idx) {
         const files = ticketState.files || [];
         if (idx < 0 || idx >= files.length) return;
-        const removed = files.splice(idx, 1)[0];
+        const removed = files.splice(idx, 1)[0];   // ★ splice 同步删数组元素
         if (removed && removed._preview) URL.revokeObjectURL(removed._preview);
         // 删描述框里对应 [图片(idx+1)] 占位符（后续 [图片N] 序号不变, 用户可手动调）
         const ta = document.getElementById('ticketDesc');
@@ -4032,7 +4042,7 @@ if ($currentVersion !== $BUILD_VERSION) {
         }
         renderTicketImgs();
         syncTicketImgInput();
-        setImgMsg(document.getElementById('ticketImgMsg'), '已移除 图片' + (idx + 1), false);
+        setImgMsg(document.getElementById('ticketImgMsg'), '已移除 图片' + (idx + 1) + '（剩 ' + (ticketState.files || []).length + ' 张可提交）', false);
     }
 
     // 15m44i: 3 张用满则禁用"选择图片"按钮 (隐藏 input 不再直接禁用, 防按钮点了没反应)
