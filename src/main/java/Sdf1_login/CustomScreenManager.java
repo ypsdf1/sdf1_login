@@ -553,13 +553,33 @@ public class CustomScreenManager implements Listener {
                 return Math.max(phraseStart - 1, cut - 12); // 回退到最外层"第"前, 整串编号翻页
             }
         }
-        // 15m32: 英文词保护 - 切点若劈在ASCII英文单词中间(前字=字母且后字=字母), 回退到单词起点前
+        // 15m42 英文词/括号/数字边界保护: 切点若劈在 英文单词/ASCII括号/数字串 中间
+        //   (前字或后字是 ASCII 字母/数字/括号/._@/-), 回退到该"原子段"起点前, 让整段
+        //   (GitHub/(Gitee)/981954292/mcserver/@/._) 完整留页或完整翻页, 绝不被劈。
+        //   15m32 旧版只认"前字母+后字母", 劈到 (Gitee)/981954 中间无效。15m42 扩展到数字+括号。
         char prev = s.charAt(cut - 1);
         char next = (cut < s.length()) ? s.charAt(cut) : 0;
-        if (Character.isLetter(prev) && Character.isLetter(next) && prev < 128 && next < 128) {
-            int wordStart = cut;
-            while (wordStart > 0 && Character.isLetter(s.charAt(wordStart - 1)) && s.charAt(wordStart - 1) < 128) wordStart--;
-            return Math.max(wordStart, cut - 12); // 回退到英文单词前
+        boolean prevAtom = (prev < 128 && (Character.isLetterOrDigit(prev) || "([]{}<>=/._@-".indexOf(prev) >= 0));
+        boolean nextAtom = (next < 128 && next != 0 && (Character.isLetterOrDigit(next) || "()[]{}<>=/._@-".indexOf(next) >= 0));
+        if (prevAtom || nextAtom) {
+            // 向前退到原子段起点(前一个非 ASCII 原子字符, 即中文/空格/标点边界)
+            int start = cut;
+            while (start > 0 && s.charAt(start - 1) < 128
+                    && (Character.isLetterOrDigit(s.charAt(start - 1)) || "([]{}<>=/._@-".indexOf(s.charAt(start - 1)) >= 0)) {
+                start--;
+            }
+            // 向后看: 若切点后紧跟原子段(未含在 forward 扫描里), 也整体挪走
+            int atomEnd = cut;
+            while (atomEnd < s.length() && s.charAt(atomEnd) < 128
+                    && (Character.isLetterOrDigit(s.charAt(atomEnd)) || "()[]{}<>=/._@-".indexOf(s.charAt(atomEnd)) >= 0)) {
+                atomEnd++;
+            }
+            // 原子段跨切点(切点落在原子段内) -> 整段翻页(回退到 start 前)
+            if (atomEnd > cut) {
+                return start;
+            }
+            // 切点恰在原子段边界(prev 是原子末 / next 是原子首, 整段未劈) -> 保留切点
+            return cut;
         }
         return cut;
     }
@@ -586,51 +606,14 @@ public class CustomScreenManager implements Listener {
         s = s.replaceAll("(?<!\\*)\\*(?!\\*)", "");
         // 去代码反引号
         s = s.replace("`", "");
-        // 15m36 去 markdown 链接/图片壳并补来源: [text](url) -> text(来源), ![alt](url) 整删
-        //   防成书渲染出 [工单系统](https://...) 带方括号怪文本; 纯去壳成 text 会丢来源(工单系统是
-        //   GitHub 的? Gitee 的? 插件后台 PHP 的?), 故按 url 特征补来源短标识:
-        //   ★ 读 插件设置.txt 的 web通信-地址(插件自己的 PHP 工单系统地址), url 命中它 -> "插件PHP工单"
-        //   其余按平台特征: gitee.com->Gitee issue, gitcode.com->GitCode issue, github.com->GitHub issue, mailto:->邮箱
+        // 15m42 撤销链接补来源(短词/英文标识): 用户实测「手动复制带壳原文都不劈, 代码去壳反劈」,
+        //   真因是代码分页把字劈开, 成书 UI 本身能正常显示。成书里只留原文 text(不追加任何短词/英文),
+        //   完整 url 由 openBook 时聊天框补提示(横排不劈), 读者成书看原文、聊天看完整地址。
+        //   15m35-41 的"补来源短词/英文标识"(官方工单/GitHub issue)一律撤销——短词里的 (GitHub) 英文
+        //   又成了竖排劈点, 且"补来源"非用户核心诉求(用户要的是"别劈")。
         s = s.replaceAll("!\\[[^\\]]*\\]\\([^)]*\\)", "");      // 图片 ![](url) 整删
-        {
-            // 读 web通信-地址(插件自己的 PHP 工单系统)
-            String webHost = "";
-            try {
-                File f = new File(plugin.getDataFolder(), "插件设置.txt");
-                if (f.exists()) {
-                    for (String line : java.nio.file.Files.readAllLines(f.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
-                        line = line.trim();
-                        if (line.startsWith("web通信-地址=")) {
-                            String webAddr = line.substring("web通信-地址=".length()).trim();
-                            if (webAddr.startsWith("https://")) webHost = webAddr.substring(8);
-                            else if (webAddr.startsWith("http://")) webHost = webAddr.substring(7);
-                            else webHost = webAddr;
-                            webHost = webHost.replaceAll("/.*$", "").trim(); // 取 host
-                            break;
-                        }
-                    }
-                }
-            } catch (Exception ignored) {}
-            java.util.regex.Matcher lm = java.util.regex.Pattern.compile("\\[([^\\]]+)\\]\\(([^)]*)\\)").matcher(s);
-            StringBuffer buf = new StringBuffer();
-            while (lm.find()) {
-                String text = lm.group(1), url = lm.group(2);
-                // 15m41 成书UI竖排每列~7-8字, 长英文地址必劈. 成书里只放短词(官方工单/官方邮箱, 4字不劈),
-                //   完整 url 由 openBook 时聊天框补提示(横排不劈). 读者成书看短词, 聊天看完整地址.
-                String src;
-                if (!webHost.isEmpty() && url.contains(webHost)) src = "官方工单";   // 命中插件自己的工单地址
-                else if (url.contains("gitee.com")) src = "官方工单(Gitee)";
-                else if (url.contains("gitcode.com")) src = "官方工单(GitCode)";
-                else if (url.contains("github.com")) src = "官方工单(GitHub)";
-                else if (url.startsWith("mailto:")) src = "官方邮箱";
-                else if (url.startsWith("http://") || url.startsWith("https://")) src = "网页";
-                else src = "";
-                String rep = src.isEmpty() ? text : text + "（" + src + "）";
-                lm.appendReplacement(buf, java.util.regex.Matcher.quoteReplacement(rep));
-            }
-            lm.appendTail(buf);
-            s = buf.toString();
-        }
+        s = s.replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1");   // 链接 [text](url) -> text(原文去壳, 不补来源)
+        s = s.replaceAll("\\[([^\\]]*)\\]", "$1");              // 残留方括号 [x] -> x(防 $N 泄漏)
         // 15m15 去 emoji/非常规字符(⚠️=U+26A0+U+FE0F, ✅❌等), 防成书 UI 渲染乱码方块
         //   保留常见标点与中英文, 其他非 BMP 字符(emoji 区段 U+1F000~U+FFFF) + 变体选择符 U+FE00~FE0F 直接删
         s = s.replaceAll("[\\x{1F000}-\\x{1FFFF}\\x{2600}-\\x{27BF}\\x{2B00}-\\x{2BFF}\\x{FE00}-\\x{FE0F}\\x{200D}]", "");

@@ -345,23 +345,8 @@ public class RulesCLIManager implements Listener {
      */
     private String markdownToPlain(String raw) {
         if (raw == null) return null;
-        // 15m38 读 web通信-地址(插件自己的 PHP 工单系统 host), 链接去壳时补来源短标识
-        //   命中该 host -> "插件PHP工单"; 否则按平台: gitee->Gitee issue, gitcode->GitCode issue, github->GitHub issue, mailto->邮箱
-        String webHost = "";
-        try {
-            java.io.File pf = new java.io.File(plugin.getDataFolder(), "插件设置.txt");
-            if (pf.exists()) {
-                for (String pl : java.nio.file.Files.readAllLines(pf.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
-                    pl = pl.trim();
-                    if (pl.startsWith("web通信-地址=")) {
-                        String wa = pl.substring("web通信-地址=".length()).trim();
-                        webHost = wa.startsWith("https://") ? wa.substring(8) : (wa.startsWith("http://") ? wa.substring(7) : wa);
-                        webHost = webHost.replaceAll("/.*$", "").trim();
-                        break;
-                    }
-                }
-            }
-        } catch (Exception ignored) {}
+        // 15m42 撤销链接补来源: 成书里只留原文 text(不追加短词/英文), 完整 url 由 openBook 聊天补。
+        //   对齐 CustomScreenManager.markdownToPlain(用户实测"带壳原文不劈, 去壳补来源反劈")。
         StringBuilder out = new StringBuilder();
         for (String line : raw.split("\n", -1)) {
             String s = line;
@@ -379,31 +364,11 @@ public class RulesCLIManager implements Listener {
             s = s.replace("**", "").replace("__", "");
             // 斜体 *x* → 删标记
             s = s.replace("*", "");
-            // 15m38 链接 [文字](url) → 去壳并补来源: 命中 web通信 host->插件PHP工单, 否则按平台特征(gitee/gitcode/github/mailto)
-            if (s.contains("](")) {
-                java.util.regex.Matcher lm = java.util.regex.Pattern.compile("\\[([^\\]]*)\\]\\(([^)]*)\\)").matcher(s);
-                StringBuffer lb = new StringBuffer();
-                while (lm.find()) {
-                    String text = lm.group(1), url = lm.group(2);
-                    // 15m41 成书UI竖排短词, 对齐 CustomScreenManager (长英文地址必劈, 用短词+聊天补完整url)
-                    String src;
-                    if (!webHost.isEmpty() && url.contains(webHost)) src = "官方工单";
-                    else if (url.contains("gitee.com")) src = "官方工单(Gitee)";
-                    else if (url.contains("gitcode.com")) src = "官方工单(GitCode)";
-                    else if (url.contains("github.com")) src = "官方工单(GitHub)";
-                    else if (url.startsWith("mailto:")) src = "官方邮箱";
-                    else src = "";
-                    String rep = src.isEmpty() ? text : text + "（" + src + "）";
-                    lm.appendReplacement(lb, java.util.regex.Matcher.quoteReplacement(rep));
-                }
-                lm.appendTail(lb);
-                s = lb.toString();
-            } else {
-                // 无链接: 旧逻辑删 (url) + [] 留字面(防残留 $N)
-                s = s.replaceAll("\\]\\([^)]*\\)", "");
-                s = s.replaceAll("\\[([^\\]]*)\\]", "$1");
-                s = s.replaceAll("\\$\\d", "");
-            }
+            // 15m42 链接 [text](url) -> text(原文去壳, 不补来源), 图片 ![alt](url) 整删
+            s = s.replaceAll("!\\[[^\\]]*\\]\\([^)]*\\)", "");
+            s = s.replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1");
+            s = s.replaceAll("\\[([^\\]]*)\\]", "$1");
+            s = s.replaceAll("\\$\\d", "");
             // 行尾多余空格
             s = s.replaceAll("[ \\t]+$", "");
             out.append(s).append("\n");
