@@ -152,7 +152,11 @@ function getServiceProviderRole($playerName) {
 }
 
 // ★ 单张工单附件图上限(15m44c 兜底: 用 defined() 防任何加载顺序坑致 Undefined constant)
-if (!defined('TICKET_MAX_IMAGES')) define('TICKET_MAX_IMAGES', 3);
+// ★ 15m44g 双层保险: 即使 OPcache 缓存旧版且 155 行没执行, 下面 2 处使用点都走
+//   $TICKET_MAX_IMAGES 局部变量(在 155 行已赋值 $TICKET_MAX_IMAGES = defined('TICKET_MAX_IMAGES') ? TICKET_MAX_IMAGES : 3),
+//   或直接字面量 3, 绝不触发 "Undefined constant TICKET_MAX_IMAGES"。
+$TICKET_MAX_IMAGES = 3;
+if (defined('TICKET_MAX_IMAGES')) { $TICKET_MAX_IMAGES = TICKET_MAX_IMAGES; }
 
 /**
  * 读取并校验请求里的 images 参数（数组或 JSON 字符串均可），返回 URL 列表。
@@ -171,7 +175,7 @@ function normalizeTicketImages() {
         if ($u === '') continue;
         if (strpos($u, $prefix) !== 0) error('不支持的图片地址（仅接受自家图床）');
         $out[] = $u;
-        if (count($out) >= TICKET_MAX_IMAGES) break;
+        if (count($out) >= $TICKET_MAX_IMAGES) break;
     }
     return $out;
 }
@@ -282,8 +286,8 @@ function uploadTicketFiles() {
             if ($code === UPLOAD_ERR_NO_FILE) continue;
             error(isset($msgs[$code]) ? $msgs[$code] : ('图片上传错误码 ' . $code));
         }
-        if (count($out) >= TICKET_MAX_IMAGES) {
-            error('附件图最多 ' . TICKET_MAX_IMAGES . ' 张');
+        if (count($out) >= $TICKET_MAX_IMAGES) {
+            error('附件图最多 ' . $TICKET_MAX_IMAGES . ' 张');
         }
         $orig = sanitizeImageFileName(basename((string)$names[$i]));
         if ((int)$sizes[$i] > 2048 * 1024) error('单张图不能超过 2048K');
