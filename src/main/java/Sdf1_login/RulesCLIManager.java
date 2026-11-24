@@ -515,12 +515,44 @@ public class RulesCLIManager implements Listener {
      *  现在：在 limit 处按字数硬切（保留 5 字余量到 limit-5，防成书 UI 竖排一行约 15 字符
      *  折行溢出），残句（limit-5 之后）直接续到下一页开头。整篇读着像连续段落，无断章感，
      *  等同用户手动复制粘贴的连续阅读体验。方法名/签名不变，调用点无需改。 */
+    /**
+     * 15m39 句末语义切(对齐 CustomScreenManager 15m34): 在 limit 附近找句末标点/段落边界/英文词边界切,
+     * 避免"工单系统（GitHub issue）或发送申诉内容至mcserver@"被 15l-16 纯 limit-5 硬切劈在
+     * "GitHub|issue"/"m|cserver@"处。切点落标点不劈词; 找不到标点则回退英文词边界, 再兜底硬切。
+     */
     private int findSemanticCut(String s, int limit) {
-        int scanEnd = Math.min(s.length(), limit);
-        if (scanEnd <= 0) return 0;
-        // 固定字数切：limit-5 余量（防 UI 竖排折行溢出），至少 1 字
-        int cut = scanEnd - 5;
-        return Math.max(1, cut);
+        if (s.length() <= limit) return s.length();
+        int searchEnd = Math.min(s.length(), limit + 10);
+        // ① 段落边界 \n(在 [limit-25, limit+10] 内, 整行翻页不劈标题)
+        for (int i = searchEnd - 1; i >= 0; i--) {
+            if (s.charAt(i) == '\n') {
+                int pcut = i + 1;
+                if (pcut >= limit - 25 && pcut <= limit + 10) return pcut;
+            }
+        }
+        // ② 句末标点(。！？；)在 [limit-25, limit+10] 内
+        for (int i = searchEnd - 1; i >= 0; i--) {
+            char c = s.charAt(i);
+            if (c == '。' || c == '！' || c == '？' || c == '；') {
+                int scut = i + 1;
+                if (scut >= limit - 25 && scut <= limit + 10) return scut;
+            }
+        }
+        // ③ 英文词边界: 切点若劈在 ASCII 英文单词中间(前字=字母且后字=字母且都<128), 回退到单词起点前
+        int cut = limit;
+        char prev = s.charAt(cut - 1);
+        char next = (cut < s.length()) ? s.charAt(cut) : 0;
+        if (Character.isLetter(prev) && Character.isLetter(next) && prev < 128 && next < 128) {
+            int wordStart = cut;
+            while (wordStart > 0 && Character.isLetter(s.charAt(wordStart - 1)) && s.charAt(wordStart - 1) < 128) wordStart--;
+            return Math.max(wordStart, limit - 25);
+        }
+        // ④ 逗号/顿号退化([limit-25, limit]内), 兜底硬切 limit-5
+        for (int i = Math.min(s.length() - 1, limit - 1); i >= limit - 25; i--) {
+            char c = s.charAt(i);
+            if (c == '，' || c == ',' || c == '、' || c == ' ') return i + 1;
+        }
+        return Math.max(1, limit - 5);
     }
 
     /** ★ 125 续15l-10b：判断一行（清洗后）是否为章节标题，用于章节粘连分页。
