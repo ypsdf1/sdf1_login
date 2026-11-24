@@ -4054,12 +4054,12 @@ if ($currentVersion !== $BUILD_VERSION) {
 
             let res;
             if (files.length > 0) {
-                // FormData: 字段 + 多文件(images[] 同名字段, 服务端 $_FILES['image'] 数组)
+                // FormData: 字段 + 多文件(images[] 同名字段, 服务端 uploadTicketFiles 兼容解析)
                 const fd = new FormData();
                 fd.append('type', type);
                 fd.append('title', title);
                 fd.append('description', desc);
-                files.forEach(f => fd.append('images[]', f, f.name));
+                files.forEach((f, i) => fd.append('images[]', f, f.name));
                 res = await fetch(url, { method: 'POST', body: fd });
             } else {
                 res = await fetch(url, {
@@ -4070,10 +4070,21 @@ if ($currentVersion !== $BUILD_VERSION) {
             }
             const data = await res.json();
             if (data.success) {
+                // 15m44f：提交成功才把描述里的 [图片N] 占位符替换成 markdown 图片
+                //   （暂存阶段保留 [图片N] 占位符便于用户在描述框定位；提交时替换）
+                const imgs = data.data && data.data.images ? data.data.images : (ticketState.images || []);
+                if (imgs.length > 0) {
+                    const descEl = document.getElementById('ticketDesc');
+                    if (descEl) {
+                        const oldDesc = descEl.value;
+                        const newDesc = applyTicketImgs(oldDesc, imgs);
+                        if (newDesc !== oldDesc) descEl.value = newDesc;
+                    }
+                }
                 // 清 objectURL + 暂存(防内存泄漏)
                 (ticketState.files || []).forEach(f => { if (f._preview) URL.revokeObjectURL(f._preview); });
                 ticketState.files = [];
-                ticketState.images = [];
+                ticketState.images = imgs;   // 详情视图渲染时 applyTicketImgs 用
                 ticketState.view = 'list';
                 renderTicket(document.getElementById('content'));
             } else {
