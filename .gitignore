@@ -62,6 +62,3 @@ db/
 # 存放测试脚本 / 探针 / 测试数据 / 备份文件，已被 git拉黑（2026-10-09）
 .workbuddy/
 /nul
-
-# 15m44 图床配置: 模板值随仓走, 真实 baseurl/key 不入库(生产 FTP 单独 put)
-img.json

@@ -34,6 +34,6 @@
   "说明": [
     "1. 默认支持简单图床EasyImages2.0",
     "2. 记得在设置-图床安全-API上传点上",
-    "3. 记得替换占位符为真实地址(真实img.json已gitignore不入库)"
+    "3. 部署后把 baseurl/key 改成真实值(单文件直接改, 不建template不gitignore)"
   ]
 }
