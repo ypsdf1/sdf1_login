@@ -156,14 +156,14 @@ define('TICKET_MAX_IMAGES', 3);
 
 /**
  * 读取并校验请求里的 images 参数（数组或 JSON 字符串均可），返回 URL 列表。
- * 每个 URL 必须以自家图床前缀开头（LSKY_ALLOWED_HOST_PREFIX），最多 3 张。
+ * 每个 URL 必须以自家图床前缀开头（ticketImageAllowedPrefix，按 img.json baseurl 动态），最多 3 张。
  */
 function normalizeTicketImages() {
     $raw = getParam('images', []);
     if (is_string($raw)) $raw = json_decode($raw, true);
     if ($raw === null || $raw === '') $raw = [];
     if (!is_array($raw)) error('images 参数格式错误');
-    $prefix = LSKY_ALLOWED_HOST_PREFIX;
+    $prefix = ticketImageAllowedPrefix();
     $out = [];
     foreach ($raw as $u) {
         if (!is_string($u)) error('图片地址格式错误');
@@ -282,7 +282,7 @@ function ticketUploadImage() {
     if ($base === '') $base = 'ticket_image';
     $orig = mb_substr($base, 0, 60) . '.' . $realExt;
 
-    $r = lskyUploadFile($f['tmp_name'], $orig);
+    $r = ticketImageUpload($f['tmp_name'], $orig);
     if (empty($r['ok'])) error('图片上传失败: ' . (isset($r['msg']) && $r['msg'] !== '' ? $r['msg'] : '未知错误'));
 
     success(['url' => $r['url'], 'thumbnail' => isset($r['thumb']) ? $r['thumb'] : $r['url']], '上传成功');
