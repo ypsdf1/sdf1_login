@@ -6206,6 +6206,24 @@ function _rulesAckDb() {
         signed_content TEXT DEFAULT '',
         PRIMARY KEY (player_name)
     )");
+    // 15m44e：兼容首次部署——若列类型不是 MEDIUMTEXT/LONGTEXT/TEXT，自动 ALTER 到 MEDIUMTEXT。
+    //   生产 MySQL 实际列可能是 VARCHAR（旧 db_schema 退化），rules_mark 写 150 行协议会 #1406
+    //   "Data too long for column 'signed_content'" → 每次 rules_status 读到 already_signed=false。
+    //   这里在每次取连接时顺手探测 + ALTER（幂等：已是 TEXT 系就跳过）。
+    try {
+        $col = $db->query("SHOW COLUMNS FROM rules_ack WHERE Field = 'signed_content'")->fetchArray();
+        if ($col) {
+            $t = strtolower((string)$col['Type']);
+            if (strpos($t, 'mediumtext') === false && strpos($t, 'longtext') === false
+                && strpos($t, 'text') === false) {
+                // 列存在但不是 TEXT 系（VARCHAR/NCHAR 等）→ ALTER 到 MEDIUMTEXT
+                $db->exec("ALTER TABLE rules_ack MODIFY COLUMN signed_content MEDIUMTEXT");
+            }
+        }
+    } catch (\Throwable $e) {
+        // ALTER 失败不阻塞 rules_status/rules_mark 主流程（只记日志）
+        @error_log('[15m44e] rules_ack ALTER 失败: ' . $e->getMessage());
+    }
     return $db;
 }
 
