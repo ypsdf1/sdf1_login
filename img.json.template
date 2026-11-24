@@ -1,0 +1,39 @@
+{
+  "模式": {
+    "type": "",
+    "说明": [
+      "1. type留空→走图床",
+      "2. 填GitHub→走GitHub issue(本期未启用)"
+    ]
+  },
+  "repo": {
+    "url": "https://github.com/username/reponame",
+    "Client ID": "12345",
+    "Client secrets": "12345",
+    "type": {
+      "public": true,
+      "private": false,
+      "备注": "仓库类型2选1，同时双开默认public"
+    }
+  },
+  "图像/附件支持": true,
+  "图片大小(单位KB)": 2048,
+  "图片备注": "仅使用图床时填写，GitHub可不填",
+  "baseurl": "https://example.com/",
+  "key": "example",
+  "后缀格式": {
+    "写法标准": "1行1个",
+    "建议": "仅开放常见格式，比如jpg、png等",
+    "type": [
+      "jpg",
+      "png",
+      "bmp",
+      "jpeg"
+    ]
+  },
+  "说明": [
+    "1. 默认支持简单图床EasyImages2.0",
+    "2. 记得在设置-图床安全-API上传点上",
+    "3. 记得替换占位符为真实地址(真实img.json已gitignore不入库)"
+  ]
+}
