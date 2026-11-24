@@ -345,6 +345,23 @@ public class RulesCLIManager implements Listener {
      */
     private String markdownToPlain(String raw) {
         if (raw == null) return null;
+        // 15m38 读 web通信-地址(插件自己的 PHP 工单系统 host), 链接去壳时补来源短标识
+        //   命中该 host -> "插件PHP工单"; 否则按平台: gitee->Gitee issue, gitcode->GitCode issue, github->GitHub issue, mailto->邮箱
+        String webHost = "";
+        try {
+            java.io.File pf = new java.io.File(plugin.getDataFolder(), "插件设置.txt");
+            if (pf.exists()) {
+                for (String pl : java.nio.file.Files.readAllLines(pf.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+                    pl = pl.trim();
+                    if (pl.startsWith("web通信-地址=")) {
+                        String wa = pl.substring("web通信-地址=".length()).trim();
+                        webHost = wa.startsWith("https://") ? wa.substring(8) : (wa.startsWith("http://") ? wa.substring(7) : wa);
+                        webHost = webHost.replaceAll("/.*$", "").trim();
+                        break;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
         StringBuilder out = new StringBuilder();
         for (String line : raw.split("\n", -1)) {
             String s = line;
@@ -356,22 +373,36 @@ public class RulesCLIManager implements Listener {
             s = s.replaceAll("^[\\s]*[-*+][\\s]+", "");
             // 引用 >
             s = s.replaceAll("^[\\s]*>[\\s]*", "");
-            // ★ 125 续15l-5：清洗顺序改为 代码→加粗→斜体→链接，且「代码/链接保留内文、只去定界符」，
-            //   加粗/斜体直接删标记（不用 $ 捕获组替换）。根因：旧版「先加粗后代码 + replaceAll("$N")」
-            //   在加粗内嵌反引号（**遵守`法规`**）或加粗失配时，把裸 "$2"/"$1" 字面量泄漏进成书页（44 处），
-            //   即用户反馈"第二章第一条前3款被截断/怪怪的"——实为 $N 污染而非真截断。
-            //   代码词（投票有效期/自动弃权等）是业务名词必须保留，故只删反引号、留内文。
             // 行内代码 `x` → x（保留内文，只删反引号；无捕获组）
             s = s.replace("`", "");
-            // 加粗 **x** / __x__ → 删标记留文字（直接删 **，避免 $ 捕获组嵌套泄漏）
+            // 加粗 **x** / __x__ → 删标记留文字
             s = s.replace("**", "").replace("__", "");
-            // 斜体 *x* → 删标记（残留单个 * 直接删，无 $ 捕获组）
+            // 斜体 *x* → 删标记
             s = s.replace("*", "");
-            // 链接 [文字](url) → 保留 文字：先删 (url) 部分（字面，无捕获组），再去 [] 留文字
-            s = s.replaceAll("\\]\\([^)]*\\)", "");
-            s = s.replaceAll("\\[([^\\]]*)\\]", "$1");
-            // 兜底：清洗任何残留的 $N 字面（防御性，正常不会触发）
-            s = s.replaceAll("\\$\\d", "");
+            // 15m38 链接 [文字](url) → 去壳并补来源: 命中 web通信 host->插件PHP工单, 否则按平台特征(gitee/gitcode/github/mailto)
+            if (s.contains("](")) {
+                java.util.regex.Matcher lm = java.util.regex.Pattern.compile("\\[([^\\]]*)\\]\\(([^)]*)\\)").matcher(s);
+                StringBuffer lb = new StringBuffer();
+                while (lm.find()) {
+                    String text = lm.group(1), url = lm.group(2);
+                    String src;
+                    if (!webHost.isEmpty() && url.contains(webHost)) src = "插件PHP工单";
+                    else if (url.contains("gitee.com")) src = "Gitee issue";
+                    else if (url.contains("gitcode.com")) src = "GitCode issue";
+                    else if (url.contains("github.com")) src = "GitHub issue";
+                    else if (url.startsWith("mailto:")) src = "邮箱";
+                    else src = "";
+                    String rep = src.isEmpty() ? text : text + "（" + src + "）";
+                    lm.appendReplacement(lb, java.util.regex.Matcher.quoteReplacement(rep));
+                }
+                lm.appendTail(lb);
+                s = lb.toString();
+            } else {
+                // 无链接: 旧逻辑删 (url) + [] 留字面(防残留 $N)
+                s = s.replaceAll("\\]\\([^)]*\\)", "");
+                s = s.replaceAll("\\[([^\\]]*)\\]", "$1");
+                s = s.replaceAll("\\$\\d", "");
+            }
             // 行尾多余空格
             s = s.replaceAll("[ \\t]+$", "");
             out.append(s).append("\n");
