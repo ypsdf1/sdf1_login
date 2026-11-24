@@ -586,6 +586,27 @@ public class CustomScreenManager implements Listener {
         s = s.replaceAll("(?<!\\*)\\*(?!\\*)", "");
         // 去代码反引号
         s = s.replace("`", "");
+        // 15m35 去 markdown 链接/图片壳并补来源: [text](url) -> text(来源), ![alt](url) 整删
+        //   防成书渲染出 [工单系统](https://...) 带方括号怪文本; 纯去壳成 text 会丢来源(工单系统是
+        //   GitHub 的? 游戏里的? 后台的?), 故按 url 特征补来源短标识: github.com->GitHub, mailto:->邮箱,
+        //   其它 http(s)->网页链接。来源短标识 4-6 字, 不会导致页超 115。
+        s = s.replaceAll("!\\[[^\\]]*\\]\\([^)]*\\)", "");      // 图片 ![](url) 整删
+        {
+            java.util.regex.Matcher lm = java.util.regex.Pattern.compile("\\[([^\\]]+)\\]\\(([^)]*)\\)").matcher(s);
+            StringBuffer buf = new StringBuffer();
+            while (lm.find()) {
+                String text = lm.group(1), url = lm.group(2);
+                String src;
+                if (url.contains("github.com")) src = "GitHub";
+                else if (url.startsWith("mailto:")) src = "邮箱";
+                else if (url.startsWith("http://") || url.startsWith("https://")) src = "网页链接";
+                else src = "";
+                String rep = src.isEmpty() ? text : text + "（" + src + "）";
+                lm.appendReplacement(buf, java.util.regex.Matcher.quoteReplacement(rep));
+            }
+            lm.appendTail(buf);
+            s = buf.toString();
+        }
         // 15m15 去 emoji/非常规字符(⚠️=U+26A0+U+FE0F, ✅❌等), 防成书 UI 渲染乱码方块
         //   保留常见标点与中英文, 其他非 BMP 字符(emoji 区段 U+1F000~U+FFFF) + 变体选择符 U+FE00~FE0F 直接删
         s = s.replaceAll("[\\x{1F000}-\\x{1FFFF}\\x{2600}-\\x{27BF}\\x{2B00}-\\x{2BFF}\\x{FE00}-\\x{FE0F}\\x{200D}]", "");
@@ -652,12 +673,14 @@ public class CustomScreenManager implements Listener {
         //   恢复句末切: 切点落句末标点/段落边界, 残句自然续下一页, 整篇读着连贯。
         //   段落边界(\n)=标题行/新段落, 整行翻页不劈; 句末标点=句子切分。
         int searchEnd = Math.min(s.length() - 1, limit + tol);
-        // ① 最近段落边界 \n 优先(标题行整行翻页, 防劈"三、运营方"标题)
-        //   阈值: 段边界切点在 [55, limit+tol] 内才采纳——过靠前(<55)孤稀, 过远(>limit+tol)页超115
+        // 15m34 下限提到 95(115-20): 句末/段边界切点只在 [95, limit+tol=125] 区间采纳——
+        //   15m33 下限 55 太宽松, 55~115 的句末被采纳致大量半页(页7/9/13 留1/3~1/2)。
+        //   优先填满: 找不到 [95,125] 内标点则兜底硬切 115(宁可劈词不半页, 后续 protectCut 救编号/英文词)。
+        // ① 最近段落边界 \n(标题行整行翻页, 防劈"三、运营方"标题)
         for (int i = searchEnd; i >= 0; i--) {
             if (s.charAt(i) == '\n') {
                 int pcut = i + 1;
-                if (pcut >= 55 && pcut <= limit + tol) return pcut;
+                if (pcut >= 95 && pcut <= limit + tol) return pcut;
             }
         }
         // ② 最近句末标点(。！？；)
@@ -666,11 +689,11 @@ public class CustomScreenManager implements Listener {
             char c = s.charAt(i);
             if (c == '。' || c == '！' || c == '？' || c == '；') { best = i + 1; break; }
         }
-        // 孤短退化: 句末切点太靠前(<55, 半页空)则放弃句末, 退化到逗号/顿号/空格
-        if (best < 55) best = -1;
+        // 下限 95: 句末切点太靠前(<95, 页不满)则放弃, 兜底硬切 115
+        if (best < 95) best = -1;
         if (best > 0 && best <= limit + tol) return best;
-        // ③ 逗号/顿号/空格退化切
-        for (int i = Math.min(s.length() - 1, limit - 1); i >= 0; i--) {
+        // ③ 逗号/顿号/空格退化切(只在 [95,115] 找, 避免半页)
+        for (int i = Math.min(s.length() - 1, limit - 1); i >= 94; i--) {
             char c = s.charAt(i);
             if (c == '，' || c == ',' || c == '、' || c == ' ' || c == '\n') return i + 1;
         }
