@@ -232,6 +232,66 @@ function normalizeImageExt($ext) {
     return $ext;
 }
 
+/**
+ * 工单创建时的附件图：逐张校验 + 转存自家图床，返回可入库的 URL 列表（≤TICKET_MAX_IMAGES）。
+ * 前端暂存 File 到本地，提交时以 FormData `images[]` 多文件上送；后端在此统一上传图床，
+ * 避免「填单一半图片就进了图床 API」——只有真正点提交工单才转存。
+ * 单张校验逻辑（错误码/文件名清洗/大小/真实格式/后缀归一）与 ticketUploadImage 完全一致。
+ */
+function uploadTicketFiles() {
+    $files = isset($_FILES['images[]']) ? $_FILES['images[]'] : null;
+    if (empty($files) || !is_array($files) || empty($files['name'])) {
+        // 未以多文件上送（或无图）→ 走旧 JSON images 校验路径，保持向后兼容
+        return normalizeTicketImages();
+    }
+    $names = $files['name'];
+    $tmps  = $files['tmp_name'];
+    $sizes = $files['size'];
+    $errs  = $files['error'];
+
+    $out = [];
+    for ($i = 0; $i < count($names); $i++) {
+        if ((int)$errs[$i] !== UPLOAD_ERR_OK) {
+            $msgs = [
+                UPLOAD_ERR_INI_SIZE   => '图片超过服务器单文件大小上限',
+                UPLOAD_ERR_FORM_SIZE  => '图片超过表单大小上限',
+                UPLOAD_ERR_PARTIAL    => '图片上传中断，请重试',
+                UPLOAD_ERR_NO_FILE    => '未选择文件',
+                UPLOAD_ERR_NO_TMP_DIR => '服务器临时目录缺失',
+                UPLOAD_ERR_CANT_WRITE => '服务器写入临时文件失败',
+            ];
+            $code = (int)$errs[$i];
+            // 未选择文件（空槽）直接跳过，不当错误
+            if ($code === UPLOAD_ERR_NO_FILE) continue;
+            error(isset($msgs[$code]) ? $msgs[$code] : ('图片上传错误码 ' . $code));
+        }
+        if (count($out) >= TICKET_MAX_IMAGES) {
+            error('附件图最多 ' . TICKET_MAX_IMAGES . ' 张');
+        }
+        $orig = sanitizeImageFileName(basename((string)$names[$i]));
+        if ((int)$sizes[$i] > 2048 * 1024) error('单张图不能超过 2048K');
+        if (!is_uploaded_file($tmps[$i])) error('非法上传');
+        $info = @getimagesize($tmps[$i]);
+        if ($info === false) error('无法识别的图片内容（请确认文件确实是 png 或 jpg）');
+        $itype = (int)$info[2];
+        if ($itype === IMAGETYPE_PNG)       $realExt = 'png';
+        elseif ($itype === IMAGETYPE_JPEG) $realExt = 'jpg';
+        elseif ($itype === IMAGETYPE_GIF)  $realExt = 'gif';
+        elseif ($itype === IMAGETYPE_WEBP) $realExt = 'webp';
+        elseif ($itype === IMAGETYPE_BMP)  $realExt = 'bmp';
+        else error('仅支持 png / jpg 格式');
+        $ext = normalizeImageExt(pathinfo($orig, PATHINFO_EXTENSION));
+        $base = pathinfo($orig, PATHINFO_FILENAME);
+        if ($base === '') $base = 'ticket_image';
+        $orig = mb_substr($base, 0, 60) . '.' . $realExt;
+
+        $r = ticketImageUpload($tmps[$i], $orig);
+        if (empty($r['ok'])) error('图片上传失败: ' . (isset($r['msg']) && $r['msg'] !== '' ? $r['msg'] : '未知错误'));
+        $out[] = $r['url'];
+    }
+    return $out;
+}
+
 
 function ticketUploadImage() {
     getAuthUser();
@@ -304,7 +364,7 @@ function ticketCreate() {
     $validTypes = ['bug', 'help', 'report', 'apply', 'other'];
     if (!in_array($type, $validTypes)) error('无效的工单类型');
     
-    $images = normalizeTicketImages();   // 附件图（≤3，必须来自自家图床）
+    $images = uploadTicketFiles();   // 附件图（≤3，来自 FormData 多文件或旧 JSON）
 
     $db = getDB();
     $now = time();

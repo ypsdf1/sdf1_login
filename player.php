@@ -3955,41 +3955,30 @@ if ($currentVersion !== $BUILD_VERSION) {
         syncTicketImgInput();
     }
 
-    // ===== 工单附件图：选择即上传图床 -> 暂存 -> 光标处插占位符（滚动计数）=====
+    // ===== 工单附件图：15m44d 改为"选中暂存, 提交工单时一并上传图床"=====
+    //   旧版"选中即上传图床"的问题: 用户填单一半后悔/问题已解决, 图片却已进 API 图床
+    //   (成为孤儿文件)。改: 前端只暂存 File 对象到 ticketState.files, 不上传;
+    //   点"提交工单"时才把文件交给 API(ticketCreate 收到 images 文件→上传图床→写库)。
+    //   前端先走(拿到工单id), 图片转存由后台执行, 取消/后悔则图片从未进 API。
     async function uploadTicketImage(input) {
         const msg = document.getElementById('ticketImgMsg');
         if (!input.files || !input.files.length) return;
         const files = Array.from(input.files);
         input.value = '';
         for (const file of files) {
-            if ((ticketState.images || []).length >= 3) { setImgMsg(msg, '最多只能上传 3 张图片', true); break; }
-            // ★ 2026-10-04 修复：不再用文件名后缀判类型
-            //   （.jpeg / 全角句点 / 无后缀的真实 png、jpg 曾被误拦）
-            //   只有明显不是图片类型（.gif/.webp/.heic/文档等）才提前拦下，
-            //   其余一律上传，由服务端按图片真实内容判定。
+            if ((ticketState.files || []).length >= 3) { setImgMsg(msg, '最多只能选 3 张图片', true); break; }
+            // 前端只做轻量校验(类型/大小), 真实内容判定留给服务端 getimagesize
             const ext = (file.name.split('.').pop() || '').toLowerCase().trim();
             const okExt = ['', 'png', 'jpg', 'jpeg', 'jpe', 'jfif'];
             if (!okExt.includes(ext)) { setImgMsg(msg, '仅支持 png / jpg（.jpeg 也算）：' + file.name, true); continue; }
             if (file.type && !file.type.startsWith('image/')) { setImgMsg(msg, '这不是图片文件：' + file.name, true); continue; }
             if (file.size > 2048 * 1024) { setImgMsg(msg, '超过 2048K：' + file.name, true); continue; }
-            setImgMsg(msg, '上传中… ' + file.name, false);
-            try {
-                const url = new URL(API + 'ticket.php', location.href);
-                url.searchParams.set('action', 'upload_image');
-                url.searchParams.set('token', TOKEN);
-                const fd = new FormData();
-                fd.append('image', file, file.name);
-                const res = await fetch(url, { method: 'POST', body: fd });
-                const data = await res.json();
-                if (!data.success) { setImgMsg(msg, data.message, true); continue; }
-                ticketState.images.push(data.data.url);
-                insertTicketPh('[图片' + ticketState.images.length + ']');
-                renderTicketImgs();
-                syncTicketImgInput();
-                setImgMsg(msg, '已上传 ' + ticketState.images.length + '/3 张', false);
-            } catch (e) {
-                setImgMsg(msg, '上传失败: ' + e.message, true);
-            }
+            ticketState.files = ticketState.files || [];
+            ticketState.files.push(file);
+            insertTicketPh('[图片' + ticketState.files.length + ']');
+            renderTicketImgs();
+            syncTicketImgInput();
+            setImgMsg(msg, '已暂存 ' + ticketState.files.length + '/3 张（提交工单时一并上传）', false);
         }
         syncTicketImgInput();
     }
@@ -4011,22 +4000,26 @@ if ($currentVersion !== $BUILD_VERSION) {
         ta.selectionStart = ta.selectionEnd = s + ph.length;
     }
 
-    // 已传缩略图列表（编号贴在图角）
+    // 已选缩略图列表（15m44d 暂存阶段用本地 URL.createObjectURL 预览, 不依赖图床）
     function renderTicketImgs() {
         const box = document.getElementById('ticketImgList');
         if (!box) return;
-        const imgs = ticketState.images || [];
-        box.innerHTML = imgs.map((u, i) =>
-            `<div style="position:relative;width:76px;height:76px;border:1px solid var(--border);border-radius:6px;overflow:hidden">
-                <img src="${escHtml(u)}" style="width:100%;height:100%;object-fit:cover">
+        // 优先用本地暂存文件预览(ticketState.files), 兜底旧 images URL
+        const items = (ticketState.files || []).length ? ticketState.files : (ticketState.images || []);
+        box.innerHTML = items.map((it, i) => {
+            // File 对象用 objectURL 预览; 字符串 URL 直接用
+            const src = (typeof it === 'object' && it !== null && it.type) ? (it._preview || (it._preview = URL.createObjectURL(it))) : it;
+            return `<div style="position:relative;width:76px;height:76px;border:1px solid var(--border);border-radius:6px;overflow:hidden">
+                <img src="${escHtml(src)}" style="width:100%;height:100%;object-fit:cover">
                 <span style="position:absolute;left:0;bottom:0;background:rgba(0,0,0,.6);color:#fff;font-size:10px;padding:1px 5px;border-radius:0 4px 0 0">图片${i + 1}</span>
-            </div>`).join('');
+            </div>`;
+        }).join('');
     }
 
-    // 3 张用满则禁用选择器
+    // 3 张用满则禁用选择器（按暂存文件数）
     function syncTicketImgInput() {
         const fi = document.getElementById('ticketImg');
-        if (fi) fi.disabled = (ticketState.images || []).length >= 3;
+        if (fi) fi.disabled = ((ticketState.files || ticketState.images || []).length >= 3);
     }
 
     // 详情渲染：把描述里的 [图片N] 占位符换成 markdown 图片；没被引用的图片补在末尾
@@ -4053,17 +4046,34 @@ if ($currentVersion !== $BUILD_VERSION) {
         if (!desc) { errEl.textContent = '请输入描述'; return; }
 
         try {
+            // 15m44d 提交时才传图片: 有暂存文件则用 FormData 多文件(后台上传图床), 否则 JSON
+            const files = ticketState.files || [];
             const url = new URL(API + 'ticket.php', location.href);
             url.searchParams.set('action', 'create');
             url.searchParams.set('token', TOKEN);
-            const res = await fetch(url, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({type, title, description: desc, images: ticketState.images || []})
-            });
+
+            let res;
+            if (files.length > 0) {
+                // FormData: 字段 + 多文件(images[] 同名字段, 服务端 $_FILES['image'] 数组)
+                const fd = new FormData();
+                fd.append('type', type);
+                fd.append('title', title);
+                fd.append('description', desc);
+                files.forEach(f => fd.append('images[]', f, f.name));
+                res = await fetch(url, { method: 'POST', body: fd });
+            } else {
+                res = await fetch(url, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({type, title, description: desc, images: ticketState.images || []})
+                });
+            }
             const data = await res.json();
             if (data.success) {
-                ticketState.images = [];     // 已提交，附件暂存清空
+                // 清 objectURL + 暂存(防内存泄漏)
+                (ticketState.files || []).forEach(f => { if (f._preview) URL.revokeObjectURL(f._preview); });
+                ticketState.files = [];
+                ticketState.images = [];
                 ticketState.view = 'list';
                 renderTicket(document.getElementById('content'));
             } else {

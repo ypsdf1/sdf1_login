@@ -2708,6 +2708,13 @@ function jsonResponse($data, $code = 200) {
     // ★ 清空所有输出缓冲区（清除Deprecated警告等HTML污染）
     while (ob_get_level() > 0) { ob_end_clean(); }
     header('Content-Type: application/json; charset=utf-8');
+    // 15m44d 根治 CF 边缘缓存 API 响应: 旧版没设 Cache-Control, Cloudflare 把 sync.php 的
+    //   响应(含 rules_status/rules_content 等按玩家/登录态变化的接口)缓存到边缘节点,
+    //   玩家重启/重登拿到的是 CF 边缘的旧响应(cached DYNAMIC body), 导致"每次都重新验证协议"。
+    //   加 no-store + no-cache + max-age=0 强制 CF/中间层每次回源, API 永不缓存。
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Pragma: no-cache');
+    header('Expires: 0');
     http_response_code($code);
     echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
