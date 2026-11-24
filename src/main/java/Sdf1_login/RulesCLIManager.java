@@ -345,8 +345,26 @@ public class RulesCLIManager implements Listener {
      */
     private String markdownToPlain(String raw) {
         if (raw == null) return null;
-        // 15m42 撤销链接补来源: 成书里只留原文 text(不追加短词/英文), 完整 url 由 openBook 聊天补。
-        //   对齐 CustomScreenManager.markdownToPlain(用户实测"带壳原文不劈, 去壳补来源反劈")。
+        // 15m43 链接补"最小平台标识"(收口, 对齐 CustomScreenManager): 工单类 [text](url) -> text（平台）,
+        //   email 类 [text](mailto) 不加后缀(email 本身可读)。只给 github/gitee/gitcode/webhost(插件PHP工单)
+        //   补 2-6字平台标识(GitHub/Gitee/GitCode/工单后台), 竖排不劈。
+        String webHost = "";
+        try {
+            java.io.File f = new java.io.File(plugin.getDataFolder(), "插件设置.txt");
+            if (f.exists()) {
+                for (String line : java.nio.file.Files.readAllLines(f.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+                    line = line.trim();
+                    if (line.startsWith("web通信-地址=")) {
+                        String webAddr = line.substring("web通信-地址=".length()).trim();
+                        if (webAddr.startsWith("https://")) webHost = webAddr.substring(8);
+                        else if (webAddr.startsWith("http://")) webHost = webAddr.substring(7);
+                        else webHost = webAddr;
+                        webHost = webHost.replaceAll("/.*$", "").trim();
+                        break;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
         StringBuilder out = new StringBuilder();
         for (String line : raw.split("\n", -1)) {
             String s = line;
@@ -364,11 +382,28 @@ public class RulesCLIManager implements Listener {
             s = s.replace("**", "").replace("__", "");
             // 斜体 *x* → 删标记
             s = s.replace("*", "");
-            // 15m42 链接 [text](url) -> text(原文去壳, 不补来源), 图片 ![alt](url) 整删
+            // 15m43 图片整删 + 链接 [text](url) -> text（平台）(工单补标识, email 不加)
             s = s.replaceAll("!\\[[^\\]]*\\]\\([^)]*\\)", "");
-            s = s.replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1");
-            s = s.replaceAll("\\[([^\\]]*)\\]", "$1");
-            s = s.replaceAll("\\$\\d", "");
+            if (s.contains("](")) {
+                java.util.regex.Matcher lm = java.util.regex.Pattern.compile("\\[([^\\]]+)\\]\\(([^)]*)\\)").matcher(s);
+                StringBuffer lb = new StringBuffer();
+                while (lm.find()) {
+                    String text = lm.group(1), url = lm.group(2);
+                    String src;
+                    if (!webHost.isEmpty() && url.contains(webHost)) src = "工单后台";
+                    else if (url.contains("gitee.com")) src = "Gitee";
+                    else if (url.contains("gitcode.com")) src = "GitCode";
+                    else if (url.contains("github.com")) src = "GitHub";
+                    else src = "";
+                    String rep = src.isEmpty() ? text : text + "（" + src + "）";
+                    lm.appendReplacement(lb, java.util.regex.Matcher.quoteReplacement(rep));
+                }
+                lm.appendTail(lb);
+                s = lb.toString();
+            } else {
+                s = s.replaceAll("\\[([^\\]]*)\\]", "$1");
+                s = s.replaceAll("\\$\\d", "");
+            }
             // 行尾多余空格
             s = s.replaceAll("[ \\t]+$", "");
             out.append(s).append("\n");
@@ -706,33 +741,12 @@ public class RulesCLIManager implements Listener {
             p.openBook(bm);
             int pageCount = ((org.bukkit.inventory.meta.BookMeta) book.getItemMeta()).getPages().size();
             p.sendMessage(Component.text("§a已打开成书「" + key + "」（共 " + pageCount + " 页），右键翻页，合上后再次右键可继续。"));
-            // 15m41 成书里链接只放短词(官方工单/官方邮箱, 竖排不劈), 完整地址这里聊天补(横排不劈), 读者成书看短词聊天看完整
-            List<String> urls = extractLinkUrls(content);
-            if (!urls.isEmpty()) {
-                StringBuilder tip = new StringBuilder("§e[申诉渠道完整地址] §7");
-                for (int k = 0; k < urls.size(); k++) {
-                    if (k > 0) tip.append(" §7| ");
-                    tip.append("§f").append(urls.get(k));
-                }
-                p.sendMessage(Component.text(tip.toString()));
-            }
+            // 15m43 撤销 15m41 聊天补 url(用户定调"聊天框完全可以舍弃"): 成书里链接已补最小平台标识
+            //   (工单系统（GitHub）/mcserver@ypshidifu.cn), 读者成书内即可看到平台, 不再需聊天补完整地址。
         } catch (Exception ex) {
             plugin.getLogger().warning("[用户协议] openBook 失败 " + key + ": " + ex.getMessage());
             p.sendMessage(Component.text("§c成书打开失败，改用聊天展示原文："));
             for (String pg : paginate(content, 150)) p.sendMessage(Component.text("§7" + pg));
         }
-    }
-
-    /** 15m41 提取 markdown 内容里所有 [text](url) 的 url(去重保序), 供开成书时聊天补完整地址. */
-    private java.util.List<String> extractLinkUrls(String rawContent) {
-        java.util.List<String> out = new java.util.ArrayList<>();
-        if (rawContent == null) return out;
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\[([^\\]]*)\\]\\(([^)]*)\\)").matcher(rawContent);
-        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
-        while (m.find()) {
-            String url = m.group(2).trim();
-            if (!url.isEmpty() && !url.equals("#") && seen.add(url)) out.add(url);
-        }
-        return out;
     }
 }

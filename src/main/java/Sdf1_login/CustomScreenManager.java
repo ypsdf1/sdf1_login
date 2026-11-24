@@ -581,6 +581,29 @@ public class CustomScreenManager implements Listener {
             // 切点恰在原子段边界(prev 是原子末 / next 是原子首, 整段未劈) -> 保留切点
             return cut;
         }
+        // 15m43 全角括号原子段: 切点若劈在 中文括号「（）」内(如「（GitHub|）」), 整段括号留页/翻页。
+        //   全角括号 U+FF08/FF09 在汉字区(>127), 上面 ASCII 原子段保护覆盖不到, 单独补一刀。
+        if ((prev == '（' || prev == '）') || (next == '（' || next == '）')) {
+            // 向前退到全角括号「（」起点(让整段（xxx）跟内容一起进下一页)
+            int fstart = cut;
+            while (fstart > 0 && (s.charAt(fstart - 1) == '（' || s.charAt(fstart - 1) == '）'
+                    || Character.isLetterOrDigit(s.charAt(fstart - 1)) || s.charAt(fstart - 1) < 128
+                    || "([]{}<>=/._@-".indexOf(s.charAt(fstart - 1)) >= 0)) {
+                if (s.charAt(fstart - 1) == '（') break; // 退到全角左括号即停
+                fstart--;
+            }
+            // 向后看: 若切点后紧跟全角括号段, 整段挪走
+            int fend = cut;
+            while (fend < s.length()) {
+                char fc = s.charAt(fend);
+                if (fc == '（' || fc == '）' || Character.isLetterOrDigit(fc) || fc < 128
+                        || "([]{}<>=/._@-".indexOf(fc) >= 0) fend++;
+                else break;
+            }
+            if (fend > cut) return fstart; // 整段（xxx）翻页
+            // 切点恰在（前/）后边界 -> 保留
+            return cut;
+        }
         return cut;
     }
 
@@ -612,7 +635,44 @@ public class CustomScreenManager implements Listener {
         //   15m35-41 的"补来源短词/英文标识"(官方工单/GitHub issue)一律撤销——短词里的 (GitHub) 英文
         //   又成了竖排劈点, 且"补来源"非用户核心诉求(用户要的是"别劈")。
         s = s.replaceAll("!\\[[^\\]]*\\]\\([^)]*\\)", "");      // 图片 ![](url) 整删
-        s = s.replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1");   // 链接 [text](url) -> text(原文去壳, 不补来源)
+        // 15m43 链接补"最小平台标识"(收口): 工单类 [text](url) -> text（平台）, email 类 [text](mailto) 不加后缀。
+        //   用户实测(15m42截图): 纯去壳后"工单系统"光秃秃, 读者不知去哪个平台提工单; 但 email(mcserver@...)本身可读
+        //   不用加。故只给 github/gitee/gitcode/webhost(插件PHP工单) 补 2-6字平台标识(GitHub/Gitee/GitCode/工单后台),
+        //   竖排每列7-8字, 标识短不劈。protectCut 同步防劈(切点落 (GitHub) 中间回退括号前)。
+        {
+            String webHost = "";
+            try {
+                java.io.File f = new java.io.File(plugin.getDataFolder(), "插件设置.txt");
+                if (f.exists()) {
+                    for (String line : java.nio.file.Files.readAllLines(f.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+                        line = line.trim();
+                        if (line.startsWith("web通信-地址=")) {
+                            String webAddr = line.substring("web通信-地址=".length()).trim();
+                            if (webAddr.startsWith("https://")) webHost = webAddr.substring(8);
+                            else if (webAddr.startsWith("http://")) webHost = webAddr.substring(7);
+                            else webHost = webAddr;
+                            webHost = webHost.replaceAll("/.*$", "").trim(); // 取 host
+                            break;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+            java.util.regex.Matcher lm = java.util.regex.Pattern.compile("\\[([^\\]]+)\\]\\(([^)]*)\\)").matcher(s);
+            StringBuffer buf = new StringBuffer();
+            while (lm.find()) {
+                String text = lm.group(1), url = lm.group(2);
+                String src;
+                if (!webHost.isEmpty() && url.contains(webHost)) src = "工单后台";   // 命中插件自己的 PHP 工单
+                else if (url.contains("gitee.com")) src = "Gitee";
+                else if (url.contains("gitcode.com")) src = "GitCode";
+                else if (url.contains("github.com")) src = "GitHub";
+                else src = "";  // mailto 等不加后缀(email 本身可读)
+                String rep = src.isEmpty() ? text : text + "（" + src + "）";
+                lm.appendReplacement(buf, java.util.regex.Matcher.quoteReplacement(rep));
+            }
+            lm.appendTail(buf);
+            s = buf.toString();
+        }
         s = s.replaceAll("\\[([^\\]]*)\\]", "$1");              // 残留方括号 [x] -> x(防 $N 泄漏)
         // 15m15 去 emoji/非常规字符(⚠️=U+26A0+U+FE0F, ✅❌等), 防成书 UI 渲染乱码方块
         //   保留常见标点与中英文, 其他非 BMP 字符(emoji 区段 U+1F000~U+FFFF) + 变体选择符 U+FE00~FE0F 直接删
