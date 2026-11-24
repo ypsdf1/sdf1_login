@@ -151,8 +151,8 @@ function getServiceProviderRole($playerName) {
     }
 }
 
-// ★ 单张工单附件图上限
-define('TICKET_MAX_IMAGES', 3);
+// ★ 单张工单附件图上限(15m44c 兜底: 用 defined() 防任何加载顺序坑致 Undefined constant)
+if (!defined('TICKET_MAX_IMAGES')) define('TICKET_MAX_IMAGES', 3);
 
 /**
  * 读取并校验请求里的 images 参数（数组或 JSON 字符串均可），返回 URL 列表。
