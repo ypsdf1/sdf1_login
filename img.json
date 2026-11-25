@@ -44,8 +44,26 @@
           "第四步验证，终端输入git --version，有输出版本号就成功"
         ],
         "手动安装": {
-          "centos和其变种": "sudo dnf install git-all",
-          "debian和其变种": "sudo apt install git-all"
+          "系统类型": {
+            "windows": "git官网下载exe安装包双击即可",
+            "liunx": {
+              "Debian/Ubuntu": "apt-get install git",
+              "Fedora": "yum install git (up to Fedora 21)",
+              "Gentoo": "emerge --ask --verbose dev-vcs/git",
+              "Arch Linux": "pacman -S git",
+              "openSUSE": "zypper install git",
+              "Mageia": "urpmi git",
+              "Nix/NixOS": "nix-env -i git",
+              "FreeBSD": "pkg install git",
+              "Solaris 9/10/11": "pkgutil -i git",
+              "Solaris 11 Express": "pkg install developer/versioning/git",
+              "OpenBSD": "pkg_add git",
+              "Alpine": "apk add git",
+              "Slitaz": "tazpkg get-install git",
+              "备注": "上述指令均来自git官网，不保证全系统可用。因为系统会更新，git官网会更新。而这份文档是出场就写好的"
+            }
+          },
+          "验证git": "终端输入git --version，有输出版本号就成功"
         }
       }
     }
