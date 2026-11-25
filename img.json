@@ -21,6 +21,33 @@
       "驳回": "已驳回",
       "已回复": "已回复",
       "撤销": "已撤销"
+    },
+    "imgrepo": {
+      "模式": true,
+      "用户名": "username",
+      "仓库地址": "https://github.com/username/reponame.git",
+      "key/登录密码": "userkey",
+      "分支": "main",
+      "说明": [
+        "模式=true，走专门的图片仓库，模式=false用图床",
+        "同样支持：图床/img/tuchuang/GitHub/gh/GH/github",
+        "温馨提示，GitHub虽然没有明确限制仓库大小",
+        "但保险起见，建议每隔一段时间删仓重建",
+        "避免被GitHub风控约谈，因为github本身不允许把github当网盘/图床等存储空间"
+      ],
+      "如何安装git": {
+        "自动安装": [
+          "第一步打开宝塔或任意agent终端",
+          "第二步充值AI点数或自备大模型",
+          "第三步发提示词给他",
+          "提示词：xx你好，请你读取系统环境，帮我配置并安装git",
+          "第四步验证，终端输入git --version，有输出版本号就成功"
+        ],
+        "手动安装": {
+          "centos和其变种": "sudo dnf install git-all",
+          "debian和其变种": "sudo apt install git-all"
+        }
+      }
     }
   },
   "图像/附件支持": {

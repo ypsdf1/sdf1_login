@@ -293,14 +293,68 @@ function uploadTicketFiles() {
         return $GLOBALS['__ticket_dbg_urls'];
     }
 
-    // ★ 15m44n 互斥 → ★ 15m44v 变更（用户定调"附件要显示实际图片"）：
-    //   GitHub 模式下附件【也走图床】拿真实 URL（图床配了真值时），ghSyncCreate 把 URL 用
-    //   markdown 图片语法 ![](url) 嵌进 issue body，GitHub 会把外链图片转存到自家 CDN 正常显示。
-    //   这样 PHP 后台 + GitHub 都显示实际图片，不再是"只显示文件名"。
+    // ★ 15m44w（用户定调新架构）：GitHub 模式附件【走 git 推图片仓】，不走图床 API。
+    //   imgrepo.模式 = true/GitHub 变体（不区分大小写）→ git仓模式：把图片 commit+push 到
+    //   专用 imgrepo 仓，拿 raw.githubusercontent.com 链接（省服务器内存，用户原话）。
+    //   imgrepo.模式 = false/img/图床/tuchuang → 图床模式：走 EasyImages2.0 拿真实 URL。
+    //   git仓模式需 ticketId+title（建单后才有）→ 这里先收"待推文件"占位标记
+    //   （@ghimgrepo:<临时路径>:<原文件名>），由 ticketCreate 入库后逐个 ghImgRepoPush 替换成 raw URL。
+    if (!empty($cfg['gh_enabled']) && isset($cfg['imgrepo_mode']) && $cfg['imgrepo_mode'] === 'gh') {
+        // 收集上传文件（暂不推仓，先校验存在 + 大小 + 后缀），返回占位标记
+        $maxImages = max(1, (int)($cfg['max_images'] ?? 3));
+        $maxBytes  = max(1, (int)($cfg['max_size_mb'] ?? 2)) * 1024 * 1024;
+        $allowedExts = array_map('strtolower', (array)($cfg['allowed_exts'] ?? ['jpg','jpeg','png']));
+        $files = null;
+        if (isset($_FILES['images[]']) && is_array($_FILES['images[]']) && !empty($_FILES['images[]']['name'])) {
+            $files = $_FILES['images[]'];
+        } elseif (isset($_FILES['images']) && is_array($_FILES['images'])) {
+            $files = $_FILES['images'];
+            if (!isset($files['name']) || !is_array($files['name'])) {
+                $files = ['name' => [$files['name'] ?? ''], 'tmp_name' => [$files['tmp_name'] ?? ''], 'size' => [$files['size'] ?? 0], 'error' => [$files['error'] ?? UPLOAD_ERR_NO_FILE]];
+            }
+        } elseif (isset($_FILES['image']) && is_array($_FILES['image'])) {
+            $f = $_FILES['image'];
+            $files = ['name' => [$f['name'] ?? ''], 'tmp_name' => [$f['tmp_name'] ?? ''], 'size' => [$f['size'] ?? 0], 'error' => [$f['error'] ?? UPLOAD_ERR_NO_FILE]];
+        }
+        if (empty($files) || !is_array($files) || empty($files['name'])) {
+            $GLOBALS['__ticket_dbg_uploaded'] = 0;
+            $GLOBALS['__ticket_dbg_urls'] = normalizeTicketImages();
+            return $GLOBALS['__ticket_dbg_urls'];
+        }
+        $out = [];
+        for ($i = 0; $i < count($files['name']) && count($out) < $maxImages; $i++) {
+            if ((int)$files['error'][$i] !== UPLOAD_ERR_OK) {
+                if ((int)$files['error'][$i] === UPLOAD_ERR_NO_FILE) continue;
+                $msgs = [UPLOAD_ERR_INI_SIZE=>'图片超过服务器单文件大小上限',UPLOAD_ERR_FORM_SIZE=>'图片超过表单大小上限',
+                          UPLOAD_ERR_PARTIAL=>'图片上传中断，请重试',UPLOAD_ERR_NO_TMP_DIR=>'服务器临时目录缺失',
+                          UPLOAD_ERR_CANT_WRITE=>'服务器写入临时文件失败'];
+                error(isset($msgs[(int)$files['error'][$i]]) ? $msgs[(int)$files['error'][$i]] : ('图片上传错误码 '.$files['error'][$i]));
+            }
+            $orig = sanitizeImageFileName(basename((string)$files['name'][$i]));
+            $ext = strtolower(pathinfo($orig, PATHINFO_EXTENSION));
+            if (!in_array($ext, $allowedExts, true)) {
+                // git仓模式放宽：允许 png/jpg/jpeg/jpe/jfif/bmp/webp（图床模式才严格 getimagesize 校验真格式）
+                $okExts = array_merge($allowedExts, ['jfif']);
+                if (!in_array($ext, $okExts, true)) error('仅支持后缀 ' . implode(' / ', $allowedExts));
+            }
+            if ((int)$files['size'][$i] > $maxBytes) error('单张图不能超过 ' . round($maxBytes / 1048576, 1) . 'MB');
+            // 临时文件复制到项目可控目录（避免 PHP 上传临时文件被清）
+            $keepDir = dirname(__DIR__) . '/db/tmp_uploads';
+            if (!is_dir($keepDir)) @mkdir($keepDir, 0755, true);
+            $keepPath = $keepDir . '/' . date('Ymd_His') . '_' . mt_rand(1000, 9999) . '_' . $orig;
+            if (!@copy($files['tmp_name'][$i], $keepPath)) error('附件暂存失败');
+            // 占位标记：ticketCreate 入库后按 ticketId 调 ghImgRepoPush(keepPath, orig) 拿 raw URL
+            $out[] = '@ghimgrepo:' . $keepPath . ':' . $orig;
+        }
+        $GLOBALS['__ticket_dbg_uploaded'] = count($out);
+        $GLOBALS['__ticket_dbg_urls'] = $out;
+        return $out;
+    }
+
+    // ★ 15m44v 变更（用户定调"附件要显示实际图片"）：
+    //   非 git仓模式的 GitHub（imgrepo_mode=img）→ 附件走图床拿真实 URL。
     //   仅当图床没配（baseurl/key 空）时才回退 @gh: 文件名占位（玩家去 GitHub 手动传）。
     if (!empty($cfg['gh_enabled'])) {
-        // 图床可用 → 不拦截，落到下方 uploadTicketFiles 走 easyUploadFile 拿真实 URL
-        // 图床没配 → 回退 ghTicketFileNames（@gh: 占位，仅记文件名）
         if ($cfg['baseurl'] === '' || $cfg['key'] === '' || !$cfg['attach_enabled']) {
             $out = ghTicketFileNames();
             $GLOBALS['__ticket_dbg_uploaded'] = count($out);
@@ -589,6 +643,39 @@ function ticketCreate() {
     $GLOBALS['__ticket_dbg_title'] = $title;
     $GLOBALS['__ticket_dbg_urls'] = $images;
     writeTicketCreateDebug();
+
+    // ★ 15m44w: git仓模式附件推仓拿 raw URL —— 入库后逐个把 @ghimgrepo: 占位换成 raw 链接。
+    //   此时已有 ticketId+title，调 ghImgRepoPush 推图到 imgrepo 仓，更新 images（写库+同步issue 都用）。
+    if (is_array($images) && count(array_filter($images, function($u) { return is_string($u) && strpos($u, '@ghimgrepo:') === 0; })) > 0) {
+        $resolved = [];
+        foreach ($images as $u) {
+            if (is_string($u) && strpos($u, '@ghimgrepo:') === 0) {
+                // @ghimgrepo:<临时路径>:<原文件名>
+                $parts = explode(':', $u, 3);
+                $tmp = isset($parts[1]) ? $parts[1] : '';
+                $orig = isset($parts[2]) ? $parts[2] : 'attachment';
+                $r = function_exists('ghImgRepoPush') ? ghImgRepoPush($player, $ticketId, $title, $tmp, $orig) : ['ok' => false];
+                if (!empty($r['ok'])) {
+                    $resolved[] = $r['url'];   // raw.githubusercontent.com 链接
+                } else {
+                    // 推仓失败 → 回退 @gh: 文件名占位（让玩家去 GitHub 手动传原图）
+                    $resolved[] = '@gh:附件图' . (count($resolved) + 1) . ':' . $orig;
+                }
+                @unlink($tmp); // 清临时文件
+            } else {
+                $resolved[] = $u;
+            }
+        }
+        $images = $resolved;
+        // 回写工单 images（建单时存的是 @ghimgrepo: 占位，现在换成 raw URL）
+        try {
+            $upd = $db->prepare("UPDATE web_tickets SET images = :imgs WHERE id = :id");
+            $upd->bindValue(':imgs', encodeTicketImages($images), SQLITE3_TEXT);
+            $upd->bindValue(':id', $ticketId, SQLITE3_INTEGER);
+            $upd->execute();
+        } catch (\Throwable $e) { /* 回写失败不阻塞 */ }
+        $GLOBALS['__ticket_dbg_urls'] = $images;
+    }
 
     // 15m44l: 同步 GitHub issue（非阻塞：失败不影响 PHP 工单入库；未授权/未配置则跳过）
     $ghToken = ghTicketToken($player);
