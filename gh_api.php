@@ -135,17 +135,19 @@ function ghSyncCreate($ticketId, $player, $title, $description, $images = [], $t
     //   仍带着 [图片N]。旧版 ghSyncCreate 直接把原始描述塞进 issue body，导致 GitHub 上
     //   显示「abc[图片1]」占位符没被替换（用户实测附件不对根因）。附件名统一在末尾集中
     //   展示一次，描述里的 [图片N] 只标记"此处有附件"不重复展示文件名。
-    // ★ 15m44v: 替换串从 '\U📎 附件\1\E' 改为 '\u📎 附件\1'。
-    //   根因：PCRE 的 \U…\E 是【大小写转换开关】（\U=后续全大写，\E=恢复正常），
-    //   夹在 emoji 之后会把中文「附件」误转成小写/乱码；且大小写开关对 CJK 无意义。
-    //   \u=单个字符转大写（对 CJK/emoji 恒等无副作用），\U/\E 全删，替换串干净。
+    // ★ 15m44v 修：替换串几经踩坑——
+    //   初版 '\U📎 附件\1\E'：\U..\E 是 PCRE【大小写转换开关】（\U=全大写\E=恢复），夹在 emoji 后误转 CJK。
+    //   二版 '\u📎 附件\1'：PHP 单引号里 \u 是【字面 反斜杠+u】（单引号只认 \' 和 \\），
+    //     传给 PCRE 替换串的 \u = "下个字符转大写"指令，对 emoji 无效→吐出字面 u（issue body 出现 "u 📎 附件1"）。
+    //   终版：替换串不含任何大小写/转义指令，emoji 直接写字面值，只留 \1 反向引用（数字组号）。
+    //     PCRE 替换串里 \1 = 引用捕获组 1（占位符里的数字 N），emoji「📎」直接是普通字符，无副作用。
     $desc = (string)$description;
     $hasAttach = false;
     foreach ((is_array($images) ? $images : []) as $u) {
         if (is_string($u)) { $hasAttach = true; break; }
     }
     if ($hasAttach) {
-        $desc = preg_replace('/\[图片(\d+)\]/u', '\u📎 附件\1', $desc);
+        $desc = preg_replace('/\[图片(\d+)\]/u', "\U0001F4CE 附件\1", $desc);
     }
     // ★ 15m44v: 建单诊断日志（写 /plugin/gh_sync.log），记录替换后描述 + 附件，定位占位符未替换。
     ghLog('create ticket=' . $ticketId . ' has_attach=' . ($hasAttach ? 'y' : 'n')
