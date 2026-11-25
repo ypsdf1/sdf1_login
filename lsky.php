@@ -236,16 +236,25 @@ function easyUploadFile($tmpPath, $origName) {
  */
 function ticketImageUpload($tmpPath, $origName) {
     $cfg = loadImgJson();
-    // 本期只做 EasyImages2.0（用户明令 GitHub issue 先不做）
+    // 15m44v: 图床可用（baseurl+key 配了真值）就传图床拿真实 URL —— 无论是否 GitHub 模式。
+    //   旧版（15m44n 互斥铁律）GitHub 模式附件全走 issue 不走图床（easy=false 直接报"图床未配置"），
+    //   导致 PHP 后台 + GitHub 都只显示文件名。用户 2026-11-25 定调"附件要显示实际图片"，
+    //   故 GitHub 模式附件【也走图床】：传 EasyImages2.0 拿真实 URL，ghSyncCreate 把 URL 用
+    //   markdown 图片语法 ![](url) 嵌进 issue body（GitHub 会把外链图片转存到自家 CDN 正常显示）。
+    //   只要 baseurl+key 配了（图床可用）就传图床；图床没配才走兜底/报错。
     if ($cfg['easy']) {
+        return easyUploadFile($tmpPath, $origName);
+    }
+    // easy=false 但 baseurl/key 配了（GitHub 模式 + 图床可用）：也传图床拿 URL
+    //   （loadImgJson 的 easy 在 gh_type 时被置 false，但图床真值仍可传 —— 15m44v 放开）
+    if ($cfg['baseurl'] !== '' && $cfg['key'] !== '' && $cfg['attach_enabled']) {
         return easyUploadFile($tmpPath, $origName);
     }
     // easy 未配置且非 GitHub（含 gh/GH/GitHub/github 任意写法）：兜底旧兰空图床（lsky_keys.php 还在时）
     if (!$cfg['gh_type'] && $cfg['type'] === '') {
         return lskyUploadFile($tmpPath, $origName);
     }
-    return ['ok' => false, 'msg' => '图床未配置：img.json 的 baseurl/key 缺失（GitHub 模式附件走 issue，不走图床）'];
-    return ['ok' => false, 'msg' => '图床未配置：GitHub 模式附件走 issue，不走图床（loadImgJson.easy=false）'];
+    return ['ok' => false, 'msg' => '图床未配置：img.json 的 baseurl/key 缺失（GitHub 模式附件走图床拿 URL 嵌 issue）'];
 }
 
 /** 加载 lsky_keys.php（只加载一次），并检查必填项 */

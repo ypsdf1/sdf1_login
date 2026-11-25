@@ -293,15 +293,21 @@ function uploadTicketFiles() {
         return $GLOBALS['__ticket_dbg_urls'];
     }
 
-    // ★ 15m44n 互斥二选一（用户定调）：type=GitHub 时附件【全走 issue，不走图床】。
-    //   不上传图床（easy=false），只记录附件文件名（带 @gh: 标记），由前端把"附件"以
-    //   占位文本塞进工单描述，ghSyncCreate 同步到 issue body。玩家真要贴图，直接贴
-    //   图床外链或 GitHub issue 的拖拽上传。
+    // ★ 15m44n 互斥 → ★ 15m44v 变更（用户定调"附件要显示实际图片"）：
+    //   GitHub 模式下附件【也走图床】拿真实 URL（图床配了真值时），ghSyncCreate 把 URL 用
+    //   markdown 图片语法 ![](url) 嵌进 issue body，GitHub 会把外链图片转存到自家 CDN 正常显示。
+    //   这样 PHP 后台 + GitHub 都显示实际图片，不再是"只显示文件名"。
+    //   仅当图床没配（baseurl/key 空）时才回退 @gh: 文件名占位（玩家去 GitHub 手动传）。
     if (!empty($cfg['gh_enabled'])) {
-        $out = ghTicketFileNames();
-        $GLOBALS['__ticket_dbg_uploaded'] = count($out);
-        $GLOBALS['__ticket_dbg_urls'] = $out;
-        return $out;
+        // 图床可用 → 不拦截，落到下方 uploadTicketFiles 走 easyUploadFile 拿真实 URL
+        // 图床没配 → 回退 ghTicketFileNames（@gh: 占位，仅记文件名）
+        if ($cfg['baseurl'] === '' || $cfg['key'] === '' || !$cfg['attach_enabled']) {
+            $out = ghTicketFileNames();
+            $GLOBALS['__ticket_dbg_uploaded'] = count($out);
+            $GLOBALS['__ticket_dbg_urls'] = $out;
+            return $out;
+        }
+        // 图床可用：继续往下走（不 return），附件传图床拿真实 URL
     }
     $maxImages = max(1, (int)($cfg['max_images'] ?? 3));
     $maxBytes  = max(1, (int)($cfg['max_size_mb'] ?? 2)) * 1024 * 1024;
