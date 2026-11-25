@@ -27,6 +27,8 @@ register_shutdown_function(function() {
 require_once __DIR__ . '/../core.php';
 // 工单附件图：兰空图床客户端（本文件不含敏感值，凭据在 lsky_keys.php）
 require_once __DIR__ . '/../lsky.php';
+// 15m44l 工单第二批：GitHub issue 双向同步（共享 REST 客户端 + 同步编排）
+require_once __DIR__ . '/../gh_api.php';
 
 if (session_status() === PHP_SESSION_NONE) { session_start(); }
 
@@ -390,6 +392,22 @@ function ticketUploadImage() {
     success(['url' => $r['url'], 'thumbnail' => isset($r['thumb']) ? $r['thumb'] : $r['url']], '上传成功');
 }
 
+/**
+ * 15m44l: 取工单关联的 GitHub access_token（按玩家名从 web_tickets.gh_access_token 读）。
+ * 列不存在/空 → 返回 ''（调用方据此跳过同步，PHP 工单照常）。
+ */
+function ghTicketToken($player) {
+    $db = getDB();
+    try {
+        $st = $db->prepare("SELECT gh_access_token FROM web_tickets WHERE requester = :p AND gh_access_token IS NOT NULL AND gh_access_token != '' ORDER BY id DESC LIMIT 1");
+        $st->bindValue(':p', $player, SQLITE3_TEXT);
+        $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
+        return ($row && !empty($row['gh_access_token'])) ? (string)$row['gh_access_token'] : '';
+    } catch (\Throwable $e) {
+        return ''; // 列还没建（老库）→ 跳过同步
+    }
+}
+
 function ticketCreate() {
     $info = requireWebToken();
     $player = $info['player'];
@@ -435,7 +453,11 @@ function ticketCreate() {
     $GLOBALS['__ticket_dbg_urls'] = $images;
     writeTicketCreateDebug();
 
-    success(['id' => $ticketId, 'images' => $images], '工单提交成功');
+    // 15m44l: 同步 GitHub issue（非阻塞：失败不影响 PHP 工单入库；未授权/未配置则跳过）
+    $ghToken = ghTicketToken($player);
+    $ghSyncOk = ghSyncCreate($ticketId, $player, $title, $description, $images, $ghToken);
+
+    success(['id' => $ticketId, 'images' => $images, 'gh_synced' => (bool)$ghSyncOk], '工单提交成功');
 }
 
 // 15m44f 诊断日志：ticketCreate 在 success 前把关键诊断信息写到 /plugin/ticket_debug.log
@@ -590,8 +612,15 @@ function ticketReply() {
         $db->exec('ROLLBACK');
         error('回复失败');
     }
-    
-    success(null, '回复成功');
+
+    // 15m44l: 同步 GitHub issue 评论（非阻塞，未授权/未配置/无对应issue则跳过）
+    $ghSyncOk = false;
+    try {
+        $ghToken = ghTicketToken($player);
+        $ghSyncOk = ghSyncReply($id, $message, $ghToken, $player);
+    } catch (\Throwable $ignored) { $ghSyncOk = false; }
+
+    success(['gh_synced' => (bool)$ghSyncOk], '回复成功');
 }
 
 function ticketWithdraw() {
@@ -643,11 +672,20 @@ function ticketListAll() {
             images TEXT DEFAULT '[]',
             reject_reason TEXT DEFAULT '',
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            gh_access_token TEXT DEFAULT '',
+            gh_issue_number TEXT DEFAULT ''
         )");
         // ★ 迁移：老库补 images 列（工单附件图 URL 数组 JSON）
         try {
             $db->exec("ALTER TABLE web_tickets ADD COLUMN images TEXT DEFAULT '[]'");
+        } catch (Exception $e) { /* 列已存在 */ }
+        // ★ 15m44l GitHub issue 双向同步：老库补 gh_ 两列
+        try {
+            $db->exec("ALTER TABLE web_tickets ADD COLUMN gh_access_token TEXT DEFAULT ''");
+        } catch (Exception $e) { /* 列已存在 */ }
+        try {
+            $db->exec("ALTER TABLE web_tickets ADD COLUMN gh_issue_number TEXT DEFAULT ''");
         } catch (Exception $e) { /* 列已存在 */ }
         $db->exec("CREATE TABLE IF NOT EXISTS web_ticket_replies (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
