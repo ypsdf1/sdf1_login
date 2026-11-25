@@ -147,7 +147,12 @@ function ghSyncCreate($ticketId, $player, $title, $description, $images = [], $t
         if (is_string($u)) { $hasAttach = true; break; }
     }
     if ($hasAttach) {
-        $desc = preg_replace('/\[图片(\d+)\]/u', "\U0001F4CE 附件\1", $desc);
+        // ★ 15m44v 终版：替换串用【单引号】'📎 附件\1'。
+        //   - PHP 单引号里 \1 = 字面 反斜杠+1 → 正确传给 PCRE 作反向引用（引用捕获组1=数字N）。
+        //   - 若用双引号 "\U0001F4CE 附件\1"：\1 会被 PHP 解析成八进制 0x01 控制字符，
+        //     且 \U0001F4CE 在 PHP 双引号才是 emoji（单引号不认 \U 转义）——两种引号各有坑。
+        //   - 单引号 + 直接写字面 emoji（文件本身 UTF-8 存 📎）= 最干净，无大小写指令、无八进制误读。
+        $desc = preg_replace('/\[图片(\d+)\]/u', '📎 附件\1', $desc);
     }
     // ★ 15m44v: 建单诊断日志（写 /plugin/gh_sync.log），记录替换后描述 + 附件，定位占位符未替换。
     ghLog('create ticket=' . $ticketId . ' has_attach=' . ($hasAttach ? 'y' : 'n')
