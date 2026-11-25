@@ -483,8 +483,14 @@ function ghImgRepoPush($player, $ticketId, $title, $tmpPath, $origName) {
     $safeTitle = preg_replace('/[^A-Za-z0-9_\x{4E00}-\x{9FFF}]/u', '_', mb_substr($title, 0, 30));
     if ($safeTitle === '') $safeTitle = 'untitled';
     $safePlayer = preg_replace('/[^A-Za-z0-9_]/', '_', $player);
-    $relPath = $safePlayer . '/' . ((int)$ticketId) . '_' . date('Ymd') . '_' . $safeTitle . '/' . $origName;
-    $rawUrl = 'https://raw.githubusercontent.com/' . $full . '/' . $branch . '/' . $relPath;
+    // 原文件名也清洗（防上传图名含空格/特殊字符；保留 .png/.jpg 等扩展名与中文）
+    $safeOrig = preg_replace('/[^A-Za-z0-9_.\x{4E00}-\x{9FFF}]/u', '_', $origName);
+    if (strpos($safeOrig, '.') === false) $safeOrig = $safeOrig . '.png';  // 兜底扩展名
+    $relPath = $safePlayer . '/' . ((int)$ticketId) . '_' . date('Ymd') . '_' . $safeTitle . '/' . $safeOrig;
+    // ★ 15m44w 修：raw URL 中文/特殊字符必须 percent-encode（每段编码保留 / 分隔），
+    //   否则 GitHub 渲染 issue body 里的 ![](url) 图片会因未编码中文 raw URL 加载失败
+    $rawUrl = 'https://raw.githubusercontent.com/' . $full . '/' . $branch . '/'
+        . implode('/', array_map('rawurlencode', explode('/', $relPath)));
 
     // ===== 分支1：有 git 环境 → git commit + push（账号/key 用 img.json 的 PAT 拼认证 URL）=====
     if (ghGitAvailable()) {
