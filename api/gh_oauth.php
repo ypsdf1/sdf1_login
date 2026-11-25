@@ -74,8 +74,17 @@ if ($code === '') {
             $trow = $st->execute()->fetchArray(SQLITE3_ASSOC);
         } catch (\Throwable $e) { $trow = null; }
         if ($trow && !empty($trow['access_token'])) {
-            // 验活：GitHub /user 用该 token，200=有效 401=失效
-            $v = ghApiRequest('GET', '/user', null, $trow['access_token']);
+            // 验活：GitHub /user 用该 token，200=有效 401=失效。
+            // ★ 15m44v 修：验活加"破缓存"query —— 给 URL 拼一个每毫秒唯一的随机尾巴
+            //   (如 /user?x=nocache_<ts><rand>)，让 Cloudflare 无法把【同一 token 的验活响应】
+            //   缓存复用。根因：gh_oauth.php 发起授权时调 /user，CF 边缘可能缓存了该 token
+            //   上一次的 200 响应；token 真失效后（被 GitHub 撤销/过期），CF 仍吐缓存 200 →
+            //   前端误判"已授权"（用户实测：没授权却显示已授权、提单后 GitHub 又真同步了
+            //   说明 token 实际有效，但验活逻辑被 CF 缓存干扰导致显示态不可信）。
+            //   随机尾巴让每个验活都是全新 GET，CF 命中不了缓存，真实 200/401 才可信。
+            $v = ghApiRequest('GET', '/user?x=nocache_' . (int)microtime(true) . mt_rand(100000, 999999), null, $trow['access_token']);
+            ghLog('oauth probe player=' . $probePlayer . ' token=' . substr((string)$trow['access_token'], 0, 8)
+                 . ' status=' . (int)$v['status'] . ' ok=' . ($v['ok'] ? 'y' : 'n'));
             if (!empty($v['ok'])) {
                 header('Location: ' . $baseSite . '/player.php?gh_ok=1&gh_inherit=1&gh_user=' . urlencode((string)($trow['gh_login'] ?: '')));
                 exit;
