@@ -9,6 +9,10 @@
  */
 while (ob_get_level() > 0) { @ob_end_clean(); }
 ob_start();
+// ★ 15m44w 续5c 根治横条消失：PHP8.5 下 deprecation/notice 输出 <br> 污染 JSON 响应体,
+//   前端 res.json() 解析失败进 catch → 授权横条不显示。抑制一切错误输出保响应体纯净。
+error_reporting(0);
+ini_set('display_errors', '0');
 header('Content-Type: application/json; charset=utf-8');
 header('X-Content-Type-Options: nosniff');
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');

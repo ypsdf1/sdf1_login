@@ -6,6 +6,10 @@
  */
 while (ob_get_level() > 0) { @ob_end_clean(); }
 ob_start();
+// ★ 15m44w 续5c：PHP8.5 下 deprecation/notice 会输出 <br> 污染 JSON 响应体致前端 res.json() 失败，
+//   抑制一切错误输出，保证响应体纯净（curl_close 已删, 此为其它警告兜底）。
+error_reporting(0);
+ini_set('display_errors', '0');
 header('Content-Type: application/json; charset=utf-8');
 header('X-Content-Type-Options: nosniff');
 header('Cache-Control: no-store');

@@ -6,6 +6,9 @@
  */
 while (ob_get_level() > 0) { @ob_end_clean(); }
 ob_start();
+// ★ 15m44w 续5c：抑制 deprecation/notice 输出，保 JSON 响应体纯净（PHP8.5）
+error_reporting(0);
+ini_set('display_errors', '0');
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 
@@ -56,7 +59,6 @@ if ($ir['full'] !== '' && $ir['owner'] !== '') {
         curl_exec($ch);
         $reachStatus = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         $reach = 'HTTP ' . $reachStatus;
-        curl_close($ch);
     }
 }
 

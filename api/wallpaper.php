@@ -65,7 +65,7 @@ function wpjFetch($url, $timeout, $referer) {
             CURLOPT_REFERER        => $referer,
         ));
         $body = curl_exec($ch);
-        curl_close($ch);
+        // 15m44w 续5c：删 curl_close(PHP8.5 deprecation 污染响应体)
         return is_string($body) ? $body : '';
     }
     $ctx = stream_context_create(array('http' => array(

@@ -126,7 +126,6 @@ if ($code !== '') {
     curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
     $body = curl_exec($ch);
     $errno = curl_errno($ch);
-    curl_close($ch);
     if ($errno) {
         header('Content-Type: text/html; charset=utf-8');
         echo '<meta charset="utf-8"><p>获取 GitHub token 失败（cURL ' . htmlspecialchars((string)$errno) . '）。</p>';

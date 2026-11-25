@@ -187,8 +187,7 @@ function msPost($url, $data, $headers = []) {
     $response = curl_exec($ch);
     $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
     $error = curl_error($ch);
-    curl_close($ch);
-
+    // 15m44w 续5c：删 curl_close(PHP8.5 deprecation 污染响应体)
     // 详细日志记录
     $log = date('Y-m-d H:i:s') . "\n";
     $log .= "URL: $url\n";
@@ -225,8 +224,7 @@ function msGet($url, $headers = []) {
     $response = curl_exec($ch);
     $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
     $error = curl_error($ch);
-    curl_close($ch);
-
+    // 15m44w 续5c：删 curl_close(PHP8.5 deprecation 污染响应体)
     // 详细日志记录
     $log = date('Y-m-d H:i:s') . "\n";
     $log .= "GET URL: $url\n";

@@ -257,7 +257,7 @@ function easyUploadFile($tmpPath, $origName) {
     $errno = curl_errno($ch);
     $err = curl_error($ch);
     $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    curl_close($ch);
+    // 15m44w 续5c：删 curl_close(PHP8.5 deprecation 污染响应体), $ch 出作用域自动关闭
     if ($errno) return ['ok' => false, 'msg' => 'cURL错误: ' . $err];
     $j = json_decode((string)$body, true);
     // EasyImages2.0 成功: {result:"success", url:..., thumb:...}；失败: {result:"failed", message:...} 或 code!=200
@@ -357,8 +357,7 @@ function lskyCurlJson($method, $url, $payload = null, $token = null, $isMultipar
     $errno = curl_errno($ch);
     $err = curl_error($ch);
     $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    curl_close($ch);
-
+    // 15m44w 续5c：删 curl_close(PHP8.5 deprecation 污染响应体)
     if ($errno) {
         return ['ok' => false, 'status' => 0, 'msg' => 'cURL错误: ' . $err, 'data' => null];
     }

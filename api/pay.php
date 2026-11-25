@@ -629,7 +629,7 @@ function triggerPollerAsync() {
     curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
     // 不等待结果，后台执行
     curl_exec($ch);
-    curl_close($ch);
+    // 15m44w 续5c：删 curl_close(PHP8.5 deprecation 污染响应体)
 }
 
 // ====================================================================
@@ -905,8 +905,7 @@ function queryPlatformAPI($outTradeNo) {
         $err  = curl_error($ch);
         $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $elapsed = curl_getinfo($ch, CURLINFO_TOTAL_TIME);
-        curl_close($ch);
-
+        // 15m44w 续5c：删 curl_close(PHP8.5 deprecation 污染响应体)
         debugLog('[queryPlatformAPI] curl完成', [
             'http_code'  => $code,
             'elapsed_s'  => round($elapsed, 3),

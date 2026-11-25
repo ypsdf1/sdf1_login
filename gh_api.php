@@ -82,7 +82,8 @@ function ghApiRequest($method, $path, $payload = null, $token = null) {
     $errno = curl_errno($ch);
     $err = curl_error($ch);
     $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    curl_close($ch);
+    // ★ 15m44w 续5c：删 curl_close(PHP8.0+ 是 no-op, 8.5 报 deprecation 警告污染 JSON 响应体,
+    //   致前端 res.json() 解析失败 → GitHub 授权横条消失)。PHP8 下 $ch 出作用域自动关闭。
     if ($errno) return ['ok' => false, 'status' => 0, 'msg' => 'cURL ' . $errno . ': ' . $err, 'data' => null];
     $j = json_decode((string)$body, true);
     $msg = (is_array($j) && isset($j['message']) && $j['message'] !== '')
