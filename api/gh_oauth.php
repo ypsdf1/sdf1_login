@@ -64,8 +64,8 @@ if ($code === '') {
         $db = getDB();
         try {
             $db->exec("CREATE TABLE IF NOT EXISTS gh_auth_tokens (
-                player_name TEXT PRIMARY KEY,
-                gh_login TEXT DEFAULT '',
+                player_name VARCHAR(500) PRIMARY KEY,
+                gh_login VARCHAR(500) DEFAULT '',
                 access_token TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
             )");
@@ -144,9 +144,10 @@ if ($code !== '') {
         $upsertOk = false;
         try {
             // MySQL 路径（caoyuanphp.gh_auth_tokens 主键 player_name）
+            // ★ 15m44w 续4：建表用 VARCHAR(500) 对齐线上 caoyuanphp 实际 schema(MySQL TEXT 不能做 PK)。
             $db->exec("CREATE TABLE IF NOT EXISTS gh_auth_tokens (
-                player_name TEXT PRIMARY KEY,
-                gh_login TEXT DEFAULT '',
+                player_name VARCHAR(500) PRIMARY KEY,
+                gh_login VARCHAR(500) DEFAULT '',
                 access_token TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
             )");

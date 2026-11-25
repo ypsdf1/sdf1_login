@@ -30,18 +30,29 @@ if ($cfg['gh_enabled'] && $probeTk !== '') {
     if ($probePlayer !== '') {
         try {
             $db = getDB();
+            // ★ 15m44w 续4：建表用 VARCHAR(500) 对齐线上 caoyuanphp.gh_auth_tokens 实际 schema
+            //   (旧版 TEXT PRIMARY KEY 在 MySQL 下 TEXT 不能做 PK 报 1101; 表已存在时 IF NOT EXISTS
+            //   跳过不抛, 但为双模式兼容(老 SQLite 库也建 VARCHAR 无害)改 VARCHAR(500))。
             $db->exec("CREATE TABLE IF NOT EXISTS gh_auth_tokens (
-                player_name TEXT PRIMARY KEY, gh_login TEXT DEFAULT '',
+                player_name VARCHAR(500) PRIMARY KEY, gh_login VARCHAR(500) DEFAULT '',
                 access_token TEXT NOT NULL, updated_at INTEGER NOT NULL)");
-            $st = $db->prepare("SELECT access_token FROM gh_auth_tokens WHERE player_name = :p AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
+            $st = $db->prepare("SELECT access_token, gh_login FROM gh_auth_tokens WHERE player_name = :p AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
             $st->bindValue(':p', $probePlayer, SQLITE3_TEXT);
             $trow = $st->execute()->fetchArray(SQLITE3_ASSOC);
             if ($trow && !empty($trow['access_token'])) {
                 // 验活：/user 加唯一 query 破 CF 缓存（同 gh_oauth.php 15m44v 修法）
                 $v = ghApiRequest('GET', '/user?x=nocache_' . (int)microtime(true) . mt_rand(100000, 999999), null, $trow['access_token']);
                 $ghAuthorized = !empty($v['ok']);
+                // ★ 诊断日志：验活结果写 gh_sync.log，定位横条消失断点（status/ok/token 前缀）
+                ghLog('cfg verify player=' . $probePlayer . ' token=' . substr((string)$trow['access_token'], 0, 8)
+                     . ' status=' . (int)($v['status'] ?? -1) . ' ok=' . ($v['ok'] ? 'y' : 'n'));
+            } else {
+                ghLog('cfg verify player=' . $probePlayer . ' no token row in gh_auth_tokens');
             }
-        } catch (\Throwable $e) { $ghAuthorized = false; }
+        } catch (\Throwable $e) {
+            ghLog('cfg verify exception: ' . $e->getMessage());
+            $ghAuthorized = false;
+        }
     }
 }
 
