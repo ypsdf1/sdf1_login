@@ -750,13 +750,15 @@ function ticketReply() {
     }
 
     // 15m44l: 同步 GitHub issue 评论（非阻塞，未授权/未配置/无对应issue则跳过）
-    $ghSyncOk = false;
+    // 15m44s 新功能：用户回单 → 打「已回复」label
+    $ghSyncOk = false; $ghLabel = false;
     try {
         $ghToken = ghTicketToken($player);
         $ghSyncOk = ghSyncReply($id, $message, $ghToken, $player);
-    } catch (\Throwable $ignored) { $ghSyncOk = false; }
+        $ghLabel = ghSyncLabel($id, 'user_reply', $ghToken);
+    } catch (\Throwable $ignored) { $ghSyncOk = false; $ghLabel = false; }
 
-    success(['gh_synced' => (bool)$ghSyncOk], '回复成功');
+    success(['gh_synced' => (bool)$ghSyncOk, 'gh_label' => (bool)$ghLabel], '回复成功');
 }
 
 function ticketWithdraw() {
@@ -785,8 +787,16 @@ function ticketWithdraw() {
         $db->exec('ROLLBACK');
         error('撤销失败');
     }
-    
-    success(null, '工单已撤销');
+
+    // 15m44s 新功能：撤单 → GitHub issue 打「已撤销」label + 关 issue（state_reason=not_planned）
+    $ghLabel = false; $ghClosed = false;
+    try {
+        $tk = ghTicketToken($player);
+        $ghLabel = ghSyncLabel($id, 'withdraw', $tk);
+        $ghClosed = ghSyncClose($id, 'rejected', $tk, $player);
+    } catch (\Throwable $ignored) {}
+
+    success(['gh_label' => (bool)$ghLabel, 'gh_closed' => (bool)$ghClosed], '工单已撤销');
 }
 
 // ===== 管理员端 =====
@@ -935,13 +945,15 @@ function ticketAdminReply() {
     }
 
     // 15m44o: 管理员回复 → 同步 GitHub issue 评论（用提报玩家的 token；非阻塞）
-    $ghSyncOk = false;
+    // 15m44s 新功能：管理员回单 → 打「处理中」label
+    $ghSyncOk = false; $ghLabel = false;
     try {
         $tk = ghTicketTokenByTicket($id);
         $ghSyncOk = ghSyncReply($id, $message, $tk, 'admin');
-    } catch (\Throwable $ignored) { $ghSyncOk = false; }
+        $ghLabel = ghSyncLabel($id, 'admin_reply', $tk);
+    } catch (\Throwable $ignored) { $ghSyncOk = false; $ghLabel = false; }
 
-    success(['gh_synced' => (bool)$ghSyncOk], '回复成功');
+    success(['gh_synced' => (bool)$ghSyncOk, 'gh_label' => (bool)$ghLabel], '回复成功');
 }
 
 function ticketReject() {
@@ -975,14 +987,16 @@ function ticketReject() {
     }
 
     // 15m44o: 驳回 → 同步关 GitHub issue + 留驳回原因评论
-    $ghSyncOk = false;
+    // 15m44s 新功能：驳回 → 打「已驳回」label
+    $ghSyncOk = false; $ghLabel = false;
     try {
         $tk = ghTicketTokenByTicket($id);
         ghSyncReply($id, '🚫 驳回原因：' . $reason, $tk, 'admin');
+        $ghLabel = ghSyncLabel($id, 'rejected', $tk);
         $ghSyncOk = ghSyncClose($id, 'rejected', $tk, 'admin');
-    } catch (\Throwable $ignored) { $ghSyncOk = false; }
+    } catch (\Throwable $ignored) { $ghSyncOk = false; $ghLabel = false; }
 
-    success(['gh_synced' => (bool)$ghSyncOk], '工单已驳回');
+    success(['gh_synced' => (bool)$ghSyncOk, 'gh_label' => (bool)$ghLabel], '工单已驳回');
 }
 
 function ticketAssign() {
@@ -1100,13 +1114,15 @@ function ticketAdminComplete() {
     }
 
     // 15m44o: 完结 → 同步关 GitHub issue（提报玩家 token）
-    $ghSyncOk = false;
+    // 15m44s 新功能：完结 → 打「已完成」label
+    $ghSyncOk = false; $ghLabel = false;
     try {
         $tk = ghTicketTokenByTicket($id);
+        $ghLabel = ghSyncLabel($id, 'completed', $tk);
         $ghSyncOk = ghSyncClose($id, 'completed', $tk, 'admin');
-    } catch (\Throwable $ignored) { $ghSyncOk = false; }
+    } catch (\Throwable $ignored) { $ghSyncOk = false; $ghLabel = false; }
 
-    success(['gh_synced' => (bool)$ghSyncOk], '已标记完结');
+    success(['gh_synced' => (bool)$ghSyncOk, 'gh_label' => (bool)$ghLabel], '已标记完结');
 }
 
 // ===== 服务商端 =====

@@ -66,6 +66,14 @@ function loadImgJson() {
         'gh_client_id' => '',
         'gh_client_secret' => '',
         'gh_webhook_secret' => '',
+        // 15m44s: GitHub issue label（tag）映射，动作→label 名（可在 img.json repo.tag 配置）
+        'gh_label_map' => [
+            '正常关单' => '已完成',
+            '驳回' => '已驳回',
+            '已回复' => '已回复',
+            '撤销' => '已撤销',
+            '处理中' => '处理中',
+        ],
     ];
     $file = __DIR__ . '/img.json';
     if (!is_readable($file)) return $cfg;
@@ -120,6 +128,13 @@ function loadImgJson() {
         $cfg['gh_client_secret'] = isset($j['repo']['Client secrets']) ? trim((string)$j['repo']['Client secrets']) : '';
         if (isset($j['repo']['webhook_secret'])) {
             $cfg['gh_webhook_secret'] = trim((string)$j['repo']['webhook_secret']);
+        }
+        // 15m44s: 读 repo.tag（动作→label 名 映射），中文键值。有则覆盖默认。
+        if (isset($j['repo']['tag']) && is_array($j['repo']['tag'])) {
+            foreach ($j['repo']['tag'] as $k => $v) {
+                $k = trim((string)$k);
+                if ($k !== '') $cfg['gh_label_map'][$k] = trim((string)$v);
+            }
         }
     }
     if (!isset($j['repo']['webhook_secret'])) {
