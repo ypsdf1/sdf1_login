@@ -25,8 +25,28 @@ $ghAuthorized = false;
 //   根治"重新进表单 URL 无 gh_ok 就误判为未授权"的老问题。
 $probeTk = isset($_GET['token']) ? trim((string)$_GET['token']) : '';
 if ($cfg['gh_enabled'] && $probeTk !== '') {
-    $pi = validateTokenSilent($probeTk);
-    $probePlayer = ($pi && !empty($pi['player'])) ? $pi['player'] : '';
+    // ★ 15m44w 续5 根治横条消失：身份反解不依赖 weblogin token 是否未过期。
+    //   旧逻辑走 validateTokenSilent → weblogin token 已过期(600s 短命)则返回 false →
+    //   probePlayer 空 → gh_authorized 恒 false → 授权横条消失。
+    //   但 gh_cfg 验活只需确认"这个 web_token 属于哪个玩家"，玩家身份是确定的，
+    //   不需要登录 token 仍有效。故直接查 weblogin_tokens(Java 侧)拿 player_name，
+    //   不做过期判定；同时保留 validateTokenSilent(普通 java token)作为主路径。
+    $probePlayer = '';
+    $pi = validateTokenSilent($probeTk);   // 普通 java tokens（未过期才命中）
+    if ($pi && !empty($pi['player'])) {
+        $probePlayer = $pi['player'];
+    } else {
+        // 普通 token 没命中（或已过期）→ 查 weblogin_tokens 拿玩家身份（不过期也认）
+        try {
+            $dbProbe = getDB();
+            $stProbe = $dbProbe->prepare("SELECT player_name FROM weblogin_tokens WHERE web_token = :wtk");
+            $stProbe->bindValue(':wtk', $probeTk, SQLITE3_TEXT);
+            $pr = $stProbe->execute()->fetchArray(SQLITE3_ASSOC);
+            if ($pr && !empty($pr['player_name'])) $probePlayer = $pr['player_name'];
+        } catch (\Throwable $e) {
+            ghLog('cfg weblogin identity lookup fail: ' . $e->getMessage());
+        }
+    }
     if ($probePlayer !== '') {
         try {
             $db = getDB();

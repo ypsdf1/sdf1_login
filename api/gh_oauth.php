@@ -58,6 +58,17 @@ if ($code === '') {
     if ($probeTk !== '') {
         $pi = validateTokenSilent($probeTk);
         if ($pi && !empty($pi['player'])) $probePlayer = $pi['player'];
+        // ★ 15m44w 续5 根治横条消失：普通 token 未命中（weblogin token 600s 已过期）→
+        //   直接查 weblogin_tokens 拿玩家身份（不过期也认），保证能继承已存 GitHub token。
+        if ($probePlayer === '') {
+            try {
+                $dbProbe = getDB();
+                $stProbe = $dbProbe->prepare("SELECT player_name FROM weblogin_tokens WHERE web_token = :wtk");
+                $stProbe->bindValue(':wtk', $probeTk, SQLITE3_TEXT);
+                $pr = $stProbe->execute()->fetchArray(SQLITE3_ASSOC);
+                if ($pr && !empty($pr['player_name'])) $probePlayer = $pr['player_name'];
+            } catch (\Throwable $e) { /* ignore */ }
+        }
     }
     if ($probePlayer === '' && isset($_GET['player'])) $probePlayer = trim((string)$_GET['player']);
     if ($probePlayer !== '') {
@@ -201,6 +212,17 @@ $tk = isset($_GET['token']) ? trim((string)$_GET['token']) : '';
 if ($tk !== '') {
     $info = validateTokenSilent($tk);
     if ($info && !empty($info['player'])) $playerName = $info['player'];
+    // ★ 15m44w 续5：weblogin token 过期也能认玩家身份（查 weblogin_tokens 不过期判定），
+    //   避免授权 token 被存到 'anon' 名下（旧逻辑普通 token 未命中直接落 anon）。
+    if ($playerName === '') {
+        try {
+            $dbN = getDB();
+            $stN = $dbN->prepare("SELECT player_name FROM weblogin_tokens WHERE web_token = :wtk");
+            $stN->bindValue(':wtk', $tk, SQLITE3_TEXT);
+            $pr = $stN->execute()->fetchArray(SQLITE3_ASSOC);
+            if ($pr && !empty($pr['player_name'])) $playerName = $pr['player_name'];
+        } catch (\Throwable $e) { /* ignore */ }
+    }
 }
 if ($playerName === '' && isset($_GET['player'])) $playerName = trim((string)$_GET['player']);
 if ($playerName === '') $playerName = 'anon';
