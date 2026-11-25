@@ -136,34 +136,58 @@ if ($code !== '') {
     //   工单表只留 gh_issue_number 一列（记录已同步的 issue 号），授权 token 单独存。
     $db = getDB();
     try { $db->exec("ALTER TABLE web_tickets ADD COLUMN gh_issue_number TEXT DEFAULT ''"); } catch (\Throwable $e) {}
-    try {
-        $db->exec("CREATE TABLE IF NOT EXISTS gh_auth_tokens (
-            player_name TEXT PRIMARY KEY,
-            gh_login TEXT DEFAULT '',
-            access_token TEXT NOT NULL,
-            updated_at INTEGER NOT NULL
-        )");
-        $up = $db->prepare("INSERT INTO gh_auth_tokens (player_name, gh_login, access_token, updated_at)
-                            VALUES (:p, :l, :t, :now)
-                            ON CONFLICT(player_name) DO UPDATE SET
-                              gh_login = :l2, access_token = :t2, updated_at = :now2");
-        $up->bindValue(':p', $player, SQLITE3_TEXT);
-        $up->bindValue(':l', $ghUser, SQLITE3_TEXT);
-        $up->bindValue(':t', $accessToken, SQLITE3_TEXT);
-        $up->bindValue(':now', time(), SQLITE3_INTEGER);
-        $up->bindValue(':l2', $ghUser, SQLITE3_TEXT);
-        $up->bindValue(':t2', $accessToken, SQLITE3_TEXT);
-        $up->bindValue(':now2', time(), SQLITE3_INTEGER);
-        $up->execute();
-    } catch (\Throwable $e) {
-        // 老库若不支持 ON CONFLICT，退化：先删后插
+        // ★ 15m44w 修：双语法兼容 upsert —— 线上已切 MySQL(运行模式=mysql)，
+        //   旧版只写 SQLite 语法 `ON CONFLICT(...) DO UPDATE`，MySQL 直接报 1064 被吞，
+        //   玩家重新授权 token 没写进库 → gh_cfg.php 验活拿旧 token 401 → 授权横条消失。
+        //   策略：先试 MySQL `ON DUPLICATE KEY UPDATE`（主键 player_name），失败再试
+        //   SQLite `ON CONFLICT`，再失败退 DELETE+INSERT。
+        $upsertOk = false;
         try {
-            $db->exec("DELETE FROM gh_auth_tokens WHERE player_name = '" . str_replace("'", "''", $player) . "'");
-            $db->exec("INSERT INTO gh_auth_tokens (player_name, gh_login, access_token, updated_at)
-                       VALUES ('" . str_replace("'", "''", $player) . "', '" . str_replace("'", "''", $ghUser) . "',
-                               '" . str_replace("'", "''", $accessToken) . "', " . time() . ")");
-        } catch (\Throwable $e2) { /* 忽略，回跳仍成功 */ }
-    }
+            // MySQL 路径（caoyuanphp.gh_auth_tokens 主键 player_name）
+            $db->exec("CREATE TABLE IF NOT EXISTS gh_auth_tokens (
+                player_name TEXT PRIMARY KEY,
+                gh_login TEXT DEFAULT '',
+                access_token TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )");
+            $stMy = $db->prepare("INSERT INTO gh_auth_tokens (player_name, gh_login, access_token, updated_at)
+                                  VALUES (:p, :l, :t, :now)
+                                  ON DUPLICATE KEY UPDATE
+                                    gh_login = VALUES(gh_login),
+                                    access_token = VALUES(access_token),
+                                    updated_at = VALUES(updated_at)");
+            $stMy->bindValue(':p', $player, SQLITE3_TEXT);
+            $stMy->bindValue(':l', $ghUser, SQLITE3_TEXT);
+            $stMy->bindValue(':t', $accessToken, SQLITE3_TEXT);
+            $stMy->bindValue(':now', time(), SQLITE3_INTEGER);
+            $upsertOk = $stMy->execute() !== false;
+        } catch (\Throwable $e) { $upsertOk = false; }
+        if (!$upsertOk) {
+            try {
+                // SQLite 路径（老 db 模式）
+                $st = $db->prepare("INSERT INTO gh_auth_tokens (player_name, gh_login, access_token, updated_at)
+                                    VALUES (:p, :l, :t, :now)
+                                    ON CONFLICT(player_name) DO UPDATE SET
+                                      gh_login = :l2, access_token = :t2, updated_at = :now2");
+                $st->bindValue(':p', $player, SQLITE3_TEXT);
+                $st->bindValue(':l', $ghUser, SQLITE3_TEXT);
+                $st->bindValue(':t', $accessToken, SQLITE3_TEXT);
+                $st->bindValue(':now', time(), SQLITE3_INTEGER);
+                $st->bindValue(':l2', $ghUser, SQLITE3_TEXT);
+                $st->bindValue(':t2', $accessToken, SQLITE3_TEXT);
+                $st->bindValue(':now2', time(), SQLITE3_INTEGER);
+                $upsertOk = $st->execute() !== false;
+            } catch (\Throwable $e2) { $upsertOk = false; }
+        }
+        if (!$upsertOk) {
+            // 双语法都失败（主键类型冲突等）→ 退 DELETE+INSERT
+            try {
+                $db->exec("DELETE FROM gh_auth_tokens WHERE player_name = '" . str_replace("'", "''", $player) . "'");
+                $db->exec("INSERT INTO gh_auth_tokens (player_name, gh_login, access_token, updated_at)
+                           VALUES ('" . str_replace("'", "''", $player) . "', '" . str_replace("'", "''", $ghUser) . "',
+                                   '" . str_replace("'", "''", $accessToken) . "', " . time() . ")");
+            } catch (\Throwable $e3) { /* 忽略，回跳仍成功 */ }
+        }
 
     // 回跳前端工单页，带成功标记
     header('Location: ' . $baseSite . '/player.php?gh_ok=1&gh_user=' . urlencode($ghUser));

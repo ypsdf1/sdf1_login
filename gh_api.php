@@ -479,15 +479,16 @@ function ghImgRepoPush($player, $ticketId, $title, $tmpPath, $origName) {
     }
     if ($owner === '') $owner = explode('/', $full)[0];
 
-    // 仓内相对路径：{玩家名}/{工单号}_{YYYYMMDD}_{清洗标题}/{原文件名}
+    // 仓内相对路径（★ 15m44w 续3 用户定调：{仓库名}/{user}/{工单号}_{日期}/{标题}/{原文件名}）
+    //   工单多了靠「工单号_日期 + 标题」两层分辨（标题单独一层，不再并进 number_time）
     $safeTitle = preg_replace('/[^A-Za-z0-9_\x{4E00}-\x{9FFF}]/u', '_', mb_substr($title, 0, 30));
     if ($safeTitle === '') $safeTitle = 'untitled';
     $safePlayer = preg_replace('/[^A-Za-z0-9_]/', '_', $player);
     // 原文件名也清洗（防上传图名含空格/特殊字符；保留 .png/.jpg 等扩展名与中文）
     $safeOrig = preg_replace('/[^A-Za-z0-9_.\x{4E00}-\x{9FFF}]/u', '_', $origName);
     if (strpos($safeOrig, '.') === false) $safeOrig = $safeOrig . '.png';  // 兜底扩展名
-    $relPath = $safePlayer . '/' . ((int)$ticketId) . '_' . date('Ymd') . '_' . $safeTitle . '/' . $safeOrig;
-    // ★ 15m44w 修：raw URL 中文/特殊字符必须 percent-encode（每段编码保留 / 分隔），
+    $relPath = $safePlayer . '/' . ((int)$ticketId) . '_' . date('Ymd') . '/' . $safeTitle . '/' . $safeOrig;
+    // ★ raw URL 中文/特殊字符必须 percent-encode（每段编码保留 / 分隔），
     //   否则 GitHub 渲染 issue body 里的 ![](url) 图片会因未编码中文 raw URL 加载失败
     $rawUrl = 'https://raw.githubusercontent.com/' . $full . '/' . $branch . '/'
         . implode('/', array_map('rawurlencode', explode('/', $relPath)));
