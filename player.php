@@ -3984,6 +3984,11 @@ if ($currentVersion !== $BUILD_VERSION) {
             if (!okExts.includes(ext)) { setImgMsg(msg, '仅支持 ' + ticketImgCfg.allowed_exts.join(' / ') + '：' + file.name, true); continue; }
             if (file.type && !file.type.startsWith('image/')) { setImgMsg(msg, '这不是图片文件：' + file.name, true); continue; }
             if (file.size > maxBytes) { setImgMsg(msg, '超过 ' + ticketImgCfg.max_size_mb + 'MB：' + file.name, true); continue; }
+            // 15m44k: 暂存阶段去重(按 name+size+lastModified), 防同一张图被选多次导致提交重复
+            const k = file.name + '|' + file.size + '|' + file.lastModified;
+            if ((ticketState.files || []).some(f => (f.name + '|' + f.size + '|' + f.lastModified) === k)) {
+                setImgMsg(msg, '重复图片已忽略：' + file.name, false); continue;
+            }
             ticketState.files = ticketState.files || [];
             ticketState.files.push(file);
             insertTicketPh('[图片' + ticketState.files.length + ']');
@@ -4075,11 +4080,11 @@ if ($currentVersion !== $BUILD_VERSION) {
         const errEl = document.getElementById('ticketError');
         if (!title) { errEl.textContent = '请输入标题'; return; }
         if (!desc) { errEl.textContent = '请输入描述'; return; }
-        // 15m44i: 提交前校验暂存图, 0 张时提示"未选择图片" (不再"没反应")
+        // 15m44k: 图片是"可选附件"不是必填——0 张也能提交工单(走 JSON 无图路径)。
+        //   旧 15m44i 误把 0 张当必填拦截, 删完所有图就提交不了。改为: 0 张不拦, 仅清空 errEl。
         const files = ticketState.files || [];
         if (files.length === 0) {
-            errEl.textContent = '未选择图片（可选：点上方"📷 选择图片"暂存 1-3 张, 提交时一并上传图床）';
-            return;
+            errEl.textContent = '';   // 无图不报错, 正常走 JSON 路径提交
         }
 
         try {
@@ -4091,11 +4096,19 @@ if ($currentVersion !== $BUILD_VERSION) {
             let res;
             if (files.length > 0) {
                 // FormData: 字段 + 多文件(images[] 同名字段, 服务端 uploadTicketFiles 兼容解析)
+                // 15m44k: 按 name+size+lastModified 去重, 防同一张图被 append 多次(易生"今日 N 张重复")
+                const seen = new Set();
+                const uniq = files.filter(f => {
+                    const k = f.name + '|' + f.size + '|' + f.lastModified;
+                    if (seen.has(k)) return false;
+                    seen.add(k);
+                    return true;
+                });
                 const fd = new FormData();
                 fd.append('type', type);
                 fd.append('title', title);
                 fd.append('description', desc);
-                files.forEach((f, i) => fd.append('images[]', f, f.name));
+                uniq.forEach((f, i) => fd.append('images[]', f, f.name));
                 res = await fetch(url, { method: 'POST', body: fd });
             } else {
                 res = await fetch(url, {
