@@ -3861,7 +3861,7 @@ if ($currentVersion !== $BUILD_VERSION) {
     }
 
     // ===== 工单系统 =====
-    let ticketState = { view: 'list', filter: 'all', images: [] };   // images=附件图暂存(URL列表)
+    let ticketState = { view: 'list', filter: 'all', images: [], replying: false };   // images=附件图暂存(URL列表), replying=回复按钮锁(15m44y)
 
     async function renderTicket(el) {
         if (IS_PREVIEW || !AUTHENTICATED) {
@@ -4324,8 +4324,20 @@ if ($currentVersion !== $BUILD_VERSION) {
     async function submitTicketReply(id) {
         const msg = document.getElementById('ticketReplyMsg').value.trim();
         const errEl = document.getElementById('ticketReplyError');
+        // ★ 15m44y: 回复按钮锁 —— 跟报单同范式，点一次即锁，后端超时/报错才解锁。
+        //   防 CF 卡顿期间用户"以为没反应"连点 → 重复回复。按钮按工单 id 定位。
+        const btn = document.querySelector('button[onclick="submitTicketReply(' + id + ')"]');
+        if (ticketState.replying) {
+            if (btn) btn.style.opacity = '0.5';
+            return;
+        }
         if (!msg) { errEl.textContent = '请输入回复内容'; return; }
-
+        if (btn) {
+            btn.disabled = true;
+            btn.style.opacity = '0.6';
+            btn.textContent = '发送中…';
+            ticketState.replying = true;
+        }
         try {
             const url = new URL(API + 'ticket.php', location.href);
             url.searchParams.set('action', 'reply');
@@ -4344,6 +4356,10 @@ if ($currentVersion !== $BUILD_VERSION) {
             }
         } catch (e) {
             errEl.textContent = '发送失败: ' + e.message;
+        } finally {
+            // 成功（重新渲染）/后端报错/超时都解锁，允许下次再回
+            ticketState.replying = false;
+            if (btn) { btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '发送回复'; }
         }
     }
 
