@@ -472,6 +472,16 @@ function ghTicketTokenByTicket($ticketId) {
     }
 }
 
+/**
+ * 15m44r: 去重命中留痕（复用 gh_sync.log 写入器 ghLog；若未加载则静默）。
+ * 用于定位"重复提交被拦截"的实际发生情况，便于核对 CF 卡顿场景。
+ */
+function ghLogDedup($player, $fingerprint, $existingTicketId) {
+    if (function_exists('ghLog')) {
+        ghLog('dedup hit: player=' . $player . ' hash=' . substr($fingerprint, 0, 12) . ' existing_ticket=' . $existingTicketId);
+    }
+}
+
 function ticketCreate() {
     $info = requireWebToken();
     $player = $info['player'];
@@ -493,21 +503,78 @@ function ticketCreate() {
     $db = getDB();
     $now = time();
 
+    // ★ 15m44r: 老库补 content_hash 列（去重指纹）。ticketListAll 的 lazy bootstrap 也补，双保险。
+    try { $db->exec("ALTER TABLE web_tickets ADD COLUMN content_hash TEXT DEFAULT ''"); } catch (\Throwable $e) { /* 列已存在 */ }
+
+    // ★ 15m44r: 同内容去重锁 —— 同一玩家短时间内（60s）提交完全相同内容的工单，
+    //   只认第一单，后续返回已建单 ID。兜底 CF 卡顿导致用户"以为没反应"反复点提交
+    //   造成重复建单（14:13 实测 19s 内连建 #16/#17 两个内容一致的工单）。
+    //   指纹 = type + title + description + 附件文件名（不含随机 URL，避免同内容算出不同指纹）。
+    $attachNames = [];
+    foreach ((is_array($images) ? $images : []) as $iu) {
+        if (is_string($iu)) {
+            // @gh:附件图N:文件名 → 取冒号后的文件名；http(s) URL → 原样
+            $attachNames[] = (strpos($iu, '@gh:') === 0) ? str_replace('@gh:', '', $iu) : $iu;
+        }
+    }
+    sort($attachNames);
+    $fingerprint = hash('sha1', $type . "\x1f" . $title . "\x1f" . $description . "\x1f" . implode("\x1f", $attachNames));
+    $dedupWindow = 60;
+    $dupStmt = $db->prepare("SELECT id, created_at FROM web_tickets WHERE requester = :player AND status IN ('submitted','replied') AND created_at >= :since ORDER BY created_at DESC LIMIT 1");
+    $dupStmt->bindValue(':player', $player, SQLITE3_TEXT);
+    $dupStmt->bindValue(':since', $now - $dedupWindow, SQLITE3_INTEGER);
+    $dupRow = $dupStmt->execute()->fetchArray(SQLITE3_ASSOC);
+    if ($dupRow) {
+        // 候选重复单：再按指纹比对它的 content_hash（老单没指纹则回退比标题+描述）
+        $dupHash = $dupRow['content_hash'] ?? '';
+        $isDup = ($dupHash !== '' && $dupHash === $fingerprint);
+        if (!$isDup && $dupHash === '') {
+            // 老单无指纹列值 → 退化：同 60s 内同玩家同标题同描述即判重
+            $dupFull = $db->prepare("SELECT title, description, images FROM web_tickets WHERE id = :id");
+            $dupFull->bindValue(':id', $dupRow['id'], SQLITE3_INTEGER);
+            $df = $dupFull->execute()->fetchArray(SQLITE3_ASSOC);
+            if ($df && $df['title'] === $title && $df['description'] === $description) {
+                $isDup = true;
+            }
+        }
+        if ($isDup) {
+            ghLogDedup($player, $fingerprint, (int)$dupRow['id']);
+            success(['id' => (int)$dupRow['id'], 'images' => decodeTicketImages($dupRow['images'] ?? null), 'gh_synced' => false, 'dedup' => true], '相同工单已提交，请勿重复提交');
+        }
+    }
+
     $db->exec('BEGIN IMMEDIATE');
     try {
-        $stmt = $db->prepare("INSERT INTO web_tickets (type, status, requester, title, description, images, created_at, updated_at) VALUES (:type, 'submitted', :player, :title, :desc, :images, :now, :now)");
+        $stmt = $db->prepare("INSERT INTO web_tickets (type, status, requester, title, description, images, content_hash, created_at, updated_at) VALUES (:type, 'submitted', :player, :title, :desc, :images, :hash, :now, :now)");
         $stmt->bindValue(':type', $type, SQLITE3_TEXT);
         $stmt->bindValue(':player', $player, SQLITE3_TEXT);
         $stmt->bindValue(':title', $title, SQLITE3_TEXT);
         $stmt->bindValue(':desc', $description, SQLITE3_TEXT);
         $stmt->bindValue(':images', encodeTicketImages($images), SQLITE3_TEXT);
+        $stmt->bindValue(':hash', $fingerprint, SQLITE3_TEXT);
         $stmt->bindValue(':now', $now, SQLITE3_INTEGER);
         $stmt->execute();
         $ticketId = $db->lastInsertRowID();
         $db->exec('COMMIT');
     } catch (Exception $e) {
         $db->exec('ROLLBACK');
-        error('创建失败: ' . $e->getMessage());
+        // ★ 兜底：老库无 content_hash 列时回退老 INSERT（不破坏兼容）
+        try {
+            $db->exec('BEGIN IMMEDIATE');
+            $stmt2 = $db->prepare("INSERT INTO web_tickets (type, status, requester, title, description, images, created_at, updated_at) VALUES (:type, 'submitted', :player, :title, :desc, :images, :now, :now)");
+            $stmt2->bindValue(':type', $type, SQLITE3_TEXT);
+            $stmt2->bindValue(':player', $player, SQLITE3_TEXT);
+            $stmt2->bindValue(':title', $title, SQLITE3_TEXT);
+            $stmt2->bindValue(':desc', $description, SQLITE3_TEXT);
+            $stmt2->bindValue(':images', encodeTicketImages($images), SQLITE3_TEXT);
+            $stmt2->bindValue(':now', $now, SQLITE3_INTEGER);
+            $stmt2->execute();
+            $ticketId = $db->lastInsertRowID();
+            $db->exec('COMMIT');
+        } catch (Exception $e2) {
+            $db->exec('ROLLBACK');
+            error('创建失败: ' . $e2->getMessage());
+        }
     }
 
     // 15m44f 诊断日志（success 前写）
@@ -752,6 +819,10 @@ function ticketListAll() {
         //   （授权 access_token 存独立表 gh_auth_tokens，不污染 web_tickets）
         try {
             $db->exec("ALTER TABLE web_tickets ADD COLUMN gh_issue_number TEXT DEFAULT ''");
+        } catch (Exception $e) { /* 列已存在 */ }
+        // ★ 15m44r: 老库补 content_hash 列（同内容去重指纹）
+        try {
+            $db->exec("ALTER TABLE web_tickets ADD COLUMN content_hash TEXT DEFAULT ''");
         } catch (Exception $e) { /* 列已存在 */ }
         $db->exec("CREATE TABLE IF NOT EXISTS web_ticket_replies (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

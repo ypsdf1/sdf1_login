@@ -4124,12 +4124,36 @@ if ($currentVersion !== $BUILD_VERSION) {
     }
 
     async function submitTicket() {
+        // ★ 15m44r: 提交按钮锁 —— 点一次就锁掉，后端慢（CF 卡）期间重复点击不会重复建单。
+        //   1) 前端即时锁按钮（防同帧双击）；2) 后端 content-hash 去重兜底
+        //   （即便 CF 卡住让用户"以为没反应"再点，后端也只认第一单）。
+        const btn = document.querySelector('button[onclick="submitTicket()"]');
+        if (ticketState.submitting) {
+            if (btn) btn.style.opacity = '0.5';
+            return;
+        }
+        if (btn) {
+            btn.disabled = true;
+            btn.style.opacity = '0.6';
+            btn.textContent = '提交中…';
+            ticketState.submitting = true;
+        }
         const type = document.getElementById('ticketType').value;
         const title = document.getElementById('ticketTitle').value.trim();
         const desc = document.getElementById('ticketDesc').value.trim();
         const errEl = document.getElementById('ticketError');
-        if (!title) { errEl.textContent = '请输入标题'; return; }
-        if (!desc) { errEl.textContent = '请输入描述'; return; }
+        if (!title) {
+            errEl.textContent = '请输入标题';
+            ticketState.submitting = false;
+            if (btn) { btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '提交工单'; }
+            return;
+        }
+        if (!desc) {
+            errEl.textContent = '请输入描述';
+            ticketState.submitting = false;
+            if (btn) { btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '提交工单'; }
+            return;
+        }
         // 15m44k: 图片是"可选附件"不是必填——0 张也能提交工单(走 JSON 无图路径)。
         //   旧 15m44i 误把 0 张当必填拦截, 删完所有图就提交不了。改为: 0 张不拦, 仅清空 errEl。
         const files = ticketState.files || [];
@@ -4185,12 +4209,19 @@ if ($currentVersion !== $BUILD_VERSION) {
                 ticketState.files = [];
                 ticketState.images = imgs;   // 详情视图渲染时 applyTicketImgs 用
                 ticketState.view = 'list';
+                ticketState.submitting = false;   // 15m44r: 成功才解锁（此时已切到列表视图）
                 renderTicket(document.getElementById('content'));
             } else {
                 errEl.textContent = data.message;
+                // 15m44r: 业务失败（如重复单/校验）解锁按钮允许重试
+                ticketState.submitting = false;
+                if (btn) { btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '提交工单'; }
             }
         } catch (e) {
             errEl.textContent = '提交失败: ' + e.message;
+            // 15m44r: 网络失败（CF 超时）解锁，让用户能重试（后端去重兜底不重复建单）
+            ticketState.submitting = false;
+            if (btn) { btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '提交工单'; }
         }
     }
 
