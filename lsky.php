@@ -99,11 +99,11 @@ function loadImgJson() {
         $cfg['attach_enabled'] = $attach;
     }
 
-    // easy = 走 EasyImages2.0（有 baseurl+key 且附件支持开）
-    // 15m44m 修正：不再被 模式.type=GitHub 压制。type=GitHub 时图床与 issue 同步并存——
-    //   图片照走 EasyImages 图床，工单/回复【额外】同步 GitHub issue（用户 2026-11-25 实测反馈：
-    //   type=GitHub 仍走内置工单不跳授权 → 根因是 easy 被压 + 前端根本没接授权按钮）。
-    $cfg['easy'] = ($cfg['baseurl'] !== '' && $cfg['key'] !== '' && $cfg['attach_enabled']);
+    // easy = 走 EasyImages2.0 图床。★ 互斥二选一（用户 2026-11-25 定调）：
+    //   - type 留空 → 内置工单 + 附件走图床（easy=true）
+    //   - type=GitHub → 附件全走 GitHub issue，图床关闭（easy=false）
+    //   两者不并存：选 GitHub 后图床彻底不碰，附件由 ghSyncCreate/ghSyncReply 塞进 issue body。
+    $cfg['easy'] = ($cfg['type'] !== 'GitHub' && $cfg['baseurl'] !== '' && $cfg['key'] !== '' && $cfg['attach_enabled']);
 
     // GitHub issue 集成（15m44m 修正）：
     //   webhook_secret 挪进 repo 段（用户明令：仓库 img.json 模板里 webhook_secret 塞进 repo 值，

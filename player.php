@@ -3944,7 +3944,7 @@ if ($currentVersion !== $BUILD_VERSION) {
                      改成自定义"选择图片"按钮触发隐藏 input, 缩略图列表用 URL.createObjectURL 本地预览 -->
                 <input type="file" id="ticketImg" accept=".png,.jpg,.jpeg,image/png,image/jpeg" multiple style="display:none" onchange="uploadTicketImage(this)">
                 <button class="btn" style="font-size:13px;padding:6px 12px" onclick="document.getElementById('ticketImg').click()">📷 选择图片</button>
-                <p style="color:var(--dim);font-size:12px;margin-top:4px">仅支持 png / jpg，单张 ≤ 2048K，最多 3 张；提交工单时一并上传图床（暂存阶段不上传 API）</p>
+                <p id="ticketImgHint" style="color:var(--dim);font-size:12px;margin-top:4px">仅支持 png / jpg，单张 ≤ 2048K，最多 3 张；提交工单时一并上传图床（暂存阶段不上传 API）</p>
                 <div id="ticketImgList" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"></div>
                 <p id="ticketImgMsg" style="color:var(--red);font-size:12px;margin-top:4px"></p></div>
             <!-- 15m44m: GitHub issue 同步授权区（gh_enabled=true 才显示，由 renderTicketCreate 后 loadGhCfg 填充） -->
@@ -3982,12 +3982,15 @@ if ($currentVersion !== $BUILD_VERSION) {
                 const txt = document.getElementById('ghAuthText');
                 const sub = document.getElementById('ghAuthSub');
                 const btn = document.getElementById('ghAuthBtn');
+                // ★ 15m44n 互斥二选一：GitHub 模式附件全走 issue，不走图床 → 切附件区文案
+                const hint = document.getElementById('ticketImgHint');
+                if (hint) hint.textContent = '📎 GitHub 模式：附件随工单同步到 GitHub issue（不走图床）。选中的文件名会记入 issue，原图请在 GitHub issue 页直接上传。';
                 if (txt) txt.textContent = '⛓️ GitHub 工单同步（' + (d.gh_repo || 'issue') + '）';
-                if (sub) sub.textContent = '提交工单时会同步到 GitHub issue，点右侧按钮授权你的 GitHub 账号';
+                if (sub) sub.textContent = '工单与附件都同步到 GitHub issue，点右侧按钮授权你的 GitHub 账号';
                 if (btn) btn.onclick = gotoGhOAuth;
                 // URL 带 gh_ok=1（刚从 GitHub 回跳）→ 提示已授权
                 if (new URLSearchParams(location.search).get('gh_ok') === '1') {
-                    if (txt) txt.textContent = '✅ GitHub 已授权，工单会自动同步到 issue';
+                    if (txt) txt.textContent = '✅ GitHub 已授权，工单+附件会自动同步到 issue';
                     if (btn) { btn.textContent = '重新授权'; }
                 }
             }

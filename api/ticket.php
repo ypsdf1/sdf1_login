@@ -249,6 +249,40 @@ function normalizeImageExt($ext) {
  * 避免「填单一半图片就进了图床 API」——只有真正点提交工单才转存。
  * 单张校验逻辑（错误码/文件名清洗/大小/真实格式/后缀归一）与 ticketUploadImage 完全一致。
  */
+
+/**
+ * 15m44n: GitHub 模式下的附件处理 —— 不上传图床，只取文件名（带 @gh: 前缀标记）。
+ * 返回 ['@gh:附件图1:xxx.png', '@gh:附件图2:yy.png', ...]，供 ghSyncCreate 拼进 issue body。
+ * 前端拿到 @gh: 开头的"URL"知道这是占位附件（非真实图床链接），渲染时显示为「附件名」而非图片。
+ */
+function ghTicketFileNames() {
+    $cfg = loadImgJson();
+    $maxImages = max(1, (int)($cfg['max_images'] ?? 3));
+    // 兼容三种字段名（与 uploadTicketFiles 一致）
+    $files = null;
+    if (isset($_FILES['images[]']) && is_array($_FILES['images[]']) && !empty($_FILES['images[]']['name'])) {
+        $files = $_FILES['images[]'];
+    } elseif (isset($_FILES['images']) && is_array($_FILES['images'])) {
+        $files = $_FILES['images'];
+        if (!isset($files['name']) || !is_array($files['name'])) {
+            $files = ['name' => [$files['name'] ?? ''], 'tmp_name' => [$files['tmp_name'] ?? ''], 'size' => [$files['size'] ?? 0], 'error' => [$files['error'] ?? UPLOAD_ERR_NO_FILE]];
+        }
+    } elseif (isset($_FILES['image']) && is_array($_FILES['image'])) {
+        $f = $_FILES['image'];
+        $files = ['name' => [$f['name'] ?? ''], 'tmp_name' => [$f['tmp_name'] ?? ''], 'size' => [$f['size'] ?? 0], 'error' => [$f['error'] ?? UPLOAD_ERR_NO_FILE]];
+    }
+    if (empty($files) || !is_array($files) || empty($files['name'])) return [];
+    $out = [];
+    $n = 0;
+    for ($i = 0; $i < count($files['name']) && $n < $maxImages; $i++) {
+        if ((int)($files['error'][$i] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) continue;
+        $name = sanitizeImageFileName(basename((string)$files['name'][$i]));
+        if ($name === '') $name = 'attachment';
+        $out[] = '@gh:附件图' . (++$n) . ':' . $name;
+    }
+    return $out;
+}
+
 function uploadTicketFiles() {
     // 15m44j: 每次 ticketCreate 前懒重载 img.json（不缓存），读最大图片数量/最大大小/后缀格式
     $cfg = loadImgJson();
@@ -257,6 +291,17 @@ function uploadTicketFiles() {
         $GLOBALS['__ticket_dbg_uploaded'] = 0;
         $GLOBALS['__ticket_dbg_urls'] = normalizeTicketImages();
         return $GLOBALS['__ticket_dbg_urls'];
+    }
+
+    // ★ 15m44n 互斥二选一（用户定调）：type=GitHub 时附件【全走 issue，不走图床】。
+    //   不上传图床（easy=false），只记录附件文件名（带 @gh: 标记），由前端把"附件"以
+    //   占位文本塞进工单描述，ghSyncCreate 同步到 issue body。玩家真要贴图，直接贴
+    //   图床外链或 GitHub issue 的拖拽上传。
+    if (!empty($cfg['gh_enabled'])) {
+        $out = ghTicketFileNames();
+        $GLOBALS['__ticket_dbg_uploaded'] = count($out);
+        $GLOBALS['__ticket_dbg_urls'] = $out;
+        return $out;
     }
     $maxImages = max(1, (int)($cfg['max_images'] ?? 3));
     $maxBytes  = max(1, (int)($cfg['max_size_mb'] ?? 2)) * 1024 * 1024;
