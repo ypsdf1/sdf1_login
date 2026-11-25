@@ -253,9 +253,19 @@ function easyUploadFile($tmpPath, $origName) {
     curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
     curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
     curl_setopt($ch, CURLOPT_HTTPHEADER, ['Accept: application/json']);
+    // ★ 15m44x：强制 HTTP/1.1 + PROTOCOL_ERROR 重试。
+    //   PHP cURL 默认走 HTTP/2，经 Cloudflare 边缘偶发 "HTTP/2 stream 1 was not closed
+    //   cleanly: PROTOCOL_ERROR (err 1)"（CF 与 PHP cURL 的 h2 实现互不兼容）。降级 HTTP/1.1
+    //   根治；仍偶发则再跑一次（最多 3 次）。
+    curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
     $body = curl_exec($ch);
     $errno = curl_errno($ch);
     $err = curl_error($ch);
+    for ($attempt = 1; $errno !== 0 && $attempt < 3; $attempt++) {
+        $body = curl_exec($ch);
+        $errno = curl_errno($ch);
+        $err = curl_error($ch);
+    }
     $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
     // 15m44w 续5c：删 curl_close(PHP8.5 deprecation 污染响应体), $ch 出作用域自动关闭
     if ($errno) return ['ok' => false, 'msg' => 'cURL错误: ' . $err];
@@ -352,10 +362,17 @@ function lskyCurlJson($method, $url, $payload = null, $token = null, $isMultipar
         curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
     }
     curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+    // ★ 15m44x：强制 HTTP/1.1 + PROTOCOL_ERROR 重试（同上传段，CF h2 互不兼容）
+    curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
 
     $body = curl_exec($ch);
     $errno = curl_errno($ch);
     $err = curl_error($ch);
+    for ($attempt = 1; $errno !== 0 && $attempt < 3; $attempt++) {
+        $body = curl_exec($ch);
+        $errno = curl_errno($ch);
+        $err = curl_error($ch);
+    }
     $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
     // 15m44w 续5c：删 curl_close(PHP8.5 deprecation 污染响应体)
     if ($errno) {

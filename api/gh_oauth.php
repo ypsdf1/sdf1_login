@@ -124,6 +124,8 @@ if ($code !== '') {
     curl_setopt($ch, CURLOPT_TIMEOUT, 30);
     curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
     curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+    // ★ 15m44x：强制 HTTP/1.1（与全仓 curl 一致，防 CF h2 断流）
+    curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
     $body = curl_exec($ch);
     $errno = curl_errno($ch);
     if ($errno) {

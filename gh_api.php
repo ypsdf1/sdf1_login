@@ -77,10 +77,17 @@ function ghApiRequest($method, $path, $payload = null, $token = null) {
     curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
     curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
     curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+    // ★ 15m44x：强制 HTTP/1.1 + 断流重试（与 lsky.php 一致，防 CF 边缘偶发 h2 PROTOCOL_ERROR）
+    curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
 
     $body = curl_exec($ch);
     $errno = curl_errno($ch);
     $err = curl_error($ch);
+    for ($attempt = 1; $errno !== 0 && $attempt < 3; $attempt++) {
+        $body = curl_exec($ch);
+        $errno = curl_errno($ch);
+        $err = curl_error($ch);
+    }
     $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
     // ★ 15m44w 续5c：删 curl_close(PHP8.0+ 是 no-op, 8.5 报 deprecation 警告污染 JSON 响应体,
     //   致前端 res.json() 解析失败 → GitHub 授权横条消失)。PHP8 下 $ch 出作用域自动关闭。
