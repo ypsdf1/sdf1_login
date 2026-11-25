@@ -454,6 +454,24 @@ function ghTicketToken($player) {
     }
 }
 
+/**
+ * 15m44o: 按工单 ID 取「提报玩家」的 GitHub token。
+ * 管理员/服务商回复/完结/驳回时没有自己的玩家 token，但可用工单提报者已授权的 token
+ * 调 GitHub API（OAuth token 绑定的是提报玩家的 GitHub 账号，issue 在其名下创建/评论合理）。
+ */
+function ghTicketTokenByTicket($ticketId) {
+    $db = getDB();
+    try {
+        $st = $db->prepare("SELECT requester FROM web_tickets WHERE id = :id LIMIT 1");
+        $st->bindValue(':id', (int)$ticketId, SQLITE3_INTEGER);
+        $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
+        if (!$row || empty($row['requester'])) return '';
+        return ghTicketToken($row['requester']);
+    } catch (\Throwable $e) {
+        return '';
+    }
+}
+
 function ticketCreate() {
     $info = requireWebToken();
     $player = $info['player'];
@@ -837,8 +855,15 @@ function ticketAdminReply() {
         $db->exec('ROLLBACK');
         error('回复失败');
     }
-    
-    success(null, '回复成功');
+
+    // 15m44o: 管理员回复 → 同步 GitHub issue 评论（用提报玩家的 token；非阻塞）
+    $ghSyncOk = false;
+    try {
+        $tk = ghTicketTokenByTicket($id);
+        $ghSyncOk = ghSyncReply($id, $message, $tk, 'admin');
+    } catch (\Throwable $ignored) { $ghSyncOk = false; }
+
+    success(['gh_synced' => (bool)$ghSyncOk], '回复成功');
 }
 
 function ticketReject() {
@@ -870,8 +895,16 @@ function ticketReject() {
         $db->exec('ROLLBACK');
         error('驳回失败');
     }
-    
-    success(null, '工单已驳回');
+
+    // 15m44o: 驳回 → 同步关 GitHub issue + 留驳回原因评论
+    $ghSyncOk = false;
+    try {
+        $tk = ghTicketTokenByTicket($id);
+        ghSyncReply($id, '🚫 驳回原因：' . $reason, $tk, 'admin');
+        $ghSyncOk = ghSyncClose($id, 'rejected', $tk, 'admin');
+    } catch (\Throwable $ignored) { $ghSyncOk = false; }
+
+    success(['gh_synced' => (bool)$ghSyncOk], '工单已驳回');
 }
 
 function ticketAssign() {
@@ -988,7 +1021,14 @@ function ticketAdminComplete() {
         error('操作失败');
     }
 
-    success(null, '已标记完结');
+    // 15m44o: 完结 → 同步关 GitHub issue（提报玩家 token）
+    $ghSyncOk = false;
+    try {
+        $tk = ghTicketTokenByTicket($id);
+        $ghSyncOk = ghSyncClose($id, 'completed', $tk, 'admin');
+    } catch (\Throwable $ignored) { $ghSyncOk = false; }
+
+    success(['gh_synced' => (bool)$ghSyncOk], '已标记完结');
 }
 
 // ===== 服务商端 =====
