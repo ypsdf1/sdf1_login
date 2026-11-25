@@ -398,13 +398,14 @@ function ticketUploadImage() {
  */
 function ghTicketToken($player) {
     $db = getDB();
+    // 15m44m: 授权 token 存独立表 gh_auth_tokens（不污染 web_tickets）
     try {
-        $st = $db->prepare("SELECT gh_access_token FROM web_tickets WHERE requester = :p AND gh_access_token IS NOT NULL AND gh_access_token != '' ORDER BY id DESC LIMIT 1");
+        $st = $db->prepare("SELECT access_token FROM gh_auth_tokens WHERE player_name = :p AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
         $st->bindValue(':p', $player, SQLITE3_TEXT);
         $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
-        return ($row && !empty($row['gh_access_token'])) ? (string)$row['gh_access_token'] : '';
+        return ($row && !empty($row['access_token'])) ? (string)$row['access_token'] : '';
     } catch (\Throwable $e) {
-        return ''; // 列还没建（老库）→ 跳过同步
+        return ''; // 表还没建（玩家未授权过）→ 跳过同步
     }
 }
 
@@ -673,17 +674,14 @@ function ticketListAll() {
             reject_reason TEXT DEFAULT '',
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
-            gh_access_token TEXT DEFAULT '',
             gh_issue_number TEXT DEFAULT ''
         )");
         // ★ 迁移：老库补 images 列（工单附件图 URL 数组 JSON）
         try {
             $db->exec("ALTER TABLE web_tickets ADD COLUMN images TEXT DEFAULT '[]'");
         } catch (Exception $e) { /* 列已存在 */ }
-        // ★ 15m44l GitHub issue 双向同步：老库补 gh_ 两列
-        try {
-            $db->exec("ALTER TABLE web_tickets ADD COLUMN gh_access_token TEXT DEFAULT ''");
-        } catch (Exception $e) { /* 列已存在 */ }
+        // ★ 15m44l/m GitHub issue 双向同步：老库补 gh_issue_number 列
+        //   （授权 access_token 存独立表 gh_auth_tokens，不污染 web_tickets）
         try {
             $db->exec("ALTER TABLE web_tickets ADD COLUMN gh_issue_number TEXT DEFAULT ''");
         } catch (Exception $e) { /* 列已存在 */ }

@@ -2154,11 +2154,10 @@ function initTables($db, $side = null) {
             reject_reason TEXT DEFAULT '',
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
-            gh_access_token TEXT DEFAULT '',
             gh_issue_number TEXT DEFAULT ''
         )");
-        // ★ 15m44l 工单第二批：GitHub issue 双向同步 —— 老库补 gh_ 两列
-        try { $db->exec("ALTER TABLE web_tickets ADD COLUMN gh_access_token TEXT DEFAULT ''"); } catch (\Throwable $e) { /* 列已存在 */ }
+        // ★ 15m44l/m 工单第二批：GitHub issue 双向同步 —— 老库补 gh_issue_number 列
+        //   （授权 access_token 存独立表 gh_auth_tokens，不污染 web_tickets）
         try { $db->exec("ALTER TABLE web_tickets ADD COLUMN gh_issue_number TEXT DEFAULT ''"); } catch (\Throwable $e) { /* 列已存在 */ }
         $db->exec("CREATE TABLE IF NOT EXISTS web_ticket_replies (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -121,9 +121,10 @@ function ghSyncCreate($ticketId, $player, $title, $description, $images = [], $t
         return false;
     }
     $issueNo = (string)$r['data']['number'];
-    // 回写 gh_issue_number
+    // 回写 gh_issue_number（老库先确保列存在）
     try {
         $db = getDB();
+        try { $db->exec("ALTER TABLE web_tickets ADD COLUMN gh_issue_number TEXT DEFAULT ''"); } catch (\Throwable $e) { /* 列已存在 */ }
         $st = $db->prepare("UPDATE web_tickets SET gh_issue_number = :n WHERE id = :id");
         $st->bindValue(':n', $issueNo, SQLITE3_TEXT);
         $st->bindValue(':id', $ticketId, SQLITE3_INTEGER);
