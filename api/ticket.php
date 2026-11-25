@@ -593,6 +593,11 @@ function ticketMyList() {
     
     $list = [];
     while ($row = $result->fetchArray(SQLITE3_ASSOC)) {
+        // ★ 15m44p: 列表视图 images 必须解码成数组，与 ticketDetail 对齐。
+        //   旧版列表直接返回原始 JSON 字符串，前端 applyTicketImgs(desc, images)
+        //   收到的是字符串而非数组 → [图片N] 占位符替换不到、@gh: 附件名渲染不出来
+        //   （用户实测「附件还是不对」的根因）。
+        $row['images'] = decodeTicketImages(isset($row['images']) ? $row['images'] : null);
         $list[] = $row;
     }
     
@@ -796,6 +801,8 @@ function ticketListAll() {
 
     $list = [];
     while ($row = $result->fetchArray(SQLITE3_ASSOC)) {
+        // ★ 15m44p: 列表视图 images 必须解码成数组（同 ticketMyList），与 ticketDetail 对齐
+        $row['images'] = decodeTicketImages(isset($row['images']) ? $row['images'] : null);
         $list[] = $row;
     }
 

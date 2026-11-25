@@ -199,9 +199,13 @@ function ghSyncClose($ticketId, $kind, $token, $sender = 'admin') {
     $closeComment = ($kind === 'completed')
             ? GH_TICKET_PREFIX . $ticketId . '][' . $sender . '] ✅ 工单已完结'
             : GH_TICKET_PREFIX . $ticketId . '][' . $sender . '] 🚫 工单已驳回';
-    // 先评论（留痕）再关 issue
+    // 先评论（留痕）
     ghApiRequest('POST', '/repos/' . $repo . '/issues/' . $issueNo . '/comments', ['body' => $closeComment], $token);
-    $r = ghApiRequest('POST', '/repos/' . $repo . '/issues/' . $issueNo . '/close', ['state' => 'closed'], $token);
+    // ★ 15m44p: 关 issue 带 state_reason —— 完结→completed(GitHub显示done) / 驳回→not_planned(显示not planned)
+    //   旧版只传 state=closed 没带 reason，GitHub 不会改成 done/not-planned 语义。
+    $stateReason = ($kind === 'rejected') ? 'not_planned' : 'completed';
+    $r = ghApiRequest('POST', '/repos/' . $repo . '/issues/' . $issueNo . '/close',
+            ['state' => 'closed', 'state_reason' => $stateReason], $token);
     if (!$r['ok']) ghLog('close issue #' . $issueNo . ' failed: ' . $r['msg']);
     return $r['ok'];
 }
