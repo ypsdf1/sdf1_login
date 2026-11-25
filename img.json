@@ -17,7 +17,7 @@
       "备注": "仓库类型2选1，同时双开默认public"
     },
     "tag": {
-      "正常关单": "已完成",
+      "正常完结": "已完成",
       "驳回": "已驳回",
       "已回复": "已回复",
       "撤销": "已撤销"
@@ -39,8 +39,8 @@
     ]
   },
   "api": {
-    "baseurl": "https://example.com/",
-    "key": "example",
+    "baseurl": "https://img.ypshidifu.cn/",
+    "key": "95895d65c850dd85b02180e2daabcd43",
     "说明": [
       "1. key和API地址都要填",
       "2. 如果附件支持为true但api没配置自动退回false",
