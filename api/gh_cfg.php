@@ -96,6 +96,11 @@ if ($cfg['gh_enabled'] && $probeTk !== '') {
                     // 验活：/user 加唯一 query 破 CF 缓存（同 gh_oauth.php 15m44v 修法）
                     $v = ghApiRequest('GET', '/user?x=nocache_' . (int)microtime(true) . mt_rand(100000, 999999), null, $trow['access_token']);
                     $ghAuthorized = !empty($v['ok']);
+                    // ★ 15m44z 续（21:37）：验活 200 成功 → token 有效 → 设 fresh=true
+                    //   前端据此显示「已授权 token 有效」而非「token 可能已失效」。
+                    if (!empty($v['ok'])) {
+                        $ghTokenFresh = true;
+                    }
                     // ★ 诊断日志：验活结果写 gh_sync.log，定位横条消失断点（status/ok/token 前缀）
                     ghLog('cfg verify player=' . $probePlayer . ' token=' . substr((string)$trow['access_token'], 0, 8)
                          . ' status=' . (int)($v['status'] ?? -1) . ' ok=' . ($v['ok'] ? 'y' : 'n'));

@@ -97,6 +97,12 @@ if ($code === '') {
             ghLog('oauth probe player=' . $probePlayer . ' token=' . substr((string)$trow['access_token'], 0, 8)
                  . ' status=' . (int)$v['status'] . ' ok=' . ($v['ok'] ? 'y' : 'n'));
             if (!empty($v['ok'])) {
+                $freshDir = __DIR__ . '/../gh_oauth_fresh';
+                @mkdir($freshDir, 0755, true);
+                @file_put_contents($freshDir . '/' . md5($probePlayer) . '.json', json_encode([
+                    'player' => $probePlayer, 'ts' => time(), 'exp' => time() + 600,
+                ]));
+                @chmod($freshDir . '/' . md5($probePlayer) . '.json', 0600);
                 header('Location: ' . $baseSite . '/player.php?gh_ok=1&gh_inherit=1&gh_user=' . urlencode((string)($trow['gh_login'] ?: '')));
                 exit;
             }
