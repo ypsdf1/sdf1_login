@@ -31,6 +31,99 @@ function ghGetCfg() {
     return loadImgJson();
 }
 
+// ===== ★ 15m44z 第三部分：GitHub App bot 匿名工单鉴权 =====
+// 流程：App 私钥(PEM) 签 RS256 JWT → POST /app/installations/{id}/access_tokens
+//       换 installation token（1h 有效）→ 用该 token 建 issue（归属 bot，提单人匿名）。
+// installation token 缓存到文件（/plugin/gh_app_token_cache.json，git 拉黑），
+//   有效期内复用，过期/失效重取。私钥路径来自 img.json 的 repo.imgrepo."github app".私钥。
+
+/** base64url（无 padding） */
+function ghB64Url($bin) {
+    return rtrim(strtr(base64_encode($bin), '+/', '-_'), '=');
+}
+
+/** 用 App 私钥签 RS256 JWT（GitHub App 鉴权用，有效期 10min 内即可，取 9min）。 */
+function ghAppJwt() {
+    $cfg = ghGetCfg();
+    $pemPath = isset($cfg['gh_app_pem_path']) ? (string)$cfg['gh_app_pem_path'] : '';
+    $appId = isset($cfg['gh_app_id']) ? (string)$cfg['gh_app_id'] : '';
+    if ($pemPath === '' || $appId === '' || !is_readable($pemPath)) {
+        return ''; // 私钥缺失/不可读
+    }
+    $keyPem = file_get_contents($pemPath);
+    if ($keyPem === false) return '';
+    if (!function_exists('openssl_pkey_get_private')) return ''; // openssl 扩展缺失
+    $priv = openssl_pkey_get_private($keyPem);
+    if ($priv === false) return '';
+    $now = time();
+    $header = ghB64Url(json_encode(['alg' => 'RS256', 'typ' => 'JWT']));
+    $payload = ghB64Url(json_encode(['iat' => $now, 'exp' => $now + 540, 'iss' => $appId]));
+    $signingInput = $header . '.' . $payload;
+    $ok = openssl_sign($signingInput, $signature, $priv, OPENSSL_ALGO_SHA256);
+    if (!$ok) return '';
+    return $signingInput . '.' . ghB64Url($signature);
+}
+
+/**
+ * 取（并缓存）installation access token。
+ * @return 字符串 token；取不到返回 ''。
+ *   缓存文件含 {token, expires_at}，有效期 55min（留 5min 余量防过期）。
+ */
+function ghAppInstallationToken() {
+    $cfg = ghGetCfg();
+    if (empty($cfg['gh_app_bot'])) return ''; // appbot 未启用
+    $cacheFile = __DIR__ . '/gh_app_token_cache.json';
+    // 读缓存
+    if (is_readable($cacheFile)) {
+        $c = json_decode((string)file_get_contents($cacheFile), true);
+        if (is_array($c) && !empty($c['token']) && (int)($c['expires_at'] ?? 0) > time() + 300) {
+            return (string)$c['token'];
+        }
+    }
+    $jwt = ghAppJwt();
+    if ($jwt === '') return '';
+    $instId = (string)($cfg['gh_app_installation_id'] ?? '');
+    // 未配 installation id → 动态查（取该 App 在目标仓 owner 下的第一个安装）
+    if ($instId === '' || $instId === '0') {
+        $r = ghApiRequest('GET', '/app/installations?per_page=100', null, $jwt);
+        if (!$r['ok'] || !is_array($r['data'])) return '';
+        $target = (string)($cfg['gh_repo'] ?? '');
+        $owner = $target !== '' ? explode('/', $target)[0] : '';
+        $found = '';
+        foreach ($r['data'] as $ins) {
+            if (!is_array($ins)) continue;
+            $accLogin = isset($ins['account']['login']) ? (string)$ins['account']['login'] : '';
+            $accId = isset($ins['account']['id']) ? (int)$ins['account']['id'] : 0;
+            if ($owner !== '' && ($accLogin === $owner || $accId === (int)$owner)) { $found = (string)$ins['id']; break; }
+        }
+        if ($found === '' && !empty($r['data'][0]['id'])) $found = (string)$r['data'][0]['id'];
+        if ($found === '') return '';
+        $instId = $found;
+    }
+    // 换 installation token
+    $r = ghApiRequest('POST', '/app/installations/' . $instId . '/access_tokens', [], $jwt);
+    if (!$r['ok'] || !is_array($r['data']) || empty($r['data']['token'])) {
+        ghLog('appbot install token fail: ' . $r['msg']);
+        return '';
+    }
+    $token = (string)$r['data']['token'];
+    // 缓存（installation token 有效期 1h，缓存 55min）
+    @file_put_contents($cacheFile, json_encode([
+        'token' => $token,
+        'expires_at' => time() + 3300,
+        'installation_id' => $instId,
+    ]));
+    @chmod($cacheFile, 0600);
+    return $token;
+}
+
+/** appbot 是否可用（启用 + 能拿到 installation token）。 */
+function ghAppBotReady() {
+    $cfg = ghGetCfg();
+    if (empty($cfg['gh_app_bot'])) return false;
+    return ghAppInstallationToken() !== '';
+}
+
 /**
  * GitHub REST 底层请求。
  * @return ['ok'=>bool,'status'=>int,'msg'=>string,'data'=>mixed]
@@ -197,8 +290,14 @@ function ghSyncCreate($ticketId, $player, $title, $description, $images = [], $t
     try {
         $db = getDB();
         try { $db->exec("ALTER TABLE web_tickets ADD COLUMN gh_issue_number TEXT DEFAULT ''"); } catch (\Throwable $e) { /* 列已存在 */ }
-        $st = $db->prepare("UPDATE web_tickets SET gh_issue_number = :n WHERE id = :id");
+        // ★ 15m44z 第三部分：记录 issue 归属（bot/realname）——撤单/完结按归属者派发：
+        //   bot 建的单→撤/完结交给机器人(installation token)；实名单→玩家 OAuth token(老逻辑)。
+        //   判定：installation token 前缀 ghs_，玩家 OAuth token 前缀 gho_/ghp_。
+        try { $db->exec("ALTER TABLE web_tickets ADD COLUMN gh_issue_owner TEXT DEFAULT ''"); } catch (\Throwable $e2) { /* 列已存在 */ }
+        $owner = (strpos($token, 'ghs_') === 0) ? 'bot' : ((strpos($token, 'gho_') === 0 || strpos($token, 'ghp_') === 0) ? 'realname' : '');
+        $st = $db->prepare("UPDATE web_tickets SET gh_issue_number = :n, gh_issue_owner = :o WHERE id = :id");
         $st->bindValue(':n', $issueNo, SQLITE3_TEXT);
+        $st->bindValue(':o', $owner, SQLITE3_TEXT);
         $st->bindValue(':id', $ticketId, SQLITE3_INTEGER);
         $st->execute();
     } catch (\Throwable $e) { ghLog('write gh_issue_number: ' . $e->getMessage()); }

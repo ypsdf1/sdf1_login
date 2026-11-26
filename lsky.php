@@ -189,6 +189,33 @@ function loadImgJson() {
                 $parts = explode('/', $cfg['imgrepo_full']);
                 $cfg['imgrepo_owner'] = $parts[0];
             }
+            // ★ 15m44z 第三部分：GitHub App bot（匿名工单）凭证。
+            //   repo.imgrepo."github app" 段：appid / 安装 id / 私钥路径。
+            //   仓库版 img.json 填占位（appid=88888 等），.workbuddy 真值版填真凭证。
+            //   appid 非占位 → 工单走 appbot 代发（issue 归属 bot，提单人匿名）。
+            //   私钥路径：绝对路径原样；相对路径拼 Web 根目录(__DIR__=/plugin)。
+            $app = isset($ir['github app']) && is_array($ir['github app']) ? $ir['github app'] : null;
+            if ($app !== null) {
+                $ghAppId = trim((string)($app['appid'] ?? ($app['Client ID'] ?? '')));
+                $cfg['gh_app_id'] = $ghAppId;
+                $cfg['gh_app_installation_id'] = trim((string)($app['安装 id'] ?? $app['installation_id'] ?? ''));
+                $cfg['gh_app_bot'] = !empty($ghAppId) && $ghAppId !== '88888' && $ghAppId !== 'example';
+                // ★ 15m44z 第三部分+开关：「匿名模式」字段——true=gh模式支持匿名工单(前端出开关)；
+                //   false=gh模式一律实名授权(即使 appbot 配了也不给匿名选项)。缺省按 true。
+                $anonRaw = $app['匿名模式'] ?? true;
+                if (is_bool($anonRaw)) {
+                    $cfg['gh_anon_mode'] = $anonRaw;
+                } else {
+                    $cfg['gh_anon_mode'] = !(strtolower(trim((string)$anonRaw)) === 'false'
+                        || (string)$anonRaw === '0' || $anonRaw === 0);
+                }
+                $pemPath = trim((string)($app['私钥'] ?? ''));
+                if ($pemPath !== '' && !preg_match('#^[A-Za-z]:[\\\\/]#', $pemPath)
+                        && !preg_match('#^/|^\\\\#', $pemPath) && strpos($pemPath, '://') !== 0) {
+                    $pemPath = __DIR__ . '/' . $pemPath;
+                }
+                $cfg['gh_app_pem_path'] = $pemPath;
+            }
         }
     }
     if (!isset($j['repo']['webhook_secret'])) {

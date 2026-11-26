@@ -501,9 +501,20 @@ function ticketUploadImage() {
  * 15m44l: 取工单关联的 GitHub access_token（按玩家名从 web_tickets.gh_access_token 读）。
  * 列不存在/空 → 返回 ''（调用方据此跳过同步，PHP 工单照常）。
  */
-function ghTicketToken($player) {
+function ghTicketToken($player, $wantAnon = false) {
+    // ★ 15m44z 第三部分+开关：匿名/实名共存开关。
+    //   - $wantAnon=true（前端勾了匿名）且 appbot 可用且「匿名模式」开 → 走 appbot 匿名代发
+    //     （issue 归属 bot，提单人信息只写正文+PHP后台，管理员可查）。
+    //   - 「匿名模式」关（img.json gh_anon_mode=false）→ 一律实名：即使 appbot 配了也不匿名，
+    //     强制走玩家 GitHub OAuth 授权建单。
+    //   - 没勾匿名 / appbot 不可用 → 回退玩家 OAuth token（老逻辑）。
+    $cfg = ghGetCfg();
+    $anonModeOn = !isset($cfg['gh_anon_mode']) || $cfg['gh_anon_mode'] === true; // 缺省开
+    if ($wantAnon && $anonModeOn && function_exists('ghAppBotReady') && ghAppBotReady()) {
+        return ghAppInstallationToken();
+    }
+    // 实名路径：玩家 OAuth 授权 token
     $db = getDB();
-    // 15m44m: 授权 token 存独立表 gh_auth_tokens（不污染 web_tickets）
     try {
         $st = $db->prepare("SELECT access_token FROM gh_auth_tokens WHERE player_name = :p AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
         $st->bindValue(':p', $player, SQLITE3_TEXT);
@@ -526,7 +537,33 @@ function ghTicketTokenByTicket($ticketId) {
         $st->bindValue(':id', (int)$ticketId, SQLITE3_INTEGER);
         $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
         if (!$row || empty($row['requester'])) return '';
-        return ghTicketToken($row['requester']);
+        // ★ 15m44z 第三部分：按工单 issue 归属判定撤单/完结的 token 派发——
+        //   - 工单所有人是机器人(gh_issue_owner=bot) → 撤单/完结交给机器人(appbot installation token)
+        //   - 工单所有人是实名GitHub账号(gh_issue_owner=realname) → 保持现有逻辑(玩家 OAuth token)
+        //   - 老工单/未记录归属 → 回退：匿名模式开且 appbot 可用→bot，否则玩家 token
+        try {
+            $stO = $db->prepare("SELECT gh_issue_owner FROM web_tickets WHERE id = :id LIMIT 1");
+            $stO->bindValue(':id', (int)$ticketId, SQLITE3_INTEGER);
+            $oRow = $stO->execute()->fetchArray(SQLITE3_ASSOC);
+            $owner = $oRow ? (string)$oRow['gh_issue_owner'] : '';
+        } catch (\Throwable $eO) { $owner = ''; }
+
+        if ($owner === 'bot') {
+            // 机器人建的单 → 撤/完结用 appbot token（对安装仓全权限）
+            return (function_exists('ghAppBotReady') && ghAppBotReady()) ? ghAppInstallationToken() : '';
+        }
+        if ($owner === 'realname') {
+            // 实名单 → 玩家 OAuth 授权 token（老逻辑，绝不走 bot）
+            $cfg = ghGetCfg();
+            $stT = $db->prepare("SELECT access_token FROM gh_auth_tokens WHERE player_name = :p AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
+            $stT->bindValue(':p', $row['requester'], SQLITE3_TEXT);
+            $tRow = $stT->execute()->fetchArray(SQLITE3_ASSOC);
+            return ($tRow && !empty($tRow['access_token'])) ? (string)$tRow['access_token'] : '';
+        }
+        // 老工单/未记录归属 → 回退匿名模式开则优先 bot
+        $cfg = ghGetCfg();
+        $anonModeOn = !isset($cfg['gh_anon_mode']) || $cfg['gh_anon_mode'] === true;
+        return ghTicketToken($row['requester'], $anonModeOn);
     } catch (\Throwable $e) {
         return '';
     }
@@ -678,7 +715,10 @@ function ticketCreate() {
     }
 
     // 15m44l: 同步 GitHub issue（非阻塞：失败不影响 PHP 工单入库；未授权/未配置则跳过）
-    $ghToken = ghTicketToken($player);
+    // ★ 15m44z 第三部分+开关：anon=1 → 匿名工单（appbot 代发，需匿名模式开+appbot 可用）；
+    //   否则实名（玩家 OAuth 授权）。匿名模式关时 gh 模式强制实名（ghTicketToken 内判）。
+    $wantAnon = (isset($_GET['anon']) && trim((string)$_GET['anon']) === '1');
+    $ghToken = ghTicketToken($player, $wantAnon);
     $ghSyncOk = ghSyncCreate($ticketId, $player, $title, $description, $images, $ghToken);
 
     success(['id' => $ticketId, 'images' => $images, 'gh_synced' => (bool)$ghSyncOk], '工单提交成功');
@@ -846,7 +886,9 @@ function ticketReply() {
     // 15m44s 新功能：用户回单 → 打「已回复」label
     $ghSyncOk = false; $ghLabel = false;
     try {
-        $ghToken = ghTicketToken($player);
+        // ★ 15m44z 第三部分：回复按工单 issue 归属派发——bot 建的单→机器人代发评论，
+        //   实名单→玩家 OAuth token（老逻辑）。ghTicketTokenByTicket 内部按 gh_issue_owner 判。
+        $ghToken = ghTicketTokenByTicket($id);
         $ghSyncOk = ghSyncReply($id, $message, $ghToken, $player);
         $ghLabel = ghSyncLabel($id, 'user_reply', $ghToken);
     } catch (\Throwable $ignored) { $ghSyncOk = false; $ghLabel = false; }
@@ -884,7 +926,9 @@ function ticketWithdraw() {
     // 15m44s 新功能：撤单 → GitHub issue 打「已撤销」label + 关 issue（state_reason=not_planned）
     $ghLabel = false; $ghClosed = false;
     try {
-        $tk = ghTicketToken($player);
+        // ★ 15m44z 第三部分：撤销按工单 issue 归属派发——bot 建的单→机器人代发撤/关，
+        //   实名单→玩家 OAuth token（老逻辑）。
+        $tk = ghTicketTokenByTicket($id);
         $ghLabel = ghSyncLabel($id, 'withdraw', $tk);
         $ghClosed = ghSyncClose($id, 'rejected', $tk, $player);
     } catch (\Throwable $ignored) {}

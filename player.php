@@ -3861,7 +3861,7 @@ if ($currentVersion !== $BUILD_VERSION) {
     }
 
     // ===== 工单系统 =====
-    let ticketState = { view: 'list', filter: 'all', images: [], replying: false };   // images=附件图暂存(URL列表), replying=回复按钮锁(15m44y)
+    let ticketState = { view: 'list', filter: 'all', images: [], replying: false, anonTicket: false };   // images=附件图暂存(URL列表), replying=回复按钮锁(15m44y), anonTicket=匿名工单开关(15m44z)
 
     async function renderTicket(el) {
         if (IS_PREVIEW || !AUTHENTICATED) {
@@ -3954,6 +3954,13 @@ if ($currentVersion !== $BUILD_VERSION) {
                     <button class="btn btn-primary" style="font-size:12px;padding:5px 10px" id="ghAuthBtn" onclick="gotoGhOAuth()">授权 GitHub</button>
                 </div>
                 <p id="ghAuthSub" style="color:var(--dim);font-size:11px;margin-top:4px">提交工单时会同步到 GitHub issue，先授权你的 GitHub 账号</p>
+                <!-- ★ 15m44z 第三部分：匿名工单开关（gh_anon_available=true 才显示，仅 GitHub 模式） -->
+                <div id="ghAnonToggle" style="display:none;margin-top:8px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg)">
+                    <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dim);cursor:pointer">
+                        <input type="checkbox" id="ghAnonCheck" style="cursor:pointer">
+                        <span><b>匿名工单</b>：开→本单由系统机器人代发，不暴露你的 GitHub 账号（提单人信息后台保留）；关→需先授权你的 GitHub 再建单</span>
+                    </label>
+                </div>
             </div>
             <p style="color:var(--dim);font-size:12px;margin-bottom:12px">💡 支持标准Markdown语法：**粗体**、*斜体*、\`代码\`、列表、标题等</p>
             <div style="display:flex;gap:8px">
@@ -3999,6 +4006,24 @@ if ($currentVersion !== $BUILD_VERSION) {
                     if (sub) sub.textContent = '工单与附件都同步到 GitHub issue，点右侧按钮授权你的 GitHub 账号';
                     if (btn) { btn.textContent = '授权 GitHub'; btn.onclick = gotoGhOAuth; }
                 }
+                // ★ 15m44z 第三部分+开关：匿名工单开关（仅 appbot 可用时显示，GitHub 模式专属）。
+                //   开 → 本单由系统机器人代发（匿名，不依赖玩家 OAuth 授权）；
+                //   关 → 走玩家 GitHub 授权建单（老逻辑）。开关状态存 ticketState.anonTicket。
+                const anonToggle = document.getElementById('ghAnonToggle');
+                const anonCheck = document.getElementById('ghAnonCheck');
+                if (d.gh_anon_available === true) {
+                    if (anonToggle) anonToggle.style.display = '';
+                    if (anonCheck) {
+                        anonCheck.checked = !!ticketState.anonTicket;   // 恢复上次状态
+                        anonCheck.onchange = function() {
+                            ticketState.anonTicket = anonCheck.checked;
+                            syncGhAnonUI();
+                        };
+                    }
+                    syncGhAnonUI();
+                } else if (anonToggle) {
+                    anonToggle.style.display = 'none';   // 非 GitHub 模式 / appbot 不可用 → 不给匿名选项
+                }
             }
         } catch (e) { /* 端点不存在/未部署 → 不显示 */ }
     }
@@ -4006,6 +4031,26 @@ if ($currentVersion !== $BUILD_VERSION) {
         // 用当前 TOKEN 让后端反解玩家名做 OAuth state，前端无需知道玩家名
         const url = API + 'gh_oauth.php?token=' + encodeURIComponent(TOKEN);
         window.location.href = url;
+    }
+    // ★ 15m44z 第三部分+开关：匿名开关 UI 联动。
+    //   匿名开 → 隐藏「授权 GitHub」按钮（不需要授权，bot 代发），提示改文案；
+    //   匿名关 → 恢复授权按钮（走玩家 OAuth 建单，老逻辑）。
+    function syncGhAnonUI() {
+        const btn = document.getElementById('ghAuthBtn');
+        const sub = document.getElementById('ghAuthSub');
+        const txt = document.getElementById('ghAuthText');
+        if (ticketState.anonTicket) {
+            if (btn) { btn.style.display = 'none'; }
+            if (txt) txt.textContent = '🤖 匿名工单：本单由系统机器人代发，不暴露你的 GitHub 账号';
+            if (sub) sub.textContent = '提单人信息仅后台保留，管理员可查；取消勾选改回你自己的 GitHub 账号建单';
+        } else {
+            if (btn) { btn.style.display = ''; }
+            // 恢复默认文案（具体已授权/未授权由 loadGhCfg 的 isAuthed 段设置，这里只兜底）
+            if (txt && txt.textContent.indexOf('🤖') === 0) txt.textContent = '⛓️ GitHub 工单同步';
+            if (sub && sub.textContent.indexOf('提单人信息仅后台保留') === 0) {
+                sub.textContent = '提交工单时会同步到 GitHub issue，先授权你的 GitHub 账号';
+            }
+        }
     }
 
     // ===== 工单附件图：15m44d 改为"选中暂存, 提交工单时一并上传图床"=====
@@ -4172,6 +4217,10 @@ if ($currentVersion !== $BUILD_VERSION) {
             const url = new URL(API + 'ticket.php', location.href);
             url.searchParams.set('action', 'create');
             url.searchParams.set('token', TOKEN);
+            // ★ 15m44z 第三部分+开关：匿名工单开关状态传给后端。
+            //   anon=1 → 后端优先用 appbot 匿名代发（需 appbot 配置+匿名模式开）；
+            //   匿名模式关或 appbot 没配 → 后端自动回退玩家 OAuth 授权建单。
+            if (ticketState.anonTicket) url.searchParams.set('anon', '1');
 
             let res;
             if (files.length > 0) {

@@ -63,8 +63,26 @@
               "备注": "上述指令均来自git官网，不保证全系统可用。因为系统会更新，git官网会更新。而这份文档是出场就写好的"
             }
           },
-          "验证git": "终端输入git --version，有输出版本号就成功"
+          "验证git": "终端输入git --version，有输出版本号就成功",
+          "注意事项": "php解封shell、exec_shell函数"
         }
+      },
+      "github app": {
+        "appid": "88888",
+        "Client ID": "example",
+        "安装 id": "",
+        "私钥": "./私钥.pem",
+        "匿名模式": true,
+        "说明": [
+          "1. 留空或填占位(88888/example)→ 工单走玩家 OAuth 授权(老逻辑)",
+          "2. 填真 appid → 启用 GitHub App bot 匿名代发：issue 归属 bot，提单人匿名，",
+          "   提单人信息只写进 issue 正文「玩家：xxx」+ PHP 后台保留，管理员可查",
+          "3. appid/GitHub App 的 App ID(数字)，私钥填 .pem 文件相对/绝对路径",
+          "4. 安装 id 可不填——运行时自动查该 App 在目标仓 owner 下的安装；填了更稳",
+          "5. App 须先安装到目标仓库(如 caoyuanwiki)并授予 issues 读写权限",
+          "6. 匿名模式：true=支持匿名工单(前端出开关, 开→bot代发/关→实名授权)；",
+          "   false=gh模式一律要求实名授权(即使 appbot 配了, 前端也不给匿名选项)"
+        ]
       }
     }
   },

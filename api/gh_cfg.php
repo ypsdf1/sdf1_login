@@ -80,8 +80,23 @@ if ($cfg['gh_enabled'] && $probeTk !== '') {
     }
 }
 
+// ★ 15m44z 第三部分+开关：匿名工单开关可用性。
+//   gh_anon_available = appbot 启用 + 匿名模式开(gh_anon_mode, img.json「匿名模式」字段)
+//   + 真能取到 installation token。三者齐备前端才显示「匿名工单」开关。
+//   匿名模式关 → 即使 appbot 配了也 gh_anon_available=false，gh 模式一律实名授权。
+$ghAppbot = !empty($cfg['gh_app_bot']);
+$ghAnonMode = !isset($cfg['gh_anon_mode']) || $cfg['gh_anon_mode'] === true; // 缺省开
+$ghAnonAvailable = false;
+if ($ghAppbot && $ghAnonMode) {
+    try {
+        if (function_exists('ghAppBotReady')) $ghAnonAvailable = ghAppBotReady();
+    } catch (\Throwable $e) { $ghAnonAvailable = false; }
+}
+
 success([
     'gh_enabled'     => !empty($cfg['gh_enabled']),
     'gh_repo'        => isset($cfg['gh_repo']) ? $cfg['gh_repo'] : '',
     'gh_authorized'  => $ghAuthorized,
+    'gh_appbot'      => $ghAppbot,
+    'gh_anon_available' => $ghAnonAvailable,
 ], 'ok');
