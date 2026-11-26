@@ -69,6 +69,20 @@ if ($cfg['gh_enabled'] && $probeTk !== '') {
             $st->bindValue(':p', $probePlayer, SQLITE3_TEXT);
             $trow = $st->execute()->fetchArray(SQLITE3_ASSOC);
             if ($trow && !empty($trow['access_token'])) {
+                // ★ 15m44z 续（19:59 根治）：OAuth 回调 fresh flag（10min，按玩家名）→ 免验活必有效。
+                //   彻底避开 CF 边缘 /user 验活偶发 401 把刚授权的有效 token 误判成「可能已失效」。
+                $freshDir = dirname(__DIR__) . '/../gh_oauth_fresh';
+                $freshFlag = $freshDir . '/' . md5($probePlayer) . '.json';
+                if (is_readable($freshFlag)) {
+                    if (is_array($ff) && (int)$ff['exp'] > time() && (string)($ff['player'] ?? '') === $probePlayer) {
+                        $ghAuthorized = true;
+                        $ghTokenFresh = true;
+                        ghLog('cfg verify player=' . $probePlayer . ' fresh-flag=y (OAuth 回调刚授权, 免验活)');
+                    } else {
+                        @unlink($freshFlag); // 过期/玩家不匹配 → 清掉
+                    }
+                }
+                if (!$ghTokenFresh) {
                 // ★ 15m44z 续（19:59 修）：刚授权（updated_at 距今 < 5min）→ token 必有效，免验活。
                 //   根治「刚走完 gh_oauth 回调回来，gh_cfg 却显示 token 可能已失效」的误导。
                 //   老 token（>5min）才走 /user 验活判真失效。
@@ -86,6 +100,7 @@ if ($cfg['gh_enabled'] && $probeTk !== '') {
                     ghLog('cfg verify player=' . $probePlayer . ' token=' . substr((string)$trow['access_token'], 0, 8)
                          . ' status=' . (int)($v['status'] ?? -1) . ' ok=' . ($v['ok'] ? 'y' : 'n'));
                 }
+                } // end if (!ghTokenFresh)
             } else {
                 ghLog('cfg verify player=' . $probePlayer . ' no token row in gh_auth_tokens');
             }
