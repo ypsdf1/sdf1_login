@@ -93,6 +93,30 @@ if ($ghAppbot && $ghAnonMode) {
     } catch (\Throwable $e) { $ghAnonAvailable = false; }
 }
 
+// ★ 15m44z 第三部分+token保留：切匿名模式 ≠ 放弃实名授权。
+//   玩家切匿名后，bot 通道可用（ghs_ token 不依赖玩家 OAuth），但玩家之前授权的
+//   GitHub OAuth token 仍然保留在 gh_auth_tokens 表里。即便 /user 验活 401 失效，
+//   只要 token 行还在，gh_authorized 也应为 true（「token 已保留，可重新授权」），
+//   避免前端误判"未授权"让玩家以为切匿名后授权被清掉了。
+//   判法：$ghAnonAvailable=true 且 $ghAuthorized 验活 401 失败 + gh_auth_tokens 有 token 行
+//     → 改 gh_authorized=true，前端文案提示"实名通道失效，已保留授权记录，可重新授权"。
+if ($ghAnonAvailable && $probePlayer !== '' && !$ghAuthorized) {
+    try {
+        $dbTok = getDB();
+        $stTok = $dbTok->prepare("SELECT access_token FROM gh_auth_tokens WHERE player_name = :p AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
+        $stTok->bindValue(':p', $probePlayer, SQLITE3_TEXT);
+        $tokRow = $stTok->execute()->fetchArray(SQLITE3_ASSOC);
+        if ($tokRow && !empty($tokRow['access_token'])) {
+            // token 行还在（哪怕 401 失效）→ 保留授权记录，前端可提示重新授权
+            $ghAuthorized = true;
+            ghLog('cfg: anon available, token retained (401 but row exists) player=' . $probePlayer
+                 . ' token=' . substr((string)$tokRow['access_token'], 0, 8));
+        }
+    } catch (\Throwable $e) {
+        ghLog('cfg token retention check fail: ' . $e->getMessage());
+    }
+}
+
 success([
     'gh_enabled'     => !empty($cfg['gh_enabled']),
     'gh_repo'        => isset($cfg['gh_repo']) ? $cfg['gh_repo'] : '',
