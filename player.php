@@ -3958,7 +3958,7 @@ if ($currentVersion !== $BUILD_VERSION) {
                 <div id="ghAnonToggle" style="display:none;margin-top:8px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg)">
                     <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dim);cursor:pointer">
                         <input type="checkbox" id="ghAnonCheck" style="cursor:pointer">
-                        <span><b>匿名工单</b>：开→本单由系统机器人代发，不暴露你的 GitHub 账号（提单人信息后台保留）；关→需先授权你的 GitHub 再建单</span>
+                        <span><b>匿名工单</b>：开→以匿名身份提交，这条工单只有你自己和你主动分享的人能看到；关→用你自己的 GitHub 账号提交</span>
                     </label>
                 </div>
             </div>
@@ -4041,8 +4041,8 @@ if ($currentVersion !== $BUILD_VERSION) {
         const txt = document.getElementById('ghAuthText');
         if (ticketState.anonTicket) {
             if (btn) { btn.style.display = 'none'; }
-            if (txt) txt.textContent = '🤖 匿名工单：本单由系统机器人代发，不暴露你的 GitHub 账号';
-            if (sub) sub.textContent = '提单人信息仅后台保留，管理员可查；取消勾选改回你自己的 GitHub 账号建单';
+            if (txt) txt.textContent = '🤖 匿名工单：本单以匿名身份提交';
+            if (sub) sub.textContent = '这条工单只有你自己和你主动分享的人能看到；取消勾选用你自己的账号提交';
         } else {
             if (btn) { btn.style.display = ''; }
             // 恢复默认文案（具体已授权/未授权由 loadGhCfg 的 isAuthed 段设置，这里只兜底）
