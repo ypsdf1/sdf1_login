@@ -205,7 +205,7 @@ if ($code !== '') {
     // ★ 15m44z 续（19:59 根治）：OAuth 回调成功后写 fresh flag（短期 10min，按玩家名）
     //   gh_cfg 读到 flag → 免 /user 验活直接判有效，彻底避开 CF 边缘偶发 401 把刚授权的有效
     //   token 误判成「token 可能已失效」。flag 路径 __DIR__/../gh_oauth_fresh/{player}.json
-    $freshDir = dirname(__DIR__) . '/../gh_oauth_fresh';
+    $freshDir = __DIR__ . '/../gh_oauth_fresh';
     @mkdir($freshDir, 0755, true);
     @file_put_contents($freshDir . '/' . md5($player) . '.json', json_encode([
         'player' => $player, 'ts' => time(), 'exp' => time() + 600,

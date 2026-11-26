@@ -71,7 +71,7 @@ if ($cfg['gh_enabled'] && $probeTk !== '') {
             if ($trow && !empty($trow['access_token'])) {
                 // ★ 15m44z 续（19:59 根治）：OAuth 回调 fresh flag（10min，按玩家名）→ 免验活必有效。
                 //   彻底避开 CF 边缘 /user 验活偶发 401 把刚授权的有效 token 误判成「可能已失效」。
-                $freshDir = dirname(__DIR__) . '/../gh_oauth_fresh';
+                $freshDir = __DIR__ . '/../gh_oauth_fresh';
                 $freshFlag = $freshDir . '/' . md5($probePlayer) . '.json';
                 if (is_readable($freshFlag)) {
                     if (is_array($ff) && (int)$ff['exp'] > time() && (string)($ff['player'] ?? '') === $probePlayer) {
