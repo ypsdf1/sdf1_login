@@ -2516,6 +2516,13 @@ async function viewAdminTicket(id) {
                     <input id="admAssignProvider" placeholder="服务商名" style="padding:5px 8px;border-radius:4px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px;width:120px">
                     <button class="btn" style="padding:5px 14px;font-size:12px;color:var(--green)" onclick="adminAssignTicket(${t.id})">📤 分配</button>
                 </div>
+                <!-- ★ 15m44y：后台复制前端 GitHub OAuth —— 提报玩家没授权 GitHub 时，
+                     管理员可在此帮该玩家走 gh_oauth.php?player={提单人} 授权（无需玩家 token）。
+                     授权后玩家/工单同步通道恢复。 -->
+                <div style="display:flex;gap:8px;align-items:center;margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)">
+                    <button class="btn" style="padding:4px 12px;font-size:12px;color:var(--accent)" onclick="gotoGhOAuthAdmin('${escAdmHtml(t.requester)}')">🔗 帮玩家授权 GitHub</button>
+                    <span id="admGhHint" style="color:var(--dim);font-size:11px">回复同步 GitHub 优先级：玩家已授权 → appbot 机器人 → 提示授权/开匿名/切内置工单</span>
+                </div>
                 <p id="admTicketErr" style="color:var(--red);font-size:12px;margin-top:6px"></p>
             </div>`;
         }
@@ -2627,6 +2634,15 @@ function stopAdminTicketPoll() {
 }
 
 let adminReplying = false;   // ★ 后台回复锁：防连点重复回复（同前端范式）
+// ★ 15m44y：后台复制前端 GitHub OAuth —— 帮工单提报玩家走 gh_oauth.php?player=xxx 授权。
+//   gh_oauth.php 支持 ?player= 兜底（无需玩家 token），授权成功后 token 入 gh_auth_tokens，
+//   后台回复同步 GitHub 时 ghAdminBotToken 优先取该玩家 token。授权后回跳 player.php?gh_ok=1，
+//   管理员可关页返回。
+function gotoGhOAuthAdmin(playerName) {
+    if (!playerName) { alert('该工单无提单人，无法授权'); return; }
+    const url = 'api/gh_oauth.php?player=' + encodeURIComponent(playerName);
+    window.open(url, '_blank');   // 新标签授权，不离开后台
+}
 async function adminReplyTicket(id) {
     const msg = document.getElementById('admTicketReply').value.trim();
     const errEl = document.getElementById('admTicketErr');
@@ -2643,7 +2659,15 @@ async function adminReplyTicket(id) {
         url.searchParams.set('id', id);
         const res = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, credentials:'same-origin', body: JSON.stringify({message: msg})});
         const data = await res.json();
-        if (data.success) { ok = true; viewAdminTicket(id); } else { errEl.textContent = data.message; }
+        if (data.success) {
+            ok = true;
+            // ★ 15m44y：PHP 回复成功但 GitHub 同步通道缺失（玩家未授权+appbot不可用）→ 回显提示
+            if (data.data && data.data.gh_no_token) {
+                const hint = document.getElementById('admGhHint');
+                if (hint) { hint.textContent = '⚠️ ' + data.message; hint.style.color = 'var(--yellow)'; }
+            }
+            viewAdminTicket(id);
+        } else { errEl.textContent = data.message; }
     } catch (e) { errEl.textContent = '发送失败: ' + e.message; }
     if (ok) {
         setTimeout(function(){ adminReplying = false; }, 1500);

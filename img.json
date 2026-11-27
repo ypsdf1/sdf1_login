@@ -102,6 +102,10 @@
       "jpeg"
     ]
   },
+  "server": {
+    "servername": "示例服务器",
+    "adminname": "example"
+  },
   "api": {
     "baseurl": "https://example.com/",
     "key": "example",

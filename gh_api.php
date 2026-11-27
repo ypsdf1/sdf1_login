@@ -125,18 +125,39 @@ function ghAppBotReady() {
 }
 
 /**
- * ★ 15m44x（用户定调）：管理员后台回复同步 GitHub 时【固定走 appbot 身份】，不暴露提单人。
- *   优先级：① appbot installation token（ghs_，caoyuan-server bot 身份，最理想）
- *           ② appbot 不可用 → 回退该工单提报玩家的 token（ghTicketTokenByTicket 老逻辑）。
- *   返回 token 字符串（'' = 拿不到，ghSyncReply 会跳过同步，不影响 PHP 侧回复入库）。
+ * ★ 15m44y（用户定调·优先级重排）：管理员后台回复同步 GitHub 的 token 选择。
+ *   优先级链路（用户原话）：
+ *     ① 该工单提报玩家【有生效的 GitHub 用户 token】→ 用该用户身份提交（更像真实 GitHub 回复），
+ *        但正文仍走 adminAnon 匿名标记，不写提单人名字（身份=用户账号，措辞=管理员回复）。
+ *     ② 没有 → appbot installation token（caoyuan-server bot 兜底代发）。
+ *     ③ 都没有 → 返回 ''（ticketAdminReply 捕获后提示：开匿名开关 / 先授权 GitHub / 切内置工单模式）。
+ *   取「提报玩家最近一次授权的 token」（gh_auth_tokens 按 updated_at DESC），前端 token 保活机制
+ *   会持续续期它，故取最新即有效。
  */
 function ghAdminBotToken($ticketId) {
+    $db = getDB();
+    // ① 提报玩家的有效 GitHub 用户 token
+    try {
+        $st = $db->prepare("SELECT requester FROM web_tickets WHERE id = :id LIMIT 1");
+        $st->bindValue(':id', (int)$ticketId, SQLITE3_INTEGER);
+        $tRow = $st->execute()->fetchArray(SQLITE3_ASSOC);
+        $req = $tRow ? (string)($tRow['requester'] ?? '') : '';
+        if ($req !== '') {
+            $stT = $db->prepare("SELECT access_token FROM gh_auth_tokens WHERE player_name = :p AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
+            $stT->bindValue(':p', $req, SQLITE3_TEXT);
+            $uRow = $stT->execute()->fetchArray(SQLITE3_ASSOC);
+            if ($uRow && !empty($uRow['access_token'])) {
+                return (string)$uRow['access_token'];
+            }
+        }
+    } catch (\Throwable $e) { /* 表未建 → 走 appbot */ }
+    // ② appbot installation token（兜底）
     if (function_exists('ghAppBotReady') && ghAppBotReady()) {
         $tk = ghAppInstallationToken();
         if ($tk !== '') return $tk;
     }
-    // 回退：提报玩家 token（保留老逻辑，避免 appbot 未配置时完全失同步）
-    return ghTicketTokenByTicket($ticketId);
+    // ③ 都没有
+    return '';
 }
 
 /**
@@ -373,9 +394,18 @@ function ghSyncReply($ticketId, $message, $token, $sender, $adminAnon = false) {
     // ★ 15m45：标签 [工单#id]( [玩家名]) 后强制换两行再贴正文，避免 markdown 把
     //   标签与正文挤在同一行导致后续代码块/JSON 等被解析不完整。
     if ($adminAnon) {
-        // ★ 15m44x（用户定调）：管理员后台回复 → 【任何时候都不写提单人身份】，固定 appbot
-        //   （caoyuan-server bot）代发，正文只写工单前缀 + 「来自服务器管理员的回复」标记 + 正文。
-        $body = GH_TICKET_PREFIX . $ticketId . '][服务器管理员]' . "\n\n" . '> **来自服务器管理员的回复**' . "\n\n" . $message;
+        // ★ 15m44y（用户定调·动态拼凑）：管理员后台回复【任何时候都不写提单人身份】，固定 appbot
+        //   （caoyuan-server bot）代发。正文按 img.json 的 server 段【动态拼凑两个变量】：
+        //     servername（img.json.server.servername）+ adminname（img.json.server.adminname）
+        //   → 「以下信息来自{servername}的管理员{adminname}回复：」。缺省兜底：变量空则用默认称呼，
+        //   绝不留空占位、绝不写提报玩家名。
+        $srvName = isset($cfg['server_name']) ? (string)$cfg['server_name'] : '';
+        $admName = isset($cfg['admin_name'])  ? (string)$cfg['admin_name']  : '';
+        if ($srvName === '') $srvName = '服务器';
+        if ($admName === '') $admName = '管理员';
+        $prefix = '以下信息来自' . $srvName . '的管理员' . $admName . '回复：';
+        $body = GH_TICKET_PREFIX . $ticketId . '] [' . $srvName . ' 管理员]' . "\n\n"
+             . '> **' . $prefix . '**' . "\n\n" . $message;
     } elseif ($isAnonComment) {
         // 匿名单：只写工单 ID 前缀 + 正文，不写提单人名字
         $body = GH_TICKET_PREFIX . $ticketId . ']' . "\n\n" . $message;

@@ -4038,7 +4038,7 @@ if ($currentVersion !== $BUILD_VERSION) {
                 <input id="ticketTitle" placeholder="简要描述您的问题" style="width:100%;padding:10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14px"></div>
             <div style="margin-bottom:12px"><label style="color:var(--dim);font-size:13px;display:block;margin-bottom:4px">详细描述</label>
                 <textarea id="ticketDesc" rows="6" placeholder="详细描述您的问题，支持Markdown格式" style="width:100%;padding:10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14px;resize:vertical;font-family:monospace"></textarea></div>
-            <div style="margin-bottom:12px"><label style="color:var(--dim);font-size:13px;display:block;margin-bottom:4px">附件图片（最多 3 张）</label>
+            <div style="margin-bottom:12px"><label id="ticketImgLabel" style="color:var(--dim);font-size:13px;display:block;margin-bottom:4px">附件图片（最多 3 张）</label>
                 <!-- 15m44i: 隐藏原生 file input (原生"未选择文件"是浏览器 UI 硬编码, 即使 JS 暂存了 File 也改不了, 纯误导),
                      改成自定义"选择图片"按钮触发隐藏 input, 缩略图列表用 URL.createObjectURL 本地预览 -->
                 <input type="file" id="ticketImg" accept=".png,.jpg,.jpeg,image/png,image/jpeg" multiple style="display:none" onchange="uploadTicketImage(this)">
@@ -4071,6 +4071,7 @@ if ($currentVersion !== $BUILD_VERSION) {
         renderTicketImgs();
         syncTicketImgInput();
         loadGhCfg();   // 15m44m: 进表单即检查 GitHub 同步是否启用，启用则显示授权区
+        loadTicketImgCfg();   // 15m44y: 进表单即回填附件数量文案（按 img.json 动态，不锁死 3 张）
     }
 
     // ===== 15m44m: GitHub issue 同步授权（前端）=====
@@ -4196,6 +4197,17 @@ if ($currentVersion !== $BUILD_VERSION) {
             const data = await res.json();
             if (data.success && data.data) ticketImgCfg = data.data;
         } catch (e) { /* 兜底用默认值 */ }
+        // ★ 15m44y（用户定调）：附件数量【别锁死文案「最多 3 张」】，按 img.json 实际配置动态回填。
+        //   旧 bug：4041 标签 / 4046 提示是进表单时就渲染的静态文案写死 3 张，与 img.json 的
+        //   「最大图片数量」(可能=6) 不同步 → 用户看文案以为只能传 3 张。现按 ticketImgCfg 动态刷新。
+        try {
+            const lb = document.getElementById('ticketImgLabel');
+            if (lb) lb.textContent = '附件图片（最多 ' + ticketImgCfg.max_images + ' 张）';
+            const hint = document.getElementById('ticketImgHint');
+            if (hint) hint.textContent = '仅支持 ' + ticketImgCfg.allowed_exts.join(' / ')
+                + '，单张 ≤ ' + ticketImgCfg.max_size_mb + 'MB，最多 ' + ticketImgCfg.max_images
+                + ' 张（img.json 配置）；提交工单时一并上传图床（暂存阶段不上传 API）';
+        } catch (e) { /* 文案回填失败不影响功能 */ }
     }
     async function uploadTicketImage(input) {
         await loadTicketImgCfg();   // 每次选图前懒重载 img.json

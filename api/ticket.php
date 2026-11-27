@@ -1125,17 +1125,28 @@ function ticketAdminReply() {
     }
 
     // 15m44o: 管理员回复 → 同步 GitHub issue 评论（非阻塞）
-    // ★ 15m44x（用户定调）：后台【保持实名，但传 GitHub 时不暴露提单人】——
-    //   固定用 appbot（caoyuan-server bot）身份代发，正文标「来自管理员的回复」，
-    //   不写提报玩家名字。appbot 不可用时回退玩家 token（仍走 adminAnon 匿名标记）。
+    // ★ 15m44y（用户定调·优先级重排）：后台保持实名，但传 GitHub 时【不暴露提单人】——
+    //   ① 提报玩家有生效 GitHub token → 用该用户身份（正文标「管理员回复」不写玩家名）；
+    //   ② 没有 → appbot（caoyuan-server bot）代发；③ 都没有 → 不同步，提示授权/开匿名/切内置工单。
     // 15m44s 新功能：管理员回单 → 打「已回复」label
-    $ghSyncOk = false; $ghLabel = false;
+    $ghSyncOk = false; $ghLabel = false; $ghNoToken = false;
     try {
         $tk = ghAdminBotToken($id);
-        $ghSyncOk = ghSyncReply($id, $message, $tk, 'admin', true);
-        $ghLabel = ghSyncLabel($id, 'admin_reply', $tk);
+        if ($tk === '') {
+            $ghNoToken = true;
+        } else {
+            $ghSyncOk = ghSyncReply($id, $message, $tk, 'admin', true);
+            $ghLabel = ghSyncLabel($id, 'admin_reply', $tk);
+        }
     } catch (\Throwable $ignored) { $ghSyncOk = false; $ghLabel = false; }
 
+    // ③ 无可用 token（玩家未授权 + appbot 不可用）→ PHP 回复仍成功入库，仅提示同步通道缺失
+    if ($ghNoToken) {
+        success(
+            ['gh_synced' => false, 'gh_label' => false, 'gh_no_token' => true],
+            '回复已保存，但 GitHub 同步通道不可用：请玩家先在工单表单开「匿名模式」开关授权机器人，或先授权 GitHub；也可临时切内置工单模式（免 GitHub 授权）'
+        );
+    }
     success(['gh_synced' => (bool)$ghSyncOk, 'gh_label' => (bool)$ghLabel], '回复成功');
 }
 

@@ -60,6 +60,9 @@ function loadImgJson() {
         'max_images' => 3,
         'max_size_mb' => 2,
         'allowed_exts' => ['jpg', 'jpeg', 'png'],
+        // ★ 15m44y：server 段（管理员后台回复 GitHub 时动态拼正文的两变量），缺省空串
+        'server_name' => '',
+        'admin_name' => '',
         // GitHub issue 集成（15m44l 第二批）
         'gh_enabled' => false,
         'gh_repo' => '',          // "ypsdf1/caoyuanwiki"
@@ -104,6 +107,17 @@ function loadImgJson() {
         // 兼容旧格式（生产 img.json 还没同步时）
         $cfg['baseurl'] = isset($j['baseurl']) ? trim((string)$j['baseurl']) : '';
         $cfg['key'] = isset($j['key']) ? trim((string)$j['key']) : '';
+    }
+
+    // ★ 15m44y：server 段（顶层）—— 管理员后台回复同步 GitHub 时动态拼凑正文的两个变量。
+    //   读 img.json.server.servername / adminname。缺省兜底空串（拼凑时按有无占位）。
+    $server = $j['server'] ?? null;
+    if (is_array($server)) {
+        $cfg['server_name'] = trim((string)($server['servername'] ?? ''));
+        $cfg['admin_name'] = trim((string)($server['adminname'] ?? ''));
+    } else {
+        $cfg['server_name'] = '';
+        $cfg['admin_name'] = '';
     }
 
     // 图像/附件支持 嵌套对象（新格式）；兼容旧格式：顶层布尔
