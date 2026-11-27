@@ -3993,7 +3993,7 @@ if ($currentVersion !== $BUILD_VERSION) {
                 const btn = document.getElementById('ghAuthBtn');
                 // ★ 15m44v：GitHub 模式附件也走图床拿真实 URL，issue body 用 ![](url) 嵌图显示实际图片
                 const hint = document.getElementById('ticketImgHint');
-                if (hint) hint.textContent = '📎 GitHub 模式：附件上传图床后随工单同步到 GitHub issue（issue 内显示实际图片，不再是文件名）。选中的图片会一并上传图床。';
+                if (hint) hint.textContent = '📎 GitHub 模式：附件将随工单一起处理并保留，提交后可在工单内查看。';
                 // ★ 15m44v: 按 gh_authorized 显示授权态（不再只靠 URL gh_ok 参数）
                 const isAuthed = d.gh_authorized === true
                     || new URLSearchParams(location.search).get('gh_ok') === '1';
@@ -4008,7 +4008,7 @@ if ($currentVersion !== $BUILD_VERSION) {
                     const tokenFresh = d.gh_token_fresh === true;
                     if (tokenFresh) {
                         // 刚授权 = 必有效，不显示「可能失效」
-                        if (txt) txt.textContent = '✅ GitHub 已授权，工单+附件会自动同步到 issue';
+                        if (txt) txt.textContent = '✅ GitHub 已授权，工单将自动同步';
                         if (sub) sub.textContent = '刚完成授权，token 有效，工单提交将自动同步到 GitHub issue';
                         if (btn) { btn.textContent = '重新授权'; btn.onclick = gotoGhOAuth; }
                     } else if (d.gh_anon_available === true) {
@@ -4024,7 +4024,7 @@ if ($currentVersion !== $BUILD_VERSION) {
                     }
                 } else {
                     if (txt) txt.textContent = '⛓️ GitHub 工单同步（' + (d.gh_repo || 'issue') + '）';
-                    if (sub) sub.textContent = '工单与附件都同步到 GitHub issue，点右侧按钮授权你的 GitHub 账号';
+                    if (sub) sub.textContent = '工单提交后将同步到 GitHub，点右侧按钮授权你的 GitHub 账号';
                     if (btn) { btn.textContent = '授权 GitHub'; btn.onclick = gotoGhOAuth; }
                 }
                 // ★ 15m44z 第三部分+开关：匿名工单开关（仅 appbot 可用时显示，GitHub 模式专属）。
