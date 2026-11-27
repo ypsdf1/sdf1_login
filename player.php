@@ -3923,9 +3923,104 @@ if ($currentVersion !== $BUILD_VERSION) {
             }
             html += `</div>`;
             el.innerHTML = html;
+            // ★ 实时互通：打开工单详情即启动 3s 轮询，拉最新 replies+状态，无需手动刷新。
+            //   管理员后台回复 / 服务商回复 / GitHub issue 评论(gh_webhook 回推) 都能即时展示。
+            startTicketPoll(t.id);
         } catch (e) {
             el.innerHTML = `<div class="card"><h2>📋 工单系统</h2><p style="color:var(--red)">加载失败: ${e.message}</p></div>`;
         }
+    }
+
+    // ===== 工单详情实时互通（15m44 最后部分：前后端/GitHub webhooks 互通）=====
+    // 玩家前端打开工单详情即启动 3s 轮询：拉最新 replies + 状态，无需手动刷新。
+    //   管理员后台回复 / 服务商回复 → 玩家前端即时出现新回复；
+    //   GitHub 模式：GitHub issue 有人评论 → gh_webhook.php 回推 web_ticket_replies(sender=gh:xxx)
+    //   → 玩家前端轮询拉到，渲染「GitHub」标识，同样无需刷新。
+    // 局部刷新只更新 #ticketRepliesBox + #ticketStatusBadge，不整页重渲染（避免 textarea 输入丢失/滚动跳动）。
+    let ticketPollTimer = null;          // 当前轮询定时器
+    let ticketPollLastSig = '';         // 上次 replies 签名（防无变化时白刷新）
+    let ticketPollLastStatus = '';      // 上次状态
+
+    // 渲染回复列表 html（主渲染 + 轮询局部刷新共用）
+    function ticketRepliesHtml(replies) {
+        if (!replies || replies.length === 0) return `<p style="color:var(--dim);font-size:13px">暂无回复</p>`;
+        let out = '';
+        for (const r of replies) {
+            const rDate = new Date(r.created_at * 1000).toLocaleString('zh-CN');
+            const roleColors = {user:'var(--accent)',admin:'var(--red)',provider:'var(--green)'};
+            const roleNames = {user:'玩家',admin:'管理员',provider:'服务商'};
+            // ★ GitHub 回推评论：sender 带 gh: 前缀 → 显示「GitHub」标识（不暴露回推者细节）
+            const isGh = String(r.sender || '').indexOf('gh:') === 0;
+            const senderShow = isGh ? 'GitHub' : escHtml(r.sender);
+            const roleShow = isGh ? 'GitHub' : (roleNames[r.role] || r.role);
+            const colorShow = isGh ? 'var(--accent)' : (roleColors[r.role] || 'var(--text)');
+            const bgColor = r.role === 'admin' ? 'rgba(88,166,255,0.08)' : (r.role === 'provider' ? 'rgba(63,185,80,0.08)' : 'rgba(88,166,255,0.08)');
+            out += `<div style="background:${bgColor};border-radius:8px;padding:12px 16px;margin-bottom:8px">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                    <span style="font-size:13px"><span style="color:${colorShow};font-weight:600">${senderShow}</span> <span style="color:var(--dim);font-size:11px">(${roleShow})</span></span>
+                    <span style="color:var(--dim);font-size:11px">${rDate}</span>
+                </div>
+                <div style="font-size:14px;line-height:1.6">${renderMarkdown(r.message)}</div>
+            </div>`;
+        }
+        return out;
+    }
+
+    // 回复签名：replies 数量 + 最后一条 created_at（有变化即签名不同）
+    function ticketRepliesSig(replies) {
+        if (!replies || replies.length === 0) return '0|0';
+        const last = replies[replies.length - 1];
+        return replies.length + '|' + (last.created_at || 0);
+    }
+
+    function startTicketPoll(id) {
+        stopTicketPoll();
+        ticketPollLastSig = '';   // 首次拉取必刷新
+        ticketPollLastStatus = '';
+        ticketPollTimer = setInterval(async () => {
+            try {
+                const url = new URL(API + 'ticket.php', location.href);
+                url.searchParams.set('action', 'detail');
+                url.searchParams.set('token', TOKEN);
+                url.searchParams.set('id', id);
+                const res = await fetch(url);
+                const data = await res.json();
+                if (!data.success || !data.data) return;   // 失败/无权 → 静默跳过本轮
+                const t = data.data;
+                const sig = ticketRepliesSig(t.replies);
+                const st = String(t.status || '');
+                // 无变化 → 不动 DOM
+                if (sig === ticketPollLastSig && st === ticketPollLastStatus) return;
+                ticketPollLastSig = sig;
+                ticketPollLastStatus = st;
+                // 局部刷新回复区（只换 #ticketRepliesBox 内容，不碰 textarea）
+                const box = document.getElementById('ticketRepliesBox');
+                if (box) {
+                    box.innerHTML = ticketRepliesHtml(t.replies);
+                    // 更新标题计数
+                    const cntEl = box.parentElement && box.parentElement.querySelector('div');
+                    if (cntEl && /回复记录/.test(cntEl.textContent)) {
+                        cntEl.textContent = '💬 回复记录 (' + (t.replies ? t.replies.length : 0) + ')';
+                    }
+                    // 新回复滚到底部
+                    box.scrollTop = box.scrollHeight;
+                }
+                // 状态变化 → 更新状态 badge
+                const badge = document.getElementById('ticketStatusBadge');
+                if (badge) {
+                    const statusMap = {submitted:{text:'⏳ 已提交',color:'var(--yellow)'},replied:{text:'💬 已回复',color:'var(--accent)'},completed:{text:'✅ 已完结',color:'var(--green)'},withdrawn:{text:'↩️ 已撤销',color:'var(--dim)'},rejected:{text:'🚫 已驳回',color:'var(--red)'}};
+                    const sm = statusMap[st] || {text: st, color: 'var(--dim)'};
+                    badge.textContent = sm.text;
+                    badge.style.color = sm.color;
+                }
+                // 状态变终态 → 停轮询（不再有新回复）
+                if (['completed','withdrawn','rejected'].indexOf(st) >= 0) stopTicketPoll();
+            } catch (e) { /* 网络抖动 → 跳过本轮，下个周期再试 */ }
+        }, 3000);
+    }
+
+    function stopTicketPoll() {
+        if (ticketPollTimer) { clearInterval(ticketPollTimer); ticketPollTimer = null; }
     }
 
     function renderTicketCreate(el) {
@@ -4334,7 +4429,7 @@ if ($currentVersion !== $BUILD_VERSION) {
             let html = `<div class="card">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
                     <h2 style="margin:0">#${t.id} ${escHtml(t.title)}</h2>
-                    <span style="color:${s.color};font-size:13px">${s.text}</span>
+                    <span id="ticketStatusBadge" style="color:${s.color};font-size:13px">${s.text}</span>
                 </div>
                 <div style="display:flex;gap:16px;font-size:13px;color:var(--dim);margin-bottom:16px">
                     <span>${typeMap[t.type]||t.type}</span>
@@ -4357,26 +4452,8 @@ if ($currentVersion !== $BUILD_VERSION) {
                 </div>`;
             }
 
-            // 回复列表
-            html += `<div style="margin-bottom:16px"><div style="color:var(--dim);font-size:12px;margin-bottom:8px">💬 回复记录 (${t.replies ? t.replies.length : 0})</div>`;
-            if (t.replies && t.replies.length > 0) {
-                for (const r of t.replies) {
-                    const rDate = new Date(r.created_at * 1000).toLocaleString('zh-CN');
-                    const roleColors = {user:'var(--accent)',admin:'var(--red)',provider:'var(--green)'};
-                    const roleNames = {user:'玩家',admin:'管理员',provider:'服务商'};
-                    const bgColor = r.role === 'admin' ? 'rgba(248,81,73,0.08)' : r.role === 'provider' ? 'rgba(63,185,80,0.08)' : 'rgba(88,166,255,0.08)';
-                    html += `<div style="background:${bgColor};border-radius:8px;padding:12px 16px;margin-bottom:8px">
-                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-                            <span style="font-size:13px"><span style="color:${roleColors[r.role]||'var(--text)'};font-weight:600">${escHtml(r.sender)}</span> <span style="color:var(--dim);font-size:11px">(${roleNames[r.role]||r.role})</span></span>
-                            <span style="color:var(--dim);font-size:11px">${rDate}</span>
-                        </div>
-                        <div style="font-size:14px;line-height:1.6">${renderMarkdown(r.message)}</div>
-                    </div>`;
-                }
-            } else {
-                html += `<p style="color:var(--dim);font-size:13px">暂无回复</p>`;
-            }
-            html += `</div>`;
+            // 回复列表（容器加 id，供轮询局部刷新；渲染逻辑抽到 ticketRepliesHtml() 复用）
+            html += `<div style="margin-bottom:16px"><div style="color:var(--dim);font-size:12px;margin-bottom:8px">💬 回复记录 (${t.replies ? t.replies.length : 0})</div><div id="ticketRepliesBox">${ticketRepliesHtml(t.replies)}</div>`;
 
             // 回复框
             if (canReply) {
@@ -4388,7 +4465,7 @@ if ($currentVersion !== $BUILD_VERSION) {
 
             // 操作按钮
             html += `<div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button class="btn" onclick="ticketState.view='list';renderTicket(document.getElementById('content'))">← 返回列表</button>`;
+                <button class="btn" onclick="stopTicketPoll();ticketState.view='list';renderTicket(document.getElementById('content'))">← 返回列表</button>`;
             if (canReply) {
                 html += `<button class="btn btn-primary" onclick="submitTicketReply(${t.id})">发送回复</button>`;
             }
