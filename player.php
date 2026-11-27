@@ -3946,9 +3946,12 @@ if ($currentVersion !== $BUILD_VERSION) {
             const rDate = new Date(r.created_at * 1000).toLocaleString('zh-CN');
             const roleColors = {user:'var(--accent)',admin:'var(--red)',provider:'var(--green)'};
             const roleNames = {user:'玩家',admin:'管理员',provider:'服务商'};
-            // ★ GitHub 回推评论：sender 带 gh: 前缀 → 显示「GitHub」标识（不暴露回推者细节）
+            // ★ GitHub 回推评论：sender 带 gh: 前缀（保留前缀区分 GitHub 回复 vs PHP 回复）。
+            //   gh:{真实GitHub登录名}(如 gh:ypsdf1) → 显示 gh:ypsdf1；
+            //   gh:issue(GitHub 系统/Action 触发的 issue 关闭,无真实用户) → 显示「红名管理员」。
             const isGh = String(r.sender || '').indexOf('gh:') === 0;
-            const senderShow = isGh ? 'GitHub' : escHtml(r.sender);
+            const isGhIssue = isGh && String(r.sender) === 'gh:issue';
+            const senderShow = isGhIssue ? '红名管理员' : escHtml(r.sender);   // 保留 gh: 前缀原样显示
             const roleShow = isGh ? 'GitHub' : (roleNames[r.role] || r.role);
             const colorShow = isGh ? 'var(--accent)' : (roleColors[r.role] || 'var(--text)');
             const bgColor = r.role === 'admin' ? 'rgba(88,166,255,0.08)' : (r.role === 'provider' ? 'rgba(63,185,80,0.08)' : 'rgba(88,166,255,0.08)');
@@ -4640,30 +4643,43 @@ if ($currentVersion !== $BUILD_VERSION) {
         s = s.replace(/^###\s+(.+)$/gm, '<h4 style="margin:8px 0 4px;font-size:14px">$1</h4>');
         s = s.replace(/^##\s+(.+)$/gm, '<h3 style="margin:10px 0 6px;font-size:15px">$1</h3>');
         s = s.replace(/^#\s+(.+)$/gm, '<h2 style="margin:12px 0 8px;font-size:16px">$1</h2>');
-        // 5. 表格
+        // 5. 表格（★ 11/27 不规则渲染：对齐 GitHub 行为，未闭合/缺首尾| 也能渲染）
+        //   旧版 ^\|(.+)\|$ 强制要求行以 | 开头结尾 + 必须有 |---| 分隔行 → 玩家发
+        //   "|1|2 / |---|--- / |1|2"（尾行无|）或纯数据行表格都断掉。
+        //   现放宽：表格行 = 含至少一个 | 的行；分隔行 = 只含 |、-、:、空格的行；
+        //   单元格 split('|') 后去首尾空串（容错首尾缺 |）。
         let inTable = false;
         let tableHtml = '';
         let tLines = s.split('\n');
         let tResult = [];
+        const isTableLine = (ln) => ln.indexOf('|') >= 0;                       // 含 | 即候选表格行
+        const isSeparatorLine = (ln) => ln !== '' && ln.replace(/[|\-:\s]/g, '') === '';  // 只含 | - : 空格
+        const splitCells = (ln) => {
+            let t = ln.trim();
+            if (t.charAt(0) === '|') t = t.substring(1);   // 去首 |
+            if (t.charAt(t.length - 1) === '|') t = t.substring(0, t.length - 1);  // 去尾 |
+            return t.split('|').map(c => c.trim());
+        };
         for (let i = 0; i < tLines.length; i++) {
             let line = tLines[i].trim();
-            if (line.match(/^\|(.+)\|$/)) {
-                if (line.match(/^\|[\s\-:|]+\|$/)) { inTable = true; continue; }
-                if (!inTable && i + 1 < tLines.length && tLines[i+1].trim().match(/^\|[\s\-:|]+\|$/)) {
-                    inTable = true;
-                    let cells = line.replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+            if (isTableLine(line)) {
+                if (isSeparatorLine(line)) { inTable = true; continue; }  // 分隔行：标记表格中，跳过
+                if (!inTable && i + 1 < tLines.length && isSeparatorLine(tLines[i+1].trim())) {
+                    inTable = true;   // 表头行（下一行是分隔行）
+                    let cells = splitCells(line);
                     tableHtml = '<table style="border-collapse:collapse;width:100%;margin:8px 0;font-size:13px"><tr style="background:rgba(88,166,255,0.15)">';
                     for (let c of cells) tableHtml += '<th style="border:1px solid var(--border);padding:6px 10px;text-align:left">' + c + '</th>';
                     tableHtml += '</tr>';
                     continue;
                 }
                 if (inTable) {
-                    let cells = line.replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+                    let cells = splitCells(line);
                     tableHtml += '<tr>';
                     for (let c of cells) tableHtml += '<td style="border:1px solid var(--border);padding:6px 10px">' + c + '</td>';
                     tableHtml += '</tr>';
                     continue;
                 }
+                // 含 | 但既非表头(下非分隔)也非表格中 → 当普通行（避免单行误判成表格）
             }
             if (inTable && tableHtml) {
                 tableHtml += '</table>';

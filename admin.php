@@ -2486,7 +2486,7 @@ async function viewAdminTicket(id) {
         let html = `<div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
                 <h2 style="margin:0">#${t.id} ${escAdmHtml(t.title)}</h2>
-                <span style="color:${s.color};font-size:13px">${s.text}</span>
+                <span id="admTicketStatusBadge" style="color:${s.color};font-size:13px">${s.text}</span>
             </div>
             <div style="font-size:13px;color:var(--dim);margin-bottom:12px">
                 类型: ${typeMap[t.type]||t.type} | 提交者: ${escAdmHtml(t.requester)} | 处理人: ${t.assigned_to ? escAdmHtml(t.assigned_to) : '未分配'} | 时间: ${date}
@@ -2500,26 +2500,8 @@ async function viewAdminTicket(id) {
                 <div style="font-size:13px">${adminRenderMd(t.reject_reason)}</div></div>`;
         }
 
-        // 回复列表
-        html += `<div style="margin-bottom:12px"><div style="font-size:12px;color:var(--dim);margin-bottom:6px">💬 回复记录 (${t.replies ? t.replies.length : 0})</div>`;
-        if (t.replies && t.replies.length > 0) {
-            for (const r of t.replies) {
-                const rDate = new Date(r.created_at * 1000).toLocaleString('zh-CN');
-                const roleColors = {user:'var(--accent)',admin:'var(--red)',provider:'var(--green)'};
-                const roleNames = {user:'玩家',admin:'管理员',provider:'服务商'};
-                const bgColor = r.role === 'admin' ? 'rgba(248,81,73,0.08)' : r.role === 'provider' ? 'rgba(63,185,80,0.08)' : 'rgba(88,166,255,0.08)';
-                html += `<div style="background:${bgColor};border-radius:6px;padding:10px 14px;margin-bottom:6px">
-                    <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px">
-                        <span><b style="color:${roleColors[r.role]||'var(--text)'}">${escAdmHtml(r.sender)}</b> <span style="color:var(--dim)">(${roleNames[r.role]||r.role})</span></span>
-                        <span style="color:var(--dim)">${rDate}</span>
-                    </div>
-                    <div style="font-size:13px;line-height:1.6">${adminRenderMd(r.message)}</div>
-                </div>`;
-            }
-        } else {
-            html += `<p style="color:var(--dim);font-size:12px">暂无回复</p>`;
-        }
-        html += `</div>`;
+        // 回复列表（抽 adminTicketRepliesHtml() 复用，容器加 id 供轮询局部刷新）
+        html += `<div style="margin-bottom:12px"><div style="font-size:12px;color:var(--dim);margin-bottom:6px">💬 回复记录 (${t.replies ? t.replies.length : 0})</div><div id="admTicketRepliesBox">${adminTicketRepliesHtml(t.replies)}</div>`;
 
         // 操作区
         if (canOperate) {
@@ -2536,17 +2518,101 @@ async function viewAdminTicket(id) {
             </div>`;
         }
 
-        html += `<div style="margin-top:12px"><button class="btn" style="padding:5px 14px;font-size:12px" onclick="loadTicketList(document.getElementById('C'))">← 返回列表</button></div></div>`;
+        html += `<div style="margin-top:12px"><button class="btn" style="padding:5px 14px;font-size:12px" onclick="stopAdminTicketPoll();loadTicketList(document.getElementById('C'))">← 返回列表</button></div></div>`;
         c.innerHTML = html;
+        // ★ 三端互通：后台工单详情也启动 3s 轮询，用户端/GitHub 回推的回复即时展示（无需刷新）
+        startAdminTicketPoll(t.id);
     } catch (e) {
         c.innerHTML = `<div class="card"><p style="color:var(--red)">加载失败: ${e.message}</p></div>`;
     }
 }
 
+// ===== 后台工单详情实时互通（11/27 三端互通：用户端/GitHub 回推即时展示到后台）=====
+function adminTicketRepliesHtml(replies) {
+    if (!replies || replies.length === 0) return `<p style="color:var(--dim);font-size:12px">暂无回复</p>`;
+    let out = '';
+    for (const r of replies) {
+        const rDate = new Date(r.created_at * 1000).toLocaleString('zh-CN');
+        const roleColors = {user:'var(--accent)',admin:'var(--red)',provider:'var(--green)'};
+        const roleNames = {user:'玩家',admin:'管理员',provider:'服务商'};
+        // GitHub 回推：gh: 前缀保留（区分 GitHub 回复 vs PHP 回复）。
+        const senderStr = String(r.sender || '');
+        const isGhIssue = senderStr === 'gh:issue';
+        const senderShow = isGhIssue ? '红名管理员' : escAdmHtml(r.sender);
+        const isGh = senderStr.indexOf('gh:') === 0;
+        const roleShow = isGh ? 'GitHub' : (roleNames[r.role] || r.role);
+        const colorShow = isGh ? 'var(--accent)' : (roleColors[r.role] || 'var(--text)');
+        const bgColor = r.role === 'admin' ? 'rgba(88,166,255,0.08)' : (r.role === 'provider' ? 'rgba(63,185,80,0.08)' : 'rgba(88,166,255,0.08)');
+        out += `<div style="background:${bgColor};border-radius:6px;padding:10px 14px;margin-bottom:6px">
+            <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px">
+                <span><b style="color:${colorShow}">${senderShow}</b> <span style="color:var(--dim)">(${roleShow})</span></span>
+                <span style="color:var(--dim)">${rDate}</span>
+            </div>
+            <div style="font-size:13px;line-height:1.6">${adminRenderMd(r.message)}</div>
+        </div>`;
+    }
+    return out;
+}
+let adminTicketPollTimer = null;
+let adminTicketPollLastSig = '';
+let adminTicketPollLastStatus = '';
+function adminTicketRepliesSig(replies) {
+    if (!replies || replies.length === 0) return '0|0';
+    const last = replies[replies.length - 1];
+    return replies.length + '|' + (last.created_at || 0);
+}
+function startAdminTicketPoll(id) {
+    stopAdminTicketPoll();
+    adminTicketPollLastSig = '';
+    adminTicketPollLastStatus = '';
+    adminTicketPollTimer = setInterval(async () => {
+        try {
+            const url = new URL('api/ticket.php', location.href);
+            url.searchParams.set('action', 'detail');
+            url.searchParams.set('id', id);
+            url.searchParams.set('token', 'admin');
+            const res = await fetch(url, {credentials: 'same-origin'});
+            const data = await res.json();
+            if (!data.success || !data.data) return;
+            const t = data.data;
+            const sig = adminTicketRepliesSig(t.replies);
+            const st = String(t.status || '');
+            if (sig === adminTicketPollLastSig && st === adminTicketPollLastStatus) return;
+            adminTicketPollLastSig = sig;
+            adminTicketPollLastStatus = st;
+            const box = document.getElementById('admTicketRepliesBox');
+            if (box) {
+                box.innerHTML = adminTicketRepliesHtml(t.replies);
+                const cntEl = box.parentElement && box.parentElement.querySelector('div');
+                if (cntEl && /回复记录/.test(cntEl.textContent)) {
+                    cntEl.textContent = '💬 回复记录 (' + (t.replies ? t.replies.length : 0) + ')';
+                }
+                box.scrollTop = box.scrollHeight;
+            }
+            const badge = document.getElementById('admTicketStatusBadge');
+            if (badge) {
+                const statusMap = {submitted:{text:'⏳ 已提交',color:'var(--yellow)'},replied:{text:'💬 已回复',color:'var(--accent)'},completed:{text:'✅ 已完结',color:'var(--green)'},withdrawn:{text:'🔙 已撤销',color:'var(--dim)'},rejected:{text:'🚫 已驳回',color:'var(--red)'}};
+                const sm = statusMap[st] || {text: st, color: 'var(--dim)'};
+                badge.textContent = sm.text;
+                badge.style.color = sm.color;
+            }
+            if (['completed','withdrawn','rejected'].indexOf(st) >= 0) stopAdminTicketPoll();
+        } catch (e) { /* 网络抖动跳过本轮 */ }
+    }, 3000);
+}
+function stopAdminTicketPoll() {
+    if (adminTicketPollTimer) { clearInterval(adminTicketPollTimer); adminTicketPollTimer = null; }
+}
+
+let adminReplying = false;   // ★ 后台回复锁：防连点重复回复（同前端范式）
 async function adminReplyTicket(id) {
     const msg = document.getElementById('admTicketReply').value.trim();
     const errEl = document.getElementById('admTicketErr');
     if (!msg) { errEl.textContent = '请输入回复内容'; return; }
+    // 按钮锁：点一次即锁，后端返回（成功/失败）才解锁
+    const btn = document.querySelector('button[onclick="adminReplyTicket(' + id + ')"]');
+    if (adminReplying) { if (btn) btn.style.opacity = '0.5'; return; }
+    if (btn) { btn.disabled = true; btn.style.opacity = '0.6'; btn.textContent = '回复中…'; adminReplying = true; }
     try {
         const url = new URL('api/ticket.php', location.href);
         url.searchParams.set('action', 'admin_reply');
@@ -2554,9 +2620,11 @@ async function adminReplyTicket(id) {
         const res = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, credentials:'same-origin', body: JSON.stringify({message: msg})});
         const data = await res.json();
         if (data.success) { viewAdminTicket(id); } else { errEl.textContent = data.message; }
-    } catch (e) { errEl.textContent = '发送失败: ' + e.message; }
+    } catch (e) { errEl.textContent = '发送失败: ' + e.message; } finally {
+        adminReplying = false;
+        if (btn) { btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '💬 回复'; }
+    }
 }
-
 async function adminRejectTicket(id) {
     const reason = prompt('请输入驳回原因:');
     if (!reason) return;

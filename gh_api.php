@@ -503,12 +503,23 @@ function ghSyncLabel($ticketId, $action, $token) {
         }
         return $r['ok'];
     }
-    // 中间态：只摘互斥状态组（保留申诉状等非状态类）
-    foreach ($stateLabels as $sl) {
-        if ($sl === $target) continue;
-        if (in_array($sl, $existingNames, true)) {
-            ghApiRequest('DELETE', '/repos/' . $repo . '/issues/' . $issueNo . '/labels/' . rawurlencode($sl), null, $token);
+    // ★ 11/27 中间态只加不摘：管理员/用户回复打「处理中/已回复」时，
+    //   【只加目标标，不摘其它状态标】。旧版摘互斥状态组会和 GitHub Action 拉扯
+    //   （php 摘「已回复/待处理」→ Action 又加回 → php 再摘，截图反复 removed/added）。
+    //   终态（撤销/驳回/完结）仍走上面「摘全部 label」逻辑清场。
+    // ★ 11/27 已回复标有了就跳过：拉该 issue 当前挂的 label，若已含目标标（如「已回复」）则不重复 POST。
+    //   根治每轮回复机器人都摘了又贴「已回复」的噪音（截图 ypsdf1 removed + github-actions added 已回复）。
+    $issueNow2 = ghApiRequest('GET', '/repos/' . $repo . '/issues/' . $issueNo, null, $token);
+    $curNames = [];
+    if (!empty($issueNow2['ok']) && is_array($issueNow2['data']) && isset($issueNow2['data']['labels'])) {
+        foreach ($issueNow2['data']['labels'] as $cl2) {
+            $nm2 = (is_array($cl2) && isset($cl2['name'])) ? (string)$cl2['name'] : (string)$cl2;
+            if ($nm2 !== '') $curNames[] = $nm2;
         }
+    }
+    if (in_array($target, $curNames, true)) {
+        ghLog('label skip: target "' . $target . '" already on issue action=' . $action . ' issue=' . $issueNo);
+        return true;   // 已有目标标 → 无需再加，直接成功
     }
     // 2) 加目标 label
     $r = ghApiRequest('POST', '/repos/' . $repo . '/issues/' . $issueNo . '/labels', ['labels' => [$target]], $token);
