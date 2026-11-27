@@ -152,7 +152,42 @@ if ($code !== '') {
 
     // 写库：独立表 gh_auth_tokens（玩家名→GitHub access_token），不污染 web_tickets。
     //   工单表只留 gh_issue_number 一列（记录已同步的 issue 号），授权 token 单独存。
+    // ★ 15m44z：admin 分支 —— ?admin=1 发起的授权（state='admin'），token 写独立表 gh_admin_tokens，
+    //   供「后台管理员后台回复同步 GitHub」使用（与玩家 token 表隔离，后台不复用玩家身份）。
+    $isAdminAuth = ($player === 'admin');
     $db = getDB();
+    if ($isAdminAuth) {
+        // 管理员 GitHub 授权表：存 admin 的 token（gh_login 记授权账号），按 admin 唯一键 upsert
+        try {
+            $db->exec("CREATE TABLE IF NOT EXISTS gh_admin_tokens (
+                admin_key VARCHAR(500) PRIMARY KEY,
+                gh_login VARCHAR(500) DEFAULT '',
+                access_token TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )");
+        } catch (\Throwable $e) {}
+        $upsertOk = false;
+        try {
+            $stMy = $db->prepare("INSERT INTO gh_admin_tokens (admin_key, gh_login, access_token, updated_at)
+                                  VALUES ('admin', :l, :t, :now)
+                                  ON DUPLICATE KEY UPDATE
+                                    gh_login = VALUES(gh_login),
+                                    access_token = VALUES(access_token),
+                                    updated_at = VALUES(updated_at)");
+            $stMy->bindValue(':l', $ghUser, SQLITE3_TEXT);
+            $stMy->bindValue(':t', $accessToken, SQLITE3_TEXT);
+            $stMy->bindValue(':now', time(), SQLITE3_INTEGER);
+            $upsertOk = $stMy->execute() !== false;
+        } catch (\Throwable $e) { $upsertOk = false; }
+        if (!$upsertOk) {
+            try {
+                $db->exec("DELETE FROM gh_admin_tokens WHERE admin_key = 'admin'");
+                $db->exec("INSERT INTO gh_admin_tokens (admin_key, gh_login, access_token, updated_at)
+                           VALUES ('admin', '" . str_replace("'", "''", $ghUser) . "',
+                                   '" . str_replace("'", "''", $accessToken) . "', " . time() . ")");
+            } catch (\Throwable $e2) { /* 忽略，回跳仍成功 */ }
+        }
+    } else {
     try { $db->exec("ALTER TABLE web_tickets ADD COLUMN gh_issue_number TEXT DEFAULT ''"); } catch (\Throwable $e) {}
         // ★ 15m44w 修：双语法兼容 upsert —— 线上已切 MySQL(运行模式=mysql)，
         //   旧版只写 SQLite 语法 `ON CONFLICT(...) DO UPDATE`，MySQL 直接报 1064 被吞，
@@ -207,6 +242,7 @@ if ($code !== '') {
                                    '" . str_replace("'", "''", $accessToken) . "', " . time() . ")");
             } catch (\Throwable $e3) { /* 忽略，回跳仍成功 */ }
         }
+    } // end else (玩家授权写 gh_auth_tokens)
 
     // ★ 15m44z 续（19:59 根治）：OAuth 回调成功后写 fresh flag（短期 10min，按玩家名）
     //   gh_cfg 读到 flag → 免 /user 验活直接判有效，彻底避开 CF 边缘偶发 401 把刚授权的有效
@@ -217,9 +253,13 @@ if ($code !== '') {
         'player' => $player, 'ts' => time(), 'exp' => time() + 600,
     ]));
     @chmod($freshDir . '/' . md5($player) . '.json', 0600);
-    
-    // 回跳前端工单页，带成功标记
-    header('Location: ' . $baseSite . '/player.php?gh_ok=1&gh_user=' . urlencode($ghUser));
+
+    // 回跳：admin 授权 → admin.php?gh_admin_ok=1；玩家授权 → player.php?gh_ok=1
+    if ($isAdminAuth) {
+        header('Location: ' . $baseSite . '/admin.php?gh_admin_ok=1&gh_user=' . urlencode($ghUser));
+    } else {
+        header('Location: ' . $baseSite . '/player.php?gh_ok=1&gh_user=' . urlencode($ghUser));
+    }
     exit;
 }
 
@@ -242,6 +282,8 @@ if ($tk !== '') {
     }
 }
 if ($playerName === '' && isset($_GET['player'])) $playerName = trim((string)$_GET['player']);
+// ★ 15m44z：?admin=1 → 后台管理员授权，state 固定 'admin'（回调查此值写 gh_admin_tokens）
+if (isset($_GET['admin']) && $_GET['admin'] === '1') $playerName = 'admin';
 if ($playerName === '') $playerName = 'anon';
 $state = $playerName;
 

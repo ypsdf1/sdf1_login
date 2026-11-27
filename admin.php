@@ -2516,12 +2516,11 @@ async function viewAdminTicket(id) {
                     <input id="admAssignProvider" placeholder="服务商名" style="padding:5px 8px;border-radius:4px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px;width:120px">
                     <button class="btn" style="padding:5px 14px;font-size:12px;color:var(--green)" onclick="adminAssignTicket(${t.id})">📤 分配</button>
                 </div>
-                <!-- ★ 15m44y：后台复制前端 GitHub OAuth —— 提报玩家没授权 GitHub 时，
-                     管理员可在此帮该玩家走 gh_oauth.php?player={提单人} 授权（无需玩家 token）。
-                     授权后玩家/工单同步通道恢复。 -->
+                <!-- ★ 15m44z：后台管理员 GitHub 授权（独立 token 表 gh_admin_tokens，不复用玩家身份）。
+                     授权后后台回复同步 GitHub 用该管理员账号；未授权则走 appbot 机器人；都没有则隐藏/内置工单。 -->
                 <div style="display:flex;gap:8px;align-items:center;margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)">
-                    <button class="btn" style="padding:4px 12px;font-size:12px;color:var(--accent)" onclick="gotoGhOAuthAdmin('${escAdmHtml(t.requester)}')">🔗 帮玩家授权 GitHub</button>
-                    <span id="admGhHint" style="color:var(--dim);font-size:11px">回复同步 GitHub 优先级：玩家已授权 → appbot 机器人 → 提示授权/开匿名/切内置工单</span>
+                    <button class="btn" style="padding:4px 12px;font-size:12px;color:var(--accent)" onclick="gotoGhOAuthAdmin()">🔗 授权 GitHub（管理员）</button>
+                    <span id="admGhHint" style="color:var(--dim);font-size:11px">正在检测当前状态…</span>
                 </div>
                 <p id="admTicketErr" style="color:var(--red);font-size:12px;margin-top:6px"></p>
             </div>`;
@@ -2531,6 +2530,15 @@ async function viewAdminTicket(id) {
         c.innerHTML = html;
         // ★ 三端互通：后台工单详情也启动 3s 轮询，用户端/GitHub 回推的回复即时展示（无需刷新）
         startAdminTicketPoll(t.id);
+        // ★ 15m44z：检测后台 GitHub 同步当前状态（账号/机器人/隐藏），填充 admGhHint
+        detectGhAdminState();
+        // 管理员授权成功回跳（admin.php?gh_admin_ok=1）→ 刷新状态显示
+        if (location.search.indexOf('gh_admin_ok=1') > -1) {
+            const h = document.getElementById('admGhHint');
+            if (h) { h.textContent = '✅ 管理员 GitHub 授权成功，状态已更新'; h.style.color = 'var(--green)'; }
+            detectGhAdminState();
+            history.replaceState(null, '', location.pathname);  // 清掉 query，防重复触发
+        }
     } catch (e) {
         c.innerHTML = `<div class="card"><p style="color:var(--red)">加载失败: ${e.message}</p></div>`;
     }
@@ -2634,14 +2642,38 @@ function stopAdminTicketPoll() {
 }
 
 let adminReplying = false;   // ★ 后台回复锁：防连点重复回复（同前端范式）
-// ★ 15m44y：后台复制前端 GitHub OAuth —— 帮工单提报玩家走 gh_oauth.php?player=xxx 授权。
-//   gh_oauth.php 支持 ?player= 兜底（无需玩家 token），授权成功后 token 入 gh_auth_tokens，
-//   后台回复同步 GitHub 时 ghAdminBotToken 优先取该玩家 token。授权后回跳 player.php?gh_ok=1，
-//   管理员可关页返回。
-function gotoGhOAuthAdmin(playerName) {
-    if (!playerName) { alert('该工单无提单人，无法授权'); return; }
-    const url = 'api/gh_oauth.php?player=' + encodeURIComponent(playerName);
-    window.open(url, '_blank');   // 新标签授权，不离开后台
+// ★ 15m44z：后台管理员 GitHub 授权 —— 走 gh_oauth.php?admin=1，token 入独立表 gh_admin_tokens。
+//   不复用玩家身份（后台是管理员角色）。授权成功回跳 admin.php?gh_admin_ok=1。
+function gotoGhOAuthAdmin() {
+    if (!confirm('将以管理员身份授权 GitHub（用于后台回复同步到 issue，与玩家身份隔离）。继续？')) return;
+    window.open('api/gh_oauth.php?admin=1', '_blank');   // 新标签授权，不离开后台
+}
+// ★ 15m44z：检测后台 GitHub 同步「当前状态」，更新 admGhHint 文本：
+//   用哪个 GitHub 账号（管理员 token）/ 用哪个机器人（caoyuan-server）/ 隐藏（内置工单不走 GitHub issue）
+async function detectGhAdminState() {
+    const hint = document.getElementById('admGhHint');
+    if (!hint) return;
+    try {
+        const url = new URL('api/ticket.php', location.href);
+        url.searchParams.set('action', 'gh_state');
+        const res = await fetch(url, {credentials: 'same-origin'});
+        const d = await res.json();
+        const s = (d.data && d.data.state) ? d.data.state : '';
+        const acct = (d.data && d.data.account) ? d.data.account : '';
+        if (s === 'admin_token') {
+            hint.textContent = '当前状态：使用 GitHub 账号「' + acct + '」（管理员授权）';
+            hint.style.color = 'var(--green)';
+        } else if (s === 'appbot') {
+            hint.textContent = '当前状态：使用机器人「caoyuan-server」（appbot）';
+            hint.style.color = 'var(--accent)';
+        } else {
+            hint.textContent = '当前状态：隐藏（内置工单，不走 GitHub issue）';
+            hint.style.color = 'var(--dim)';
+        }
+    } catch (e) {
+        hint.textContent = '当前状态：检测失败（' + e.message + '）';
+        hint.style.color = 'var(--dim)';
+    }
 }
 async function adminReplyTicket(id) {
     const msg = document.getElementById('admTicketReply').value.trim();

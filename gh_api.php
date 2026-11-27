@@ -125,30 +125,22 @@ function ghAppBotReady() {
 }
 
 /**
- * ★ 15m44y（用户定调·优先级重排）：管理员后台回复同步 GitHub 的 token 选择。
- *   优先级链路（用户原话）：
- *     ① 该工单提报玩家【有生效的 GitHub 用户 token】→ 用该用户身份提交（更像真实 GitHub 回复），
- *        但正文仍走 adminAnon 匿名标记，不写提单人名字（身份=用户账号，措辞=管理员回复）。
- *     ② 没有 → appbot installation token（caoyuan-server bot 兜底代发）。
+ * ★ 15m44z（用户定调·优先级重排）：管理员后台回复同步 GitHub 的 token 选择。
+ *   优先级链路：
+ *     ① 后台管理员单独授权的 GitHub token（gh_admin_tokens 表）→ 用该账号身份提交；
+ *     ② 没有 → appbot installation token（caoyuan-server bot 兜底代发）；
  *     ③ 都没有 → 返回 ''（ticketAdminReply 捕获后提示：开匿名开关 / 先授权 GitHub / 切内置工单模式）。
- *   取「提报玩家最近一次授权的 token」（gh_auth_tokens 按 updated_at DESC），前端 token 保活机制
- *   会持续续期它，故取最新即有效。
+ *   不再借用提报玩家身份（后台是管理员角色，与玩家隔离）。
  */
 function ghAdminBotToken($ticketId) {
     $db = getDB();
-    // ① 提报玩家的有效 GitHub 用户 token
+    // ① 后台管理员授权的 GitHub 用户 token（gh_admin_tokens 独立表）
     try {
-        $st = $db->prepare("SELECT requester FROM web_tickets WHERE id = :id LIMIT 1");
-        $st->bindValue(':id', (int)$ticketId, SQLITE3_INTEGER);
-        $tRow = $st->execute()->fetchArray(SQLITE3_ASSOC);
-        $req = $tRow ? (string)($tRow['requester'] ?? '') : '';
-        if ($req !== '') {
-            $stT = $db->prepare("SELECT access_token FROM gh_auth_tokens WHERE player_name = :p AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
-            $stT->bindValue(':p', $req, SQLITE3_TEXT);
-            $uRow = $stT->execute()->fetchArray(SQLITE3_ASSOC);
-            if ($uRow && !empty($uRow['access_token'])) {
-                return (string)$uRow['access_token'];
-            }
+        $stA = $db->prepare("SELECT access_token FROM gh_admin_tokens WHERE admin_key = :k AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
+        $stA->bindValue(':k', 'admin', SQLITE3_TEXT);
+        $aRow = $stA->execute()->fetchArray(SQLITE3_ASSOC);
+        if ($aRow && !empty($aRow['access_token'])) {
+            return (string)$aRow['access_token'];
         }
     } catch (\Throwable $e) { /* 表未建 → 走 appbot */ }
     // ② appbot installation token（兜底）

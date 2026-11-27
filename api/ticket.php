@@ -46,6 +46,7 @@ switch ($action) {
     // ===== 管理员端 =====
     case 'list_all':   ticketListAll(); break;
     case 'admin_reply': ticketAdminReply(); break;
+    case 'gh_state':   ticketGhState(); break;
     case 'reject':     ticketReject(); break;
     case 'assign':     ticketAssign(); break;
     case 'admin_create': ticketAdminCreate(); break;
@@ -1087,6 +1088,31 @@ function ticketListAll() {
     }
 }
 
+// ★ 15m44z：后台管理员 GitHub 同步「当前状态」检测（供 admin.php admGhHint 显示用哪个账号/机器人/隐藏）
+//   优先级与 ghAdminBotToken 一致：① 管理员 token（gh_admin_tokens）② appbot ③ 隐藏
+function ticketGhState() {
+    requireAdmin();
+    $state = 'hidden';
+    $account = '';
+    $db = getDB();
+    // ① 管理员独立授权的 GitHub token
+    try {
+        $stA = $db->prepare("SELECT access_token, gh_login FROM gh_admin_tokens WHERE admin_key = :k AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
+        $stA->bindValue(':k', 'admin', SQLITE3_TEXT);
+        $aRow = $stA->execute()->fetchArray(SQLITE3_ASSOC);
+        if ($aRow && !empty($aRow['access_token'])) {
+            $state = 'admin_token';
+            $account = (string)($aRow['gh_login'] ?: 'admin');
+        }
+    } catch (\Throwable $e) { /* 表未建 → 走 appbot */ }
+    // ② appbot
+    if ($state === 'hidden' && function_exists('ghAppBotReady') && ghAppBotReady()) {
+        $state = 'appbot';
+    }
+    // ③ hidden（内置工单不走 GitHub issue）
+    success(['state' => $state, 'account' => $account]);
+}
+
 function ticketAdminReply() {
     requireAdmin();
     $id = (int)getParam('id', 0);
@@ -1140,11 +1166,11 @@ function ticketAdminReply() {
         }
     } catch (\Throwable $ignored) { $ghSyncOk = false; $ghLabel = false; }
 
-    // ③ 无可用 token（玩家未授权 + appbot 不可用）→ PHP 回复仍成功入库，仅提示同步通道缺失
+    // ③ 无可用 token（管理员未授权 + appbot 不可用）→ PHP 回复仍成功入库，仅提示同步通道缺失
     if ($ghNoToken) {
         success(
             ['gh_synced' => false, 'gh_label' => false, 'gh_no_token' => true],
-            '回复已保存，但 GitHub 同步通道不可用：请玩家先在工单表单开「匿名模式」开关授权机器人，或先授权 GitHub；也可临时切内置工单模式（免 GitHub 授权）'
+            '回复已保存，但 GitHub 同步通道不可用：请管理员点「授权 GitHub（管理员）」授权；或确认 appbot 机器人可用；也可临时切内置工单模式（免 GitHub 授权）'
         );
     }
     success(['gh_synced' => (bool)$ghSyncOk, 'gh_label' => (bool)$ghLabel], '回复成功');
