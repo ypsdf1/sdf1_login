@@ -2502,6 +2502,8 @@ async function viewAdminTicket(id) {
 
         // 回复列表（抽 adminTicketRepliesHtml() 复用，容器加 id 供轮询局部刷新）
         html += `<div style="margin-bottom:12px"><div style="font-size:12px;color:var(--dim);margin-bottom:6px">💬 回复记录 (${t.replies ? t.replies.length : 0})</div><div id="admTicketRepliesBox">${adminTicketRepliesHtml(t.replies)}</div>`;
+        // 轮询心跳：肉眼可见「自动更新中·最后同步时间」，轮询活着则时间戳持续刷新（去「冷启动歇菜」疑虑）
+        html += `<div id="admTicketPollHeartbeat" style="font-size:11px;color:var(--dim);margin-top:6px">🔄 轮询已启动，3 秒自动同步…</div>`;
 
         // 操作区
         if (canOperate) {
@@ -2536,9 +2538,11 @@ function adminTicketRepliesHtml(replies) {
         const roleColors = {user:'var(--accent)',admin:'var(--red)',provider:'var(--green)'};
         const roleNames = {user:'玩家',admin:'管理员',provider:'服务商'};
         // GitHub 回推：gh: 前缀保留（区分 GitHub 回复 vs PHP 回复）。
+        //   gh:{真实登录名}(gh:github-actions[bot]/gh:ypsdf1) → 原样显示，action 就是 action；
+        //   gh:issue(仅 webhook 关单事件,无真实作者) → 「GitHub 系统」（去神秘化）。
         const senderStr = String(r.sender || '');
         const isGhIssue = senderStr === 'gh:issue';
-        const senderShow = isGhIssue ? '红名管理员' : escAdmHtml(r.sender);
+        const senderShow = isGhIssue ? 'GitHub 系统' : escAdmHtml(r.sender);
         const isGh = senderStr.indexOf('gh:') === 0;
         const roleShow = isGh ? 'GitHub' : (roleNames[r.role] || r.role);
         const colorShow = isGh ? 'var(--accent)' : (roleColors[r.role] || 'var(--text)');
@@ -2580,9 +2584,20 @@ function startAdminTicketPoll(id) {
             if (sig === adminTicketPollLastSig && st === adminTicketPollLastStatus) return;
             adminTicketPollLastSig = sig;
             adminTicketPollLastStatus = st;
+            // ★ 渲染隔离：adminTicketRepliesHtml 若因某条 reply 异常抛错，不能静默吞（旧 bug：
+            //   整轮 catch 吞掉 → DOM 停在旧条数 → 「冷启动歇菜必须刷新」）。
+            //   现把渲染单独 try，失败时退化为逐条纯文本渲染，保证新回复一定刷进来。
+            let html = '';
+            try { html = adminTicketRepliesHtml(t.replies); }
+            catch (renderErr) {
+                html = (t.replies || []).map(function(r){
+                    const ts = new Date((r.created_at||0)*1000).toLocaleString('zh-CN');
+                    return '<div style="padding:8px;border-bottom:1px solid var(--border);font-size:12px"><b>'+escAdmHtml(r.sender||'')+'</b> <span style="color:var(--dim)">'+ts+'</span><br>'+escAdmHtml(r.message||'')+'</div>';
+                }).join('');
+            }
             const box = document.getElementById('admTicketRepliesBox');
             if (box) {
-                box.innerHTML = adminTicketRepliesHtml(t.replies);
+                box.innerHTML = html;
                 const cntEl = box.parentElement && box.parentElement.querySelector('div');
                 if (cntEl && /回复记录/.test(cntEl.textContent)) {
                     cntEl.textContent = '💬 回复记录 (' + (t.replies ? t.replies.length : 0) + ')';
@@ -2596,6 +2611,9 @@ function startAdminTicketPoll(id) {
                 badge.textContent = sm.text;
                 badge.style.color = sm.color;
             }
+            // 心跳指示：肉眼可见轮询活着（每轮拉到新数据更新一次时间戳）
+            const hb = document.getElementById('admTicketPollHeartbeat');
+            if (hb) hb.textContent = '🔄 自动更新中 · 最后同步 ' + new Date().toLocaleTimeString('zh-CN');
             // ★ 15m44w 续5（用户定调）：工单详情页【持续轮询不歇菜】。
             //   旧逻辑终态(completed/withdrawn/rejected)即 stopAdminTicketPoll，导致
             //   打开已是终态的工单刷新一次就停、且终态后 GitHub 再评论也拉不回。

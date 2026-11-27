@@ -3947,11 +3947,11 @@ if ($currentVersion !== $BUILD_VERSION) {
             const roleColors = {user:'var(--accent)',admin:'var(--red)',provider:'var(--green)'};
             const roleNames = {user:'玩家',admin:'管理员',provider:'服务商'};
             // ★ GitHub 回推评论：sender 带 gh: 前缀（保留前缀区分 GitHub 回复 vs PHP 回复）。
-            //   gh:{真实GitHub登录名}(如 gh:ypsdf1) → 显示 gh:ypsdf1；
-            //   gh:issue(GitHub 系统/Action 触发的 issue 关闭,无真实用户) → 显示「红名管理员」。
+            //   gh:{真实GitHub登录名}(如 gh:ypsdf1 / gh:github-actions[bot]) → 原样显示，action 就是 action；
+            //   gh:issue(仅 webhook 关单事件,无真实作者) → 显示「GitHub 系统」（去神秘化，不叫「红名管理员」）。
             const isGh = String(r.sender || '').indexOf('gh:') === 0;
             const isGhIssue = isGh && String(r.sender) === 'gh:issue';
-            const senderShow = isGhIssue ? '红名管理员' : escHtml(r.sender);   // 保留 gh: 前缀原样显示
+            const senderShow = isGhIssue ? 'GitHub 系统' : escHtml(r.sender);   // 保留 gh: 前缀原样显示
             const roleShow = isGh ? 'GitHub' : (roleNames[r.role] || r.role);
             const colorShow = isGh ? 'var(--accent)' : (roleColors[r.role] || 'var(--text)');
             const bgColor = r.role === 'admin' ? 'rgba(88,166,255,0.08)' : (r.role === 'provider' ? 'rgba(63,185,80,0.08)' : 'rgba(88,166,255,0.08)');
