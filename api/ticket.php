@@ -720,6 +720,10 @@ function ticketCreate() {
     $wantAnon = (isset($_GET['anon']) && trim((string)$_GET['anon']) === '1');
     $ghToken = ghTicketToken($player, $wantAnon);
     $ghSyncOk = ghSyncCreate($ticketId, $player, $title, $description, $images, $ghToken);
+    // ★ 11/27 建单→打「待处理」标（img.json 刚建单键）；非阻塞，失败不影响工单入库
+    try {
+        if ($ghSyncOk) ghSyncLabel($ticketId, 'create', $ghToken);
+    } catch (\Throwable $ignored) {}
 
     success(['id' => $ticketId, 'images' => $images, 'gh_synced' => (bool)$ghSyncOk], '工单提交成功');
 }

@@ -443,9 +443,10 @@ function ghSyncLabel($ticketId, $action, $token) {
     //           | 'rejected'→驳回 | 'completed'→正常关单
     $map = (isset($cfg['gh_label_map']) && is_array($cfg['gh_label_map'])) ? $cfg['gh_label_map'] : [];
     $actionKeyMap = [
+        'create'      => '刚建单',
         'withdraw'    => '撤销',
         'user_reply'  => '已回复',
-        'admin_reply' => '处理中',
+        'admin_reply' => '已回复',   // ★ 11/27 对齐 img.json：img.json tag 分类无「处理中」，回复=已回复态
         'rejected'    => '驳回',
         'completed'   => '正常关单',
     ];
@@ -453,12 +454,12 @@ function ghSyncLabel($ticketId, $action, $token) {
     $target = (isset($map[$key]) && $map[$key] !== '') ? $map[$key] : '';
     if ($target === '') {
         // 未配置该动作映射 → 用默认中文 label 名兜底
-        $defaultMap = ['撤销'=>'已撤销','已回复'=>'已回复','处理中'=>'处理中','驳回'=>'已驳回','正常关单'=>'已完成'];
+        $defaultMap = ['刚建单'=>'待处理','撤销'=>'已撤销','已回复'=>'已回复','处理中'=>'已回复','驳回'=>'已驳回','正常关单'=>'已完成'];
         $target = isset($defaultMap[$key]) ? $defaultMap[$key] : '';
     }
     if ($target === '') return false;
     // 状态类 label 白名单（中间态互斥组 + 终态兜底），非状态类（申诉状等）中间态保留
-    $stateLabels = ['待处理', '处理中', '已回复', '已完成', '已驳回', '已撤销'];
+    $stateLabels = ['待处理', '已回复', '已完成', '已驳回', '已撤销'];
     // ★ 15m44w 续4：终态动作（撤销/驳回/完结）= 摘【该 issue 当前挂的全部 label】只留目标标
     //   （用户定调"摘掉其它标"——比旧版只摘 stateLabels 白名单更彻底，自定义标签也摘掉）；
     //   中间态动作（回复/处理中）仍只摘互斥的状态组，保留申诉状等非状态类标签。
@@ -503,12 +504,15 @@ function ghSyncLabel($ticketId, $action, $token) {
         }
         return $r['ok'];
     }
-    // ★ 11/27 中间态只加不摘：管理员/用户回复打「处理中/已回复」时，
-    //   【只加目标标，不摘其它状态标】。旧版摘互斥状态组会和 GitHub Action 拉扯
-    //   （php 摘「已回复/待处理」→ Action 又加回 → php 再摘，截图反复 removed/added）。
+    // ★ 11/27 中间态（回复）标签规则（按 img.json tag 分类）：
+    //   有回复 → 摘「待处理」（初始态标）+ 打「已回复」标；目标标已挂则跳过。
+    //   【只摘「待处理」这一个初始态标，不摘其它】——避免和 GitHub Action 拉扯（一个删一个加）。
     //   终态（撤销/驳回/完结）仍走上面「摘全部 label」逻辑清场。
-    // ★ 11/27 已回复标有了就跳过：拉该 issue 当前挂的 label，若已含目标标（如「已回复」）则不重复 POST。
-    //   根治每轮回复机器人都摘了又贴「已回复」的噪音（截图 ypsdf1 removed + github-actions added 已回复）。
+    // 1) 摘「待处理」（仅当目标标是回复类时，工单已离开初始态）
+    if (in_array($target, ['已回复'], true) && in_array('待处理', $existingNames, true)) {
+        ghApiRequest('DELETE', '/repos/' . $repo . '/issues/' . $issueNo . '/labels/' . rawurlencode('待处理'), null, $token);
+    }
+    // 2) 有目标标就跳过：拉该 issue 当前挂的 label，已含目标标则不重复 POST
     $issueNow2 = ghApiRequest('GET', '/repos/' . $repo . '/issues/' . $issueNo, null, $token);
     $curNames = [];
     if (!empty($issueNow2['ok']) && is_array($issueNow2['data']) && isset($issueNow2['data']['labels'])) {
@@ -519,9 +523,9 @@ function ghSyncLabel($ticketId, $action, $token) {
     }
     if (in_array($target, $curNames, true)) {
         ghLog('label skip: target "' . $target . '" already on issue action=' . $action . ' issue=' . $issueNo);
-        return true;   // 已有目标标 → 无需再加，直接成功
+        return true;
     }
-    // 2) 加目标 label
+    // 3) 加目标 label
     $r = ghApiRequest('POST', '/repos/' . $repo . '/issues/' . $issueNo . '/labels', ['labels' => [$target]], $token);
     if (!$r['ok']) {
         ghLog('label add failed action=' . $action . ' target=' . $target . ': ' . $r['msg']);
