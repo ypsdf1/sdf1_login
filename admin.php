@@ -2631,18 +2631,23 @@ async function adminReplyTicket(id) {
     const msg = document.getElementById('admTicketReply').value.trim();
     const errEl = document.getElementById('admTicketErr');
     if (!msg) { errEl.textContent = '请输入回复内容'; return; }
-    // 按钮锁：点一次即锁，后端返回（成功/失败）才解锁
+    // 按钮锁：点一次即锁。成功→延迟 1.5s 解锁防连点；失败→立即解锁允许重发
+    //（★ 15m44w 续7：旧版 finally 无条件解锁，成功重渲染后玩家/管理员再点会重复发送）
     const btn = document.querySelector('button[onclick="adminReplyTicket(' + id + ')"]');
     if (adminReplying) { if (btn) btn.style.opacity = '0.5'; return; }
     if (btn) { btn.disabled = true; btn.style.opacity = '0.6'; btn.textContent = '回复中…'; adminReplying = true; }
+    let ok = false;
     try {
         const url = new URL('api/ticket.php', location.href);
         url.searchParams.set('action', 'admin_reply');
         url.searchParams.set('id', id);
         const res = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, credentials:'same-origin', body: JSON.stringify({message: msg})});
         const data = await res.json();
-        if (data.success) { viewAdminTicket(id); } else { errEl.textContent = data.message; }
-    } catch (e) { errEl.textContent = '发送失败: ' + e.message; } finally {
+        if (data.success) { ok = true; viewAdminTicket(id); } else { errEl.textContent = data.message; }
+    } catch (e) { errEl.textContent = '发送失败: ' + e.message; }
+    if (ok) {
+        setTimeout(function(){ adminReplying = false; }, 1500);
+    } else {
         adminReplying = false;
         if (btn) { btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '💬 回复'; }
     }

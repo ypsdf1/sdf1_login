@@ -4013,8 +4013,28 @@ if ($currentVersion !== $BUILD_VERSION) {
                     badge.textContent = sm.text;
                     badge.style.color = sm.color;
                 }
-                // 状态变终态 → 停轮询（不再有新回复）
-                if (['completed','withdrawn','rejected'].indexOf(st) >= 0) stopTicketPoll();
+                // ★ 15m44w 续7（用户定调·#43 实锤）：状态变终态 → 锁死回复能力。
+                //   旧 bug：初始渲染 canReply 正确，但轮询只刷回复列表+badge，不重判 canReply，
+                //   玩家发「确认关单」把工单推终态后，旧的输入框/发送按钮还留在 DOM，
+                //   玩家又能连发第二条「确认关单」（#43 两条 14:48:45 + 14:49:03）。
+                //   现改：终态时移除回复输入框/发送按钮/撤销按钮，物理锁死。
+                const isClosedSt = ['completed','withdrawn','rejected'].indexOf(st) >= 0;
+                if (isClosedSt) {
+                    const msgBox = document.getElementById('ticketReplyMsg');
+                    if (msgBox) {
+                        const ta = msgBox.parentElement && msgBox.parentElement.parentElement;
+                        if (ta) {
+                            // 移除输入框容器 + 发送/撤销按钮（终态工单不该再回复）
+                            const sendBtn = document.querySelector('button[onclick="submitTicketReply(' + t.id + ')"]');
+                            const wdBtn = document.querySelector('button[onclick="withdrawTicket(' + t.id + ')"]');
+                            if (sendBtn) sendBtn.remove();
+                            if (wdBtn) wdBtn.remove();
+                            ta.style.display = 'none';
+                        }
+                    }
+                }
+                // ★ 15m44w 续5：前端工单详情【持续轮询不歇菜】，仅点「返回列表」才停。
+                //   与后台一致：终态工单若 GitHub 侧再评论也能拉回展示。
             } catch (e) { /* 网络抖动 → 跳过本轮，下个周期再试 */ }
         }, 3000);
     }
@@ -4486,8 +4506,9 @@ if ($currentVersion !== $BUILD_VERSION) {
     async function submitTicketReply(id) {
         const msg = document.getElementById('ticketReplyMsg').value.trim();
         const errEl = document.getElementById('ticketReplyError');
-        // ★ 15m44y: 回复按钮锁 —— 跟报单同范式，点一次即锁，后端超时/报错才解锁。
-        //   防 CF 卡顿期间用户"以为没反应"连点 → 重复回复。按钮按工单 id 定位。
+        // ★ 15m44y + 续7（用户实锤·连点漏发）：回复按钮锁。
+        //   旧 bug：finally 无条件 `ticketState.replying=false` 解锁，成功渲染后玩家再点又能发
+        //   → 同一非终态工单连点两次产生重复回复。现改为【成功后保持锁 1.5s 防抖，失败才立即解锁】。
         const btn = document.querySelector('button[onclick="submitTicketReply(' + id + ')"]');
         if (ticketState.replying) {
             if (btn) btn.style.opacity = '0.5';
@@ -4500,6 +4521,7 @@ if ($currentVersion !== $BUILD_VERSION) {
             btn.textContent = '发送中…';
             ticketState.replying = true;
         }
+        let ok = false;
         try {
             const url = new URL(API + 'ticket.php', location.href);
             url.searchParams.set('action', 'reply');
@@ -4512,16 +4534,22 @@ if ($currentVersion !== $BUILD_VERSION) {
             });
             const data = await res.json();
             if (data.success) {
+                ok = true;
                 renderTicket(document.getElementById('content'));
             } else {
                 errEl.textContent = data.message;
             }
         } catch (e) {
             errEl.textContent = '发送失败: ' + e.message;
-        } finally {
-            // 成功（重新渲染）/后端报错/超时都解锁，允许下次再回
+        }
+        if (ok) {
+            // 成功：渲染后旧按钮已不存在，延迟解锁防连点（期间再点被 4512 行 replying 拦住）
+            setTimeout(function(){ ticketState.replying = false; }, 1500);
+        } else {
+            // 失败/超时/后端报错：立即解锁，允许玩家重发
             ticketState.replying = false;
-            if (btn) { btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '发送回复'; }
+            const b2 = document.querySelector('button[onclick="submitTicketReply(' + id + ')"]');
+            if (b2) { b2.disabled = false; b2.style.opacity = '1'; b2.textContent = '发送回复'; }
         }
     }
 

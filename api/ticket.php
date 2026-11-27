@@ -861,11 +861,28 @@ function ticketReply() {
     $ticket = $stmt->execute()->fetchArray(SQLITE3_ASSOC);
     if (!$ticket) error('工单不存在');
     if ($ticket['requester'] !== $player) error('只能回复自己的工单');
-    if (in_array($ticket['status'], ['withdrawn', 'rejected'])) error('该工单已关闭，无法回复');
+    // ★ 15m44w 续7（#43 实锤）：终态(completed/withdrawn/rejected)一律禁止玩家再回复。
+    //   旧逻辑只拦 withdrawn/rejected 漏了 completed → 玩家在已完结工单连发「确认关单」
+    //   (两条 14:48:45+14:49:03)，且下方会把 status 强行改回 replied → 终态复活 → 反复拉扯。
+    if (in_array($ticket['status'], ['withdrawn', 'rejected', 'completed'])) error('该工单已关闭，无法回复');
     
     $now = time();
     $db->exec('BEGIN IMMEDIATE');
     try {
+        // ★ 15m44w 续7（用户实锤·前端锁误解锁连点）：后端兜底去重。
+        //   前端「回复」按钮点一次即锁，但页面跳转/重渲染会把锁误解锁，玩家连点两次
+        //   相同内容 → 后端若不校验会产生重复回复。此处：同玩家对同工单【最近 5s 内
+        //   完全相同内容】的回复丢弃（幂等），正常不同内容不受影响。
+        $dup = $db->prepare("SELECT COUNT(*) FROM web_ticket_replies WHERE ticket_id = :id AND sender = :s AND role = 'user' AND message = :m AND created_at > :t0");
+        $dup->bindValue(':id', $id, SQLITE3_INTEGER);
+        $dup->bindValue(':s', $player, SQLITE3_TEXT);
+        $dup->bindValue(':m', $message, SQLITE3_TEXT);
+        $dup->bindValue(':t0', $now - 5, SQLITE3_INTEGER);
+        $dupCnt = (int)$dup->execute()->fetchSingle();
+        if ($dupCnt > 0) {
+            $db->exec('ROLLBACK');
+            error('回复已提交，请勿重复发送');
+        }
         // 插入回复
         $stmt = $db->prepare("INSERT INTO web_ticket_replies (ticket_id, sender, role, message, created_at) VALUES (:tid, :sender, 'user', :msg, :now)");
         $stmt->bindValue(':tid', $id, SQLITE3_INTEGER);
