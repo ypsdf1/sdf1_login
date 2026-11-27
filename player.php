@@ -3923,9 +3923,6 @@ if ($currentVersion !== $BUILD_VERSION) {
             }
             html += `</div>`;
             el.innerHTML = html;
-            // ★ 实时互通：打开工单详情即启动 3s 轮询，拉最新 replies+状态，无需手动刷新。
-            //   管理员后台回复 / 服务商回复 / GitHub issue 评论(gh_webhook 回推) 都能即时展示。
-            startTicketPoll(t.id);
         } catch (e) {
             el.innerHTML = `<div class="card"><h2>📋 工单系统</h2><p style="color:var(--red)">加载失败: ${e.message}</p></div>`;
         }
@@ -4475,6 +4472,9 @@ if ($currentVersion !== $BUILD_VERSION) {
             html += `</div></div>`;
 
             el.innerHTML = html;
+            // ★ 实时互通：打开工单详情即启动 3s 轮询，拉最新 replies+状态，无需手动刷新。
+            //   管理员后台回复 / 服务商回复 / GitHub issue 评论(gh_webhook 回推) 都能即时展示。
+            startTicketPoll(t.id);
         } catch (e) {
             el.innerHTML = `<div class="card"><p style="color:var(--red)">加载失败: ${e.message}</p><button class="btn" onclick="ticketState.view='list';renderTicket(document.getElementById('content'))">返回</button></div>`;
         }
