@@ -125,6 +125,21 @@ function ghAppBotReady() {
 }
 
 /**
+ * ★ 15m44x（用户定调）：管理员后台回复同步 GitHub 时【固定走 appbot 身份】，不暴露提单人。
+ *   优先级：① appbot installation token（ghs_，caoyuan-server bot 身份，最理想）
+ *           ② appbot 不可用 → 回退该工单提报玩家的 token（ghTicketTokenByTicket 老逻辑）。
+ *   返回 token 字符串（'' = 拿不到，ghSyncReply 会跳过同步，不影响 PHP 侧回复入库）。
+ */
+function ghAdminBotToken($ticketId) {
+    if (function_exists('ghAppBotReady') && ghAppBotReady()) {
+        $tk = ghAppInstallationToken();
+        if ($tk !== '') return $tk;
+    }
+    // 回退：提报玩家 token（保留老逻辑，避免 appbot 未配置时完全失同步）
+    return ghTicketTokenByTicket($ticketId);
+}
+
+/**
  * GitHub REST 底层请求。
  * @return ['ok'=>bool,'status'=>int,'msg'=>string,'data'=>mixed]
  */
@@ -321,7 +336,7 @@ function ghSyncCreate($ticketId, $player, $title, $description, $images = [], $t
  *   bot 建的单 → 评论不写提单人名字（匿名工单，提单信息只记 PHP 后台）；
  *   实名单     → 评论带 [玩家名] 角色标记（提单人是本人，公开无妨）。
  */
-function ghSyncReply($ticketId, $message, $token, $sender) {
+function ghSyncReply($ticketId, $message, $token, $sender, $adminAnon = false) {
     $cfg = ghGetCfg();
     if (!$cfg['gh_enabled']) return false;
     if ($token === '') return false;
@@ -357,7 +372,11 @@ function ghSyncReply($ticketId, $message, $token, $sender) {
     // 构造评论正文
     // ★ 15m45：标签 [工单#id]( [玩家名]) 后强制换两行再贴正文，避免 markdown 把
     //   标签与正文挤在同一行导致后续代码块/JSON 等被解析不完整。
-    if ($isAnonComment) {
+    if ($adminAnon) {
+        // ★ 15m44x（用户定调）：管理员后台回复 → 【任何时候都不写提单人身份】，固定 appbot
+        //   （caoyuan-server bot）代发，正文只写工单前缀 + 「来自服务器管理员的回复」标记 + 正文。
+        $body = GH_TICKET_PREFIX . $ticketId . '][服务器管理员]' . "\n\n" . '> **来自服务器管理员的回复**' . "\n\n" . $message;
+    } elseif ($isAnonComment) {
         // 匿名单：只写工单 ID 前缀 + 正文，不写提单人名字
         $body = GH_TICKET_PREFIX . $ticketId . ']' . "\n\n" . $message;
     } else {

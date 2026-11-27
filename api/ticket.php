@@ -1124,12 +1124,15 @@ function ticketAdminReply() {
         error('回复失败');
     }
 
-    // 15m44o: 管理员回复 → 同步 GitHub issue 评论（用提报玩家的 token；非阻塞）
-    // 15m44s 新功能：管理员回单 → 打「处理中」label
+    // 15m44o: 管理员回复 → 同步 GitHub issue 评论（非阻塞）
+    // ★ 15m44x（用户定调）：后台【保持实名，但传 GitHub 时不暴露提单人】——
+    //   固定用 appbot（caoyuan-server bot）身份代发，正文标「来自管理员的回复」，
+    //   不写提报玩家名字。appbot 不可用时回退玩家 token（仍走 adminAnon 匿名标记）。
+    // 15m44s 新功能：管理员回单 → 打「已回复」label
     $ghSyncOk = false; $ghLabel = false;
     try {
-        $tk = ghTicketTokenByTicket($id);
-        $ghSyncOk = ghSyncReply($id, $message, $tk, 'admin');
+        $tk = ghAdminBotToken($id);
+        $ghSyncOk = ghSyncReply($id, $message, $tk, 'admin', true);
         $ghLabel = ghSyncLabel($id, 'admin_reply', $tk);
     } catch (\Throwable $ignored) { $ghSyncOk = false; $ghLabel = false; }
 
