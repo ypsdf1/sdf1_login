@@ -563,14 +563,22 @@ function ghHandleWebhook($payload, $event) {
     }
     $ticketId = (int)$row['id'];
     $status = (string)$row['status'];
+    $isClosedTicket = in_array($status, ['completed', 'withdrawn', 'rejected'], true);
 
-    // 已关闭的 PHP 工单不再回写
-    if (in_array($status, ['completed', 'withdrawn', 'rejected'], true)) {
-        // 但「关闭」事件可以提示：GitHub 侧也关了
-        if ($event === 'issues' && isset($issue['state']) && $issue['state'] === 'closed') {
-            ghLog('issue closed on GH for closed ticket #' . $ticketId);
+    // ★ 15m44w 续5（用户定调）：终态工单【仍允许 GitHub 新评论回推】，只是不再复活工单状态。
+    //   旧逻辑终态一律 return false，导致工单撤销/完结/驳回后玩家在 GitHub 再评论，PHP 拉不到。
+    //   现改为：终态工单收到 issue_comment → 照常入库为补充回复（status 保持终态不变）；
+    //     终态工单收到 issues 关/开事件 → 跳过（已处理过终态，不重复联动）。
+    if ($isClosedTicket) {
+        if ($event === 'issue_comment') {
+            // 落到下方 issue_comment 分支正常回推，但不执行「status='replied'」的复活 UPDATE
+        } else {
+            // 关闭/重开事件对已终态工单无意义
+            if ($event === 'issues' && isset($issue['state']) && $issue['state'] === 'closed') {
+                ghLog('issue closed on GH for closed ticket #' . $ticketId);
+            }
+            return false;
         }
-        return false;
     }
 
     if ($event === 'issue_comment' && isset($payload['comment']) && is_array($payload['comment'])) {
@@ -590,10 +598,20 @@ function ghHandleWebhook($payload, $event) {
             $ins->bindValue(':msg', $text, SQLITE3_TEXT);
             $ins->bindValue(':now', $now, SQLITE3_INTEGER);
             $ins->execute();
-            $upd = $db->prepare("UPDATE web_tickets SET status = 'replied', updated_at = :now WHERE id = :id");
-            $upd->bindValue(':now', $now, SQLITE3_INTEGER);
-            $upd->bindValue(':id', $ticketId, SQLITE3_INTEGER);
-            $upd->execute();
+            // 非终态工单才复活为 replied；终态工单保留原状态（仅记补充回复）
+            if (!$isClosedTicket) {
+                $upd = $db->prepare("UPDATE web_tickets SET status = 'replied', updated_at = :now WHERE id = :id");
+                $upd->bindValue(':now', $now, SQLITE3_INTEGER);
+                $upd->bindValue(':id', $ticketId, SQLITE3_INTEGER);
+                $upd->execute();
+            } else {
+                // 终态补充回复：只 bump updated_at 让后台轮询能感知到新内容（status 不动）
+                $upd = $db->prepare("UPDATE web_tickets SET updated_at = :now WHERE id = :id");
+                $upd->bindValue(':now', $now, SQLITE3_INTEGER);
+                $upd->bindValue(':id', $ticketId, SQLITE3_INTEGER);
+                $upd->execute();
+                ghLog('closed ticket #'.$ticketId.' got GH supplement comment (status kept '.$status.')');
+            }
         } catch (\Throwable $e) {
             ghLog('webhook insert reply: ' . $e->getMessage());
             return false;
@@ -601,11 +619,11 @@ function ghHandleWebhook($payload, $event) {
         return true;
     }
 
-    // issue 关闭事件：GitHub 侧关闭 issue → 按 state_reason + label 联动 PHP 状态
-    //   15m44s：done(completed)→已完结；not planned(not_planned)→已驳回；其它/无 reason 默认已完结
-    //   ★ 15m44w 续4（用户定调）：closed-done(state_reason=completed/done) 且 label 含「已撤销」
-    //     → PHP 工单撤销(withdrawn)。撤销场景：PHP 撤销工单时关 issue 贴「已撤销」标，
-    //     GitHub 侧该 issue 后续被关(done)且挂着已撤销标 → 回推 PHP 撤销工单，保持两边一致。
+    // issue 关闭事件：GitHub 侧关闭 issue → 按【标签优先、reason 兜底】联动 PHP 状态
+    //   ★ 15m44w 续5（用户定调·截图实锤 issue#41）：标签=关单端真实意图，优先级高于 reason。
+    //     已撤销标→withdrawn（不论 reason，not_planned 也撤销）；
+    //     已驳回标 或 not_planned→rejected；其它 done/无 reason→completed。
+    //   任何一端都能操作关单：玩家/管理员在 GitHub 关 issue，PHP 按标签回推对应终态。
     if ($event === 'issues' && isset($issue['state']) && $issue['state'] === 'closed') {
         $reason = isset($issue['state_reason']) ? (string)$issue['state_reason'] : '';
         // 15m44w 续4：done + 已撤销 label → withdrawn
@@ -618,18 +636,28 @@ function ghHandleWebhook($payload, $event) {
             }
         }
         $isWithdrawLabel = in_array('已撤销', $issueLabels, true);
-        if ($isWithdrawLabel && in_array($reason, ['completed', 'done', ''], true)) {
+        $isRejectLabel = in_array('已驳回', $issueLabels, true);
+        // ★ 15m44w 续5（用户定调·截图实锤 issue#41）：撤销/驳回【以标签为准】，
+        //   优先级高于 reason。玩家在 GitHub 发「确认关单」后 bot 打「已撤销」标 +
+        //   closed as not_planned → 本意是撤销，旧逻辑因 not_planned 一律打 rejected，
+        //   把撤销单误标成驳回。现改：挂「已撤销」→withdrawn；否则挂「已驳回」/not_planned→rejected；
+        //   否则 done/无 reason→completed。任何一端都能操作关单，标签=该端真实意图。
+        if ($isWithdrawLabel) {
             $phpStatus = 'withdrawn';
+        } elseif ($isRejectLabel || $reason === 'not_planned') {
+            $phpStatus = 'rejected';
         } else {
-            // 用户定调：done(completed)=已完结；not planned(not_planned)=已驳回；其它/无 reason 默认已完结
-            $phpStatus = ($reason === 'not_planned') ? 'rejected' : 'completed';
+            $phpStatus = 'completed';
         }
         $now = time();
-        $closeMsg = ($phpStatus === 'rejected')
-            ? '🔒 GitHub issue #' . $issueNo . ' 已关闭（not planned）→ 工单标记为已驳回'
-            : (($phpStatus === 'withdrawn')
-                ? '↩️ GitHub issue #' . $issueNo . ' 已关闭（done）且标签「已撤销」→ 工单标记为已撤销'
-                : '🔒 GitHub issue #' . $issueNo . ' 已关闭（done）→ 工单标记为已完结');
+        // 关单提示：按最终 PHP 状态 + 触发标签措辞，让管理员后台一眼看懂联动结果
+        if ($phpStatus === 'withdrawn') {
+            $closeMsg = '↩️ GitHub issue #' . $issueNo . ' 已关闭，标签「已撤销」→ 工单标记为已撤销';
+        } elseif ($phpStatus === 'rejected') {
+            $closeMsg = '🔒 GitHub issue #' . $issueNo . ' 已关闭（' . ($isRejectLabel ? '标签「已驳回」' : 'not planned') . '）→ 工单标记为已驳回';
+        } else {
+            $closeMsg = '✅ GitHub issue #' . $issueNo . ' 已关闭（done）→ 工单标记为已完结';
+        }
         try {
             $ins = $db->prepare("INSERT INTO web_ticket_replies (ticket_id, sender, role, message, created_at) VALUES (:tid, 'gh:issue', 'admin', :msg, :now)");
             $ins->bindValue(':tid', $ticketId, SQLITE3_INTEGER);

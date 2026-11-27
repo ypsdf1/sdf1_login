@@ -2596,7 +2596,11 @@ function startAdminTicketPoll(id) {
                 badge.textContent = sm.text;
                 badge.style.color = sm.color;
             }
-            if (['completed','withdrawn','rejected'].indexOf(st) >= 0) stopAdminTicketPoll();
+            // ★ 15m44w 续5（用户定调）：工单详情页【持续轮询不歇菜】。
+            //   旧逻辑终态(completed/withdrawn/rejected)即 stopAdminTicketPoll，导致
+            //   打开已是终态的工单刷新一次就停、且终态后 GitHub 再评论也拉不回。
+            //   现改为：无论何种状态都持续轮询，仅用户点「返回列表」才 stopAdminTicketPoll。
+            //   任何一端（PHP 后台回复 / GitHub 新评论）的更新都会被下一轮拉进来刷新。
         } catch (e) { /* 网络抖动跳过本轮 */ }
     }, 3000);
 }
