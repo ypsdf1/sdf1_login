@@ -626,6 +626,16 @@ function ghHandleWebhook($payload, $event) {
         $comment = $payload['comment'];
         $text = isset($comment['body']) ? (string)$comment['body'] : '';
         $author = isset($comment['user']['login']) ? (string)$comment['user']['login'] : 'gh_user';
+        // ★ 15m44z 修：过滤 action bot 写进 issue 评论的内部标记（定时关单/确认的 PENDING_TS
+        //   等隐藏注释 <!-- PENDING_TS:... -->），避免回推到 PHP 工单正文暴露给玩家。
+        //   剥掉所有 <!-- ... --> HTML 注释标记（工单正文不含内部标记），并清理残留空行。
+        $text = preg_replace('/<!--.*?-->/s', '', $text);
+        $text = preg_replace('/^[ 	]+|[ 	]+$/m', '', $text);
+        // 剥完注释若正文为空（该评论纯粹是内部标记）→ 不入 PHP，跳过
+        if (trim($text) === '') {
+            ghLog('skip comment: only internal markers (PENDING_TS etc.) on ticket #' . $ticketId);
+            return false;
+        }
         // 防循环：带 [工单# 前缀 = PHP 推过去的，跳过
         if (strpos($text, GH_TICKET_PREFIX) === 0) {
             ghLog('skip self-pushed comment on ticket #' . $ticketId);
