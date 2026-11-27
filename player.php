@@ -4013,26 +4013,10 @@ if ($currentVersion !== $BUILD_VERSION) {
                     badge.textContent = sm.text;
                     badge.style.color = sm.color;
                 }
-                // ★ 15m44w 续7（用户定调·#43 实锤）：状态变终态 → 锁死回复能力。
-                //   旧 bug：初始渲染 canReply 正确，但轮询只刷回复列表+badge，不重判 canReply，
-                //   玩家发「确认关单」把工单推终态后，旧的输入框/发送按钮还留在 DOM，
-                //   玩家又能连发第二条「确认关单」（#43 两条 14:48:45 + 14:49:03）。
-                //   现改：终态时移除回复输入框/发送按钮/撤销按钮，物理锁死。
-                const isClosedSt = ['completed','withdrawn','rejected'].indexOf(st) >= 0;
-                if (isClosedSt) {
-                    const msgBox = document.getElementById('ticketReplyMsg');
-                    if (msgBox) {
-                        const ta = msgBox.parentElement && msgBox.parentElement.parentElement;
-                        if (ta) {
-                            // 移除输入框容器 + 发送/撤销按钮（终态工单不该再回复）
-                            const sendBtn = document.querySelector('button[onclick="submitTicketReply(' + t.id + ')"]');
-                            const wdBtn = document.querySelector('button[onclick="withdrawTicket(' + t.id + ')"]');
-                            if (sendBtn) sendBtn.remove();
-                            if (wdBtn) wdBtn.remove();
-                            ta.style.display = 'none';
-                        }
-                    }
-                }
+                // ★ 15m44w 续9（纠正续7 过度移除）：终态【不再移除任何按钮】。
+                //   续7 曾在此移除发送/撤销按钮+隐藏容器，结果把整个操作区（含「← 返回列表」）
+                //   也藏了，玩家卡在工单详情出不去。回复能力锁死本就交给后端（终态 reply 已
+                //   拦死 + 5s 幂等去重），前端轮询阶段无需再动 DOM 按钮。仅保留 badge/回复列表刷新。
                 // ★ 15m44w 续5：前端工单详情【持续轮询不歇菜】，仅点「返回列表」才停。
                 //   与后台一致：终态工单若 GitHub 侧再评论也能拉回展示。
             } catch (e) { /* 网络抖动 → 跳过本轮，下个周期再试 */ }
