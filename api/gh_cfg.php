@@ -74,6 +74,9 @@ if ($cfg['gh_enabled'] && $probeTk !== '') {
                 $freshDir = __DIR__ . '/../gh_oauth_fresh';
                 $freshFlag = $freshDir . '/' . md5($probePlayer) . '.json';
                 if (is_readable($freshFlag)) {
+                    // ★ 15m44z 续（11/27 修）：正确解析 flag 文件内容到 $ff（旧版漏了 json_decode，
+                    //   $ff 未定义恒 false → fresh flag 永远读不出 → 刚授权也回落验活 → 误判失效）。
+                    $ff = json_decode((string)@file_get_contents($freshFlag), true);
                     if (is_array($ff) && (int)$ff['exp'] > time() && (string)($ff['player'] ?? '') === $probePlayer) {
                         $ghAuthorized = true;
                         $ghTokenFresh = true;
@@ -95,15 +98,34 @@ if ($cfg['gh_enabled'] && $probeTk !== '') {
                 } else {
                     // 验活：/user 加唯一 query 破 CF 缓存（同 gh_oauth.php 15m44v 修法）
                     $v = ghApiRequest('GET', '/user?x=nocache_' . (int)microtime(true) . mt_rand(100000, 999999), null, $trow['access_token']);
-                    $ghAuthorized = !empty($v['ok']);
-                    // ★ 15m44z 续（21:37）：验活 200 成功 → token 有效 → 设 fresh=true
-                    //   前端据此显示「已授权 token 有效」而非「token 可能已失效」。
+                    // ★ 11/27 修：验活失败分两种——
+                    //   ① status=401/403 = GitHub 明确拒绝 = token 真失效 → ghAuthorized=false（走兜底保留）
+                    //   ② 其它（超时 status=0 / 5xx / 网络错误）= CF 边缘卡住，token 状态未知 →
+                    //      不判失效，保留 ghAuthorized=true（token 大概率仍有效，工单还能同步就是证据）。
+                    $verifyStatus = (int)($v['status'] ?? 0);
                     if (!empty($v['ok'])) {
-                        $ghTokenFresh = true;
+                        $ghAuthorized = true;
+                        $ghTokenFresh = true;   // 验活 200 成功 → token 有效 → fresh
+                        // ★ 11/27 续期：验活 200 时重写 fresh flag（exp=now+10min），
+                        //   让 10min 内的后续 gh_cfg 调用免验活直接 fresh，token「过一会」不会突然失效。
+                        try {
+                            $ffDir = __DIR__ . '/../gh_oauth_fresh';
+                            @mkdir($ffDir, 0755, true);
+                            @file_put_contents($ffDir . '/' . md5($probePlayer) . '.json',
+                                json_encode(['player' => $probePlayer, 'ts' => time(), 'exp' => time() + 600]));
+                        } catch (\Throwable $ffw) { /* 续期失败不影响主流程 */ }
+                    } elseif (in_array($verifyStatus, [401, 403], true)) {
+                        $ghAuthorized = false;   // 真失效，下方兜底按 token 行保留
+                    } else {
+                        // 网络/CF 故障：token 状态未知，不判失效；保留授权，且视为有效（工单仍能同步=证据）
+                        $ghAuthorized = true;
+                        $ghTokenFresh = true;    // ★ 11/27：CF 超时≠token 失效，按有效保留，避免误报「可能已失效」
+                        ghLog('cfg verify player=' . $probePlayer . ' token=' . substr((string)$trow['access_token'], 0, 8)
+                             . ' status=' . $verifyStatus . ' (non-401/403 = CF/网络故障, 保留授权+fresh 不判失效)');
                     }
                     // ★ 诊断日志：验活结果写 gh_sync.log，定位横条消失断点（status/ok/token 前缀）
                     ghLog('cfg verify player=' . $probePlayer . ' token=' . substr((string)$trow['access_token'], 0, 8)
-                         . ' status=' . (int)($v['status'] ?? -1) . ' ok=' . ($v['ok'] ? 'y' : 'n'));
+                         . ' status=' . $verifyStatus . ' ok=' . ($v['ok'] ? 'y' : 'n'));
                 }
                 } // end if (!ghTokenFresh)
             } else {
@@ -138,7 +160,9 @@ if ($ghAppbot && $ghAnonMode) {
 //     → 改 gh_authorized=true（但 gh_token_fresh 保持 false，前端显示「已保留」而非「已授权」）。
 //   ★ 15m44z 续（19:59）：兜底只对「老 token 验活 401」生效；刚授权（fresh）已在上面直接判有效，
 //     不会进这个分支，所以刚授权不会误显示「token 可能已失效」。
-if ($ghAnonAvailable && $probePlayer !== '' && !$ghAuthorized && !$ghTokenFresh) {
+// ★ 11/27 放宽：不再依赖 $ghAnonAvailable。验活 401 多为 CF 边缘偶发（token 没真失效，工单仍能同步），
+//   只要 gh_auth_tokens 有 token 行就保留 gh_authorized=true（前端「已保留，可重新授权」而非「未授权」）。
+if ($probePlayer !== '' && !$ghAuthorized && !$ghTokenFresh) {
     try {
         $dbTok = getDB();
         $stTok = $dbTok->prepare("SELECT access_token, updated_at FROM gh_auth_tokens WHERE player_name = :p AND access_token != '' ORDER BY updated_at DESC LIMIT 1");

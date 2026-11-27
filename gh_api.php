@@ -355,12 +355,14 @@ function ghSyncReply($ticketId, $message, $token, $sender) {
         $isAnonComment = (strpos((string)$token, 'ghs_') === 0);
     }
     // 构造评论正文
+    // ★ 15m45：标签 [工单#id]( [玩家名]) 后强制换两行再贴正文，避免 markdown 把
+    //   标签与正文挤在同一行导致后续代码块/JSON 等被解析不完整。
     if ($isAnonComment) {
         // 匿名单：只写工单 ID 前缀 + 正文，不写提单人名字
-        $body = GH_TICKET_PREFIX . $ticketId . '] ' . $message;
+        $body = GH_TICKET_PREFIX . $ticketId . ']' . "\n\n" . $message;
     } else {
         // 实名单：写 [工单#id][玩家名] 角色标记
-        $body = GH_TICKET_PREFIX . $ticketId . '][' . $sender . '] ' . $message;
+        $body = GH_TICKET_PREFIX . $ticketId . '][' . $sender . ']' . "\n\n" . $message;
     }
     $r = ghApiRequest('POST', '/repos/' . $repo . '/issues/' . $issueNo . '/comments', ['body' => $body], $token);
     if (!$r['ok']) ghLog('issue comment failed: ' . $r['msg']);
