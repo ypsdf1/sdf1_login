@@ -4591,6 +4591,9 @@ if ($currentVersion !== $BUILD_VERSION) {
         text = text.replace(/\r/g, '');
         try {
         let s = escHtml(text);
+        // ★ 15m44z 修：描述/回复里手写的 <br>（被 escHtml 转义成 &lt;br&gt;）还原成换行，
+        //   避免显示成字面 "<br>"；同时让「# 标题<br>下一段」正确切成「标题 + 空行」。
+        s = s.replace(/&lt;br\/?&gt;/gi, '\n');
         // 1. 代码块提取保护
         let cbs = [];
         s = s.replace(/```(\w*)\n?([\s\S]*?)```/g, function(m, lang, code) {
