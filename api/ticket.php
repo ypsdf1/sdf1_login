@@ -873,12 +873,15 @@ function ticketReply() {
         //   前端「回复」按钮点一次即锁，但页面跳转/重渲染会把锁误解锁，玩家连点两次
         //   相同内容 → 后端若不校验会产生重复回复。此处：同玩家对同工单【最近 5s 内
         //   完全相同内容】的回复丢弃（幂等），正常不同内容不受影响。
-        $dup = $db->prepare("SELECT COUNT(*) FROM web_ticket_replies WHERE ticket_id = :id AND sender = :s AND role = 'user' AND message = :m AND created_at > :t0");
+        $dup = $db->prepare("SELECT COUNT(*) AS cnt FROM web_ticket_replies WHERE ticket_id = :id AND sender = :s AND role = 'user' AND message = :m AND created_at > :t0");
         $dup->bindValue(':id', $id, SQLITE3_INTEGER);
         $dup->bindValue(':s', $player, SQLITE3_TEXT);
         $dup->bindValue(':m', $message, SQLITE3_TEXT);
         $dup->bindValue(':t0', $now - 5, SQLITE3_INTEGER);
-        $dupCnt = (int)$dup->execute()->fetchSingle();
+        // ★ 线上双库路由(SdfDbRouter)走 MySQL 时 SdfMySqlResult 只实现 fetchArray、未实现
+        //   fetchSingle，故去重计数一律用 fetchArray 取第一行第一列（跨 SQLite/MySQL 通用）。
+        $dupRow = $dup->execute()->fetchArray(SQLITE3_ASSOC);
+        $dupCnt = $dupRow ? (int)(isset($dupRow['cnt']) ? $dupRow['cnt'] : array_values($dupRow)[0]) : 0;
         if ($dupCnt > 0) {
             $db->exec('ROLLBACK');
             error('回复已提交，请勿重复发送');
