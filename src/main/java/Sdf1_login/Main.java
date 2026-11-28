@@ -2701,6 +2701,8 @@ public class Main extends JavaPlugin
         //   保持「先恢复背包、再发菜单雪球」原顺序）
         restoreInventory(p, () -> giveMenuSnowball(p));
         p.sendMessage("§a[Sdf1_login] §f您已自动登录！");
+        // ★ 第三方绑定提示：登录后告知玩家可用 /mslogin 绑定微软/GitHub/Gitee 账户
+        p.sendMessage("§7[提示] §f/mslogin §7可绑定 §a微软§7/§aGitHub§7/§aGitee §7账户，换设备一键还原装备");
         if (welcome != null) welcome.onLogin(p);
         // ★ 未绑定邮箱：登录后提示（聊天 + actionbar 15秒）
         remindEmailBindIfNeeded(p);
