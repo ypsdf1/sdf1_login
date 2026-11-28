@@ -10574,14 +10574,21 @@ public class Main extends JavaPlugin
             Player p = (Player) sender;
             String msPname = p.getName();
             // ★ 连字符单 token（如 bind-github）必须在「带不带参数」判断之前归一化：
-            //   点击菜单/手敲 /mslogin bind-github → args=["bind-github"]（单 token），
-            //   若不先拆，args.length=1 会提前落到菜单分支，bind 永远不触发。
-            //   拆成 [mslogin, bind, github] 后 args.length=3，下方分支才接得住。
-            if (args.length >= 2 && args[1].toLowerCase().contains("-")) {
-                String _first = args[1].toLowerCase();
+            //   手敲 /mslogin bind-github → args=["bind-github"]（单 token，length=1）。
+            //   旧版条件 args.length>=2 漏掉了单 token，bind 永远落到菜单分支不触发。
+            //   拆成 [mslogin, bind, github] 后 length=3，下方 bind/unbind/status 才接得住。
+            if (args.length >= 1 && args[0].toLowerCase().contains("-")) {
+                String _first = args[0].toLowerCase();
                 String _act = _first.substring(0, _first.indexOf('-'));
                 String _tgt = _first.substring(_first.indexOf('-') + 1);
-                args = new String[] { args[0], _act, _tgt };
+                if (args.length == 1) {
+                    args = new String[] { "mslogin", _act, _tgt };
+                } else {
+                    // 理论上不会到（args[0] 是命令名，不可能带连字符），兜底保持原样
+                    args = new String[] { args[0], _act, _tgt,
+                            args.length > 2 ? args[2] : "",
+                            args.length > 3 ? args[3] : "" };
+                }
             }
             // 不带参数 → 菜单
             if (args.length < 2) {
@@ -10612,7 +10619,12 @@ public class Main extends JavaPlugin
             }
             String msSub = args[1].toLowerCase();
             if (msSub.equals("bind")) {
+                // ★ 探针(分发层)：绑定入口一进入就吱声，一锤定音分清「没登录被拦」还是「进了分支但后续静默」
+                getLogger().info("[mslogin绑定-探针] 进入 bind 分支 player=" + msPname
+                        + " loggedIn.contains=" + loggedIn.contains(msPname)
+                        + " 会话数=" + (webManager != null ? "webManager就绪" : "webManager为null"));
                 if (!loggedIn.contains(msPname)) {
+                    getLogger().info("[mslogin绑定-探针] 拦截: 玩家 " + msPname + " 未通过 loggedIn 登录态检查 → 提示先 /l 登录");
                     p.sendMessage("§c请先 §e/l <密码> §c登录，再执行 /mslogin bind");
                     return true;
                 }
