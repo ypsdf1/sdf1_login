@@ -12,7 +12,7 @@
  * 单独 FTP 上传到 /plugin/img.json，不经 git）。account.json 里的
  * "gitee oauth" 段是参考真值，部署时由运维同步到 img.json。
  *
- * 回调地址：https://caoyuan.ypshidifu.cn/api/gitee_oauth.php?action=callback
+ * 回调地址：https://caoyuan.ypshidifu.cn/plugin/api/gitee_oauth.php?action=callback
  *   （需在 Gitee OAuth 应用配置中注册为「重定向 URL」）
  */
 
@@ -194,7 +194,7 @@ if ($action !== 'callback' && $creds === null) {
 
 $db = getDb();
 ensureTable($db);
-$callbackUrl = 'https://caoyuan.ypshidifu.cn/api/gitee_oauth.php?action=callback';
+$callbackUrl = 'https://caoyuan.ypshidifu.cn/plugin/api/gitee_oauth.php?action=callback';
 
 switch ($action) {
     case 'create_session':
@@ -325,7 +325,7 @@ switch ($action) {
         $st->execute([$sessionId]);
         $row = $st->fetch(PDO::FETCH_ASSOC);
         if (!$row) error('会话不存在', 404);
-        if ((int)$row['status'] !== 0 && $row['status'] === 'pending' && time() > (int)$row['expires_at']) {
+        if ($row['status'] === 'pending' && (int)$row['expires_at'] > 0 && time() > (int)$row['expires_at']) {
             $db->prepare("UPDATE mc_auth_sessions SET status='expired' WHERE session_id=?")->execute([$sessionId]);
             $row['status'] = 'expired';
         }
