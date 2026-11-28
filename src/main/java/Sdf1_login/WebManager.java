@@ -8109,7 +8109,12 @@ public class WebManager {
                             plugin.getLogger().info("[正版验证] 验证失败/过期: " + playerName + " -> " + status);
                             Bukkit.getScheduler().runTask(plugin, () -> {
                                 if (player.isOnline()) {
-                                    player.sendMessage("§c验证" + ("expired".equals(status) ? "已过期" : "失败") + "，请重新发起验证");
+                                    if ("expired".equals(status)) {
+                                    player.sendMessage("§c验证链接已过期，请重新发起正版验证");
+                                } else {
+                                    player.sendMessage("§c未通过正版验证（账号可能未购买 Minecraft 或网络异常）");
+                                    player.sendMessage("§7已绑定你的微软账号，可改用 §f/login <密码> §7手动登录");
+                                }
                                 }
                             });
                             minecraftAuthSessions.remove(playerName);
