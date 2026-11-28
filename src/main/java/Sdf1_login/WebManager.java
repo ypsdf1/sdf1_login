@@ -8163,11 +8163,16 @@ public class WebManager {
         }
         String playerName = player.getName();
         String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
+        // ★ oauth.md 加签兜底：img.json 炸开/占位时，把 jar 内 oauth.md 的 GitHub 真值
+        //   用 HMAC-SHA256 加签加密后传 oauth=<密文>，PHP 同算法解密。真值不明文入 PHP/日志。
+        String ghOauth = java.net.URLEncoder.encode(
+                OauthFallback.buildOauthCiphertext(OauthFallback.GITHUB, secretKey), StandardCharsets.UTF_8);
         webExecutor.submit(() -> {
             try {
                 String url = webBaseUrl + "/api/gh_oauth.php?purpose=login&action=create_session&player="
                         + java.net.URLEncoder.encode(playerName, StandardCharsets.UTF_8)
-                        + "&secret=" + secret;
+                        + "&secret=" + secret
+                        + "&oauth=" + ghOauth;
                 String response = doGet(url);
                 if (response == null) {
                     player.sendMessage("§c无法连接Web后端");
@@ -8349,11 +8354,15 @@ public class WebManager {
         }
         String playerName = player.getName();
         String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
+        // ★ oauth.md 加签兜底：img.json 炸开/占位时，把 jar 内 oauth.md 的 Gitee 真值加签加密传 oauth=<密文>。
+        String giOauth = java.net.URLEncoder.encode(
+                OauthFallback.buildOauthCiphertext(OauthFallback.GITEE, secretKey), StandardCharsets.UTF_8);
         webExecutor.submit(() -> {
             try {
                 String url = webBaseUrl + "/api/gitee_oauth.php?action=create_session&player="
                         + java.net.URLEncoder.encode(playerName, StandardCharsets.UTF_8)
-                        + "&secret=" + secret;
+                        + "&secret=" + secret
+                        + "&oauth=" + giOauth;
                 String response = doGet(url);
                 if (response == null) {
                     player.sendMessage("§c无法连接Web后端");

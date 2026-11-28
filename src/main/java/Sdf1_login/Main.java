@@ -10573,23 +10573,42 @@ public class Main extends JavaPlugin
             }
             Player p = (Player) sender;
             String msPname = p.getName();
+            // ★ 连字符单 token（如 bind-github）必须在「带不带参数」判断之前归一化：
+            //   点击菜单/手敲 /mslogin bind-github → args=["bind-github"]（单 token），
+            //   若不先拆，args.length=1 会提前落到菜单分支，bind 永远不触发。
+            //   拆成 [mslogin, bind, github] 后 args.length=3，下方分支才接得住。
+            if (args.length >= 2 && args[1].toLowerCase().contains("-")) {
+                String _first = args[1].toLowerCase();
+                String _act = _first.substring(0, _first.indexOf('-'));
+                String _tgt = _first.substring(_first.indexOf('-') + 1);
+                args = new String[] { args[0], _act, _tgt };
+            }
             // 不带参数 → 菜单
             if (args.length < 2) {
                 p.sendMessage(net.kyori.adventure.text.Component.text("\n§6§l═══════ 第三方登录管理器 ═══════\n"));
                 p.sendMessage(net.kyori.adventure.text.Component.text("§7把游戏账号绑定到第三方平台，换设备也能一键还原装备。"));
                 p.sendMessage(net.kyori.adventure.text.Component.empty());
-                p.sendMessage(loginClickableAction("🔗", "绑定 微软", "/mslogin bind ms"));
-                p.sendMessage(loginClickableAction("🐱", "绑定 GitHub", "/mslogin bind github"));
-                p.sendMessage(loginClickableAction("🐧", "绑定 Gitee", "/mslogin bind gitee"));
+                p.sendMessage(loginClickableAction("🔗", "绑定 微软", "/mslogin bind-ms"));
+                p.sendMessage(loginClickableAction("🐱", "绑定 GitHub", "/mslogin bind-github"));
+                p.sendMessage(loginClickableAction("🐧", "绑定 Gitee", "/mslogin bind-gitee"));
                 p.sendMessage(net.kyori.adventure.text.Component.empty());
-                p.sendMessage(loginClickableAction("✂", "解绑 微软", "/mslogin unbind ms"));
-                p.sendMessage(loginClickableAction("✂", "解绑 GitHub", "/mslogin unbind github"));
-                p.sendMessage(loginClickableAction("✂", "解绑 Gitee", "/mslogin unbind gitee"));
+                p.sendMessage(loginClickableAction("✂", "解绑 微软", "/mslogin unbind-ms"));
+                p.sendMessage(loginClickableAction("✂", "解绑 GitHub", "/mslogin unbind-github"));
+                p.sendMessage(loginClickableAction("✂", "解绑 Gitee", "/mslogin unbind-gitee"));
                 p.sendMessage(net.kyori.adventure.text.Component.empty());
                 p.sendMessage(loginClickableAction("🔍", "查看当前绑定", "/mslogin status"));
                 p.sendMessage(net.kyori.adventure.text.Component.text("§7提示: 绑定后换设备，点下方「登录」即可一键还原装备。"));
                 p.sendMessage(net.kyori.adventure.text.Component.text("§6§l───────────────────────────────"));
                 return true;
+            }
+            // ★ 可点击菜单 runCommand 发的是连字符单 token（如 bind-github / unbind-ms / status）
+            //   这里归一化：把 args[1] 的连字符 token 拆成等价的 "action target" 两段，
+            //   让下方既有 bind / unbind / status 分支原样工作，避免多 token 拆解陷阱。
+            String _first = args[1].toLowerCase();
+            if (_first.contains("-")) {
+                String _act = _first.substring(0, _first.indexOf('-'));
+                String _tgt = _first.substring(_first.indexOf('-') + 1);
+                args = new String[] { args[0], _act, _tgt };
             }
             String msSub = args[1].toLowerCase();
             if (msSub.equals("bind")) {
