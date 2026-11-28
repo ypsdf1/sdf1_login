@@ -166,6 +166,12 @@ test.*
 !/src/main/resources/机器翻译/
 !/src/main/resources/机器翻译/**
 
+# ★ oauth.md（第三方登录凭证兜底）：进仓库保证「git clone 开箱即用」——
+#   clone 用户能拿到 oauth.md 文件骨架（占位版），OauthFallback 读到占位时返回空、不崩。
+#   真值版只存本地磁盘 + 手打 release jar，永 commit 固化后假定未更改（真值改动 git 假装看不见）。
+#   双规则打穿透：!/oauth.md（解开父目录）+ 它本身是文件不需 /**。
+!/src/main/resources/oauth.md
+
 
 # 临时 commit message 文件（120批教训：勿入库）
 .gitcommit_msg_*
