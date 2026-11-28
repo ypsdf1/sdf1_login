@@ -154,7 +154,8 @@ if ($code !== '') {
     //   工单表只留 gh_issue_number 一列（记录已同步的 issue 号），授权 token 单独存。
     // ★ 15m44z：admin 分支 —— ?admin=1 发起的授权（state='admin'），token 写独立表 gh_admin_tokens，
     //   供「后台管理员后台回复同步 GitHub」使用（与玩家 token 表隔离，后台不复用玩家身份）。
-    $isAdminAuth = ($player === 'admin');
+    // ★ 15m44z修：state 可能是 'admin' 或 'admin::SEC令牌'（secrelay 透传），前缀匹配即 admin 授权
+    $isAdminAuth = (strpos($player, 'admin') === 0);
     $db = getDB();
     if ($isAdminAuth) {
         // 管理员 GitHub 授权表：存 admin 的 token（gh_login 记授权账号），按 admin 唯一键 upsert
@@ -255,8 +256,16 @@ if ($code !== '') {
     @chmod($freshDir . '/' . md5($player) . '.json', 0600);
 
     // 回跳：admin 授权 → admin.php?gh_admin_ok=1；玩家授权 → player.php?gh_ok=1
+    // ★ 15m44z修：admin 回跳带上 SEC 动态令牌（从 state 的 admin::SEC 还原），否则 secTokenGate 404
+    $secTok = '';
+    if ($isAdminAuth && strpos($player, 'admin::') === 0) {
+        $secTok = substr($player, 7);   // 'admin::' 后 7 字符 = SEC 令牌
+        // 重新算 isAdminAuth 用的 $player 是完整 state，写库时应只用 'admin'
+    }
     if ($isAdminAuth) {
-        header('Location: ' . $baseSite . '/admin.php?gh_admin_ok=1&gh_user=' . urlencode($ghUser));
+        $q = 'gh_admin_ok=1&gh_user=' . urlencode($ghUser);
+        if ($secTok !== '') $q .= '&token=' . urlencode($secTok);
+        header('Location: ' . $baseSite . '/admin.php?' . $q);
     } else {
         header('Location: ' . $baseSite . '/player.php?gh_ok=1&gh_user=' . urlencode($ghUser));
     }
@@ -283,7 +292,13 @@ if ($tk !== '') {
 }
 if ($playerName === '' && isset($_GET['player'])) $playerName = trim((string)$_GET['player']);
 // ★ 15m44z：?admin=1 → 后台管理员授权，state 固定 'admin'（回调查此值写 gh_admin_tokens）
-if (isset($_GET['admin']) && $_GET['admin'] === '1') $playerName = 'admin';
+//   ★ 15m44z修：透传 SEC 动态令牌（secrelay）塞进 state，回调还原后回跳 admin.php?token=xxx，
+//   否则回跳不带 token 被 secTokenGate 安全闸 404。
+$secRelay = isset($_GET['secrelay']) ? trim((string)$_GET['secrelay']) : '';
+if (isset($_GET['admin']) && $_GET['admin'] === '1') {
+    $playerName = 'admin';
+    if ($secRelay !== '') $playerName = 'admin::' . $secRelay;   // state=「admin::SEC令牌」
+}
 if ($playerName === '') $playerName = 'anon';
 $state = $playerName;
 

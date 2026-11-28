@@ -2646,7 +2646,12 @@ let adminReplying = false;   // ★ 后台回复锁：防连点重复回复（�
 //   不复用玩家身份（后台是管理员角色）。授权成功回跳 admin.php?gh_admin_ok=1。
 function gotoGhOAuthAdmin() {
     if (!confirm('将以管理员身份授权 GitHub（用于后台回复同步到 issue，与玩家身份隔离）。继续？')) return;
-    window.open('api/gh_oauth.php?admin=1', '_blank');   // 新标签授权，不离开后台
+    // ★ 15m44z 修：把当前后台的 SEC 动态令牌透传给 OAuth（塞进 state），
+    //   回调时 gh_oauth 解析 state 还原令牌，回跳 admin.php?token=<SEC>&gh_admin_ok=1，
+    //   否则回跳不带 token 被 secTokenGate 安全闸 404。
+    const curToken = new URLSearchParams(location.search).get('token') || '';
+    const q = 'api/gh_oauth.php?admin=1' + (curToken ? '&secrelay=' + encodeURIComponent(curToken) : '');
+    window.open(q, '_blank');   // 新标签授权，不离开后台
 }
 // ★ 15m44z：检测后台 GitHub 同步「当前状态」，更新 admGhHint 文本：
 //   用哪个 GitHub 账号（管理员 token）/ 用哪个机器人（caoyuan-server）/ 隐藏（内置工单不走 GitHub issue）
