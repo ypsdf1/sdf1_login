@@ -164,6 +164,7 @@ if ($currentVersion !== $BUILD_VERSION) {
         }
         .modal-overlay.show { display: flex; }
         .modal {
+            position: relative;
             background: rgba(22,27,34,0.45);
             border: 1px solid rgba(88,166,255,0.2); border-radius: 16px;
             padding: 24px; width: 420px; max-width: 90%;
@@ -1975,43 +1976,73 @@ if ($currentVersion !== $BUILD_VERSION) {
         if (IS_PREVIEW) { toast('预览模式下无法购买', 'error'); return; }
         if (stock == 0) { toast('商品已售罄', 'error'); return; }
         currentBuyItem = {id, name, price, stock, material: material || ''};
-        document.getElementById('modalTitle').textContent = '购买: ' + name;
-        const needPwd = price > 1000;
-        const maxQty = stock > 0 ? stock : 999;
-        document.getElementById('modalBody').innerHTML = `
-            <div class="row"><label>单价: ${price} 债券</label></div>
-            <div class="row"><label>数量</label><input type="number" id="buyAmount" value="1" min="1" max="${maxQty}"></div>
-            <div class="row"><label>小计: <span id="buyTotal">${price}</span> 债券</label></div>
-            ${needPwd ? '<div class="row"><label>密码确认</label><input type="password" id="buyPassword" placeholder="输入游戏登录密码"></div>' : '<div style="color:var(--dim);font-size:12px;text-align:center;margin-top:4px">小额交易（≤1000债券），免密码确认</div>'}`;
-        // 加入购物车按钮
-        const cartBtn = document.createElement('div');
-        cartBtn.style.cssText = 'margin-top:12px';
-        cartBtn.innerHTML = '<button class="btn btn-green" style="width:100%" onclick="addToCartFromModal()">🛒 加入购物车</button>';
-        document.getElementById('modalBody').appendChild(cartBtn);
-        document.getElementById('modalConfirm').onclick = () => doBuy(id);
-        document.getElementById('buyAmount').oninput = function() {
-            const total = this.value * price;
-            document.getElementById('buyTotal').textContent = total;
-            // 动态切换密码框
-            const pwdRow = document.getElementById('buyPassword');
-            const hintEl = document.querySelector('#modalBody > div:last-child');
-            if (total > 1000 && !pwdRow) {
-                // 需要密码框
-                const newDiv = document.createElement('div');
-                newDiv.className = 'row';
-                newDiv.innerHTML = '<label>密码确认</label><input type="password" id="buyPassword" placeholder="输入游戏登录密码">';
-                document.getElementById('buyTotal').parentElement.parentElement.insertAdjacentElement('afterend', newDiv);
-                if (hintEl) hintEl.remove();
-            } else if (total <= 1000 && pwdRow) {
-                // 不需要密码框
-                pwdRow.parentElement.remove();
-                const hint = document.createElement('div');
-                hint.style.cssText = 'color:var(--dim);font-size:12px;text-align:center;margin-top:4px';
-                hint.textContent = '小额交易（≤1000债券），免密码确认';
-                document.getElementById('buyTotal').parentElement.parentElement.insertAdjacentElement('afterend', hint);
+        try {
+            const titleEl = document.getElementById('modalTitle');
+            if (titleEl) titleEl.textContent = '购买: ' + name;
+            const bodyEl = document.getElementById('modalBody');
+            const needPwd = price > 1000;
+            const maxQty = stock > 0 ? stock : 999;
+            if (bodyEl) {
+                // ★ 免密提示加 id，供 oninput 精确定位（弃用 :last-child，避免取 null 中断）
+                bodyEl.innerHTML = `
+                    <div class="row"><label>单价: ${price} 债券</label></div>
+                    <div class="row"><label>数量</label><input type="number" id="buyAmount" value="1" min="1" max="${maxQty}"></div>
+                    <div class="row"><label>小计: <span id="buyTotal">${price}</span> 债券</label></div>
+                    ${needPwd ? '<div class="row" id="buyPwdRow"><label>密码确认</label><input type="password" id="buyPassword" placeholder="输入游戏登录密码"></div>' : '<div id="buyPwdHint" style="color:var(--dim);font-size:12px;text-align:center;margin-top:4px">小额交易（≤1000债券），免密码确认</div>'}`;
+                // 加入购物车按钮
+                const cartBtn = document.createElement('div');
+                cartBtn.style.cssText = 'margin-top:12px';
+                cartBtn.innerHTML = '<button class="btn btn-green" style="width:100%" onclick="addToCartFromModal()">🛒 加入购物车</button>';
+                bodyEl.appendChild(cartBtn);
             }
-        };
-        document.getElementById('modalOverlay').style.display = 'flex';
+            const confirmBtn = document.getElementById('modalConfirm');
+            if (confirmBtn) confirmBtn.onclick = () => doBuy(id);
+            const amountEl = document.getElementById('buyAmount');
+            if (amountEl) amountEl.oninput = function() {
+                const total = (parseInt(this.value) || 0) * price;
+                const totEl = document.getElementById('buyTotal');
+                if (totEl) totEl.textContent = total;
+                const pwdRow = document.getElementById('buyPassword');
+                const hintEl = document.getElementById('buyPwdHint');
+                // 插入锚点：小计行（buyTotal 所在 div）
+                const anchor = totEl ? totEl.closest('.row') : null;
+                if (total > 1000 && !pwdRow) {
+                    // 需要密码框：插入密码行（小计行之后），并移除免密提示
+                    if (hintEl) hintEl.remove();
+                    if (anchor) {
+                        const newDiv = document.createElement('div');
+                        newDiv.className = 'row';
+                        newDiv.id = 'buyPwdRow';
+                        newDiv.innerHTML = '<label>密码确认</label><input type="password" id="buyPassword" placeholder="输入游戏登录密码">';
+                        anchor.insertAdjacentElement('afterend', newDiv);
+                    }
+                } else if (total <= 1000 && pwdRow) {
+                    // 不需要密码框：移除密码行，插回免密提示
+                    if (pwdRow.parentElement) pwdRow.parentElement.remove();
+                    if (anchor) {
+                        const hint = document.createElement('div');
+                        hint.id = 'buyPwdHint';
+                        hint.style.cssText = 'color:var(--dim);font-size:12px;text-align:center;margin-top:4px';
+                        hint.textContent = '小额交易（≤1000债券），免密码确认';
+                        anchor.insertAdjacentElement('afterend', hint);
+                    }
+                }
+            };
+        } catch (e) {
+            // ★ 渲染抛错也不能让弹窗消失：兜底清空 body，保证下方 display=flex 必执行
+            console.error('showBuyModal render error:', e);
+            const body = document.getElementById('modalBody');
+            if (body) body.innerHTML = '<div style="color:var(--dim);font-size:13px">加载出错，请关闭重试</div>';
+        }
+        // ★ 弹窗强制弹出，与上面渲染异常解耦（无论 try 是否出错都执行）
+        const overlay = document.getElementById('modalOverlay');
+        if (overlay) {
+            // ★ 修复「弹窗弹出瞬间被推出窗口」：closeModal 给 .modal 加的 animate-out 残留
+            //   （drawerSlideUp translateY→100% 向下甩出视口），打开前必须清掉再挂 animate-in
+            const _m = overlay.querySelector('.modal');
+            if (_m) { _m.classList.remove('animate-out'); _m.classList.add('animate-in'); }
+            overlay.style.display = 'flex';
+        }
     }
 
     async function doBuy(itemId) {
@@ -3352,7 +3383,14 @@ if ($currentVersion !== $BUILD_VERSION) {
     function closeModal() {
         var _mc = document.getElementById('modalOverlay');
         if (_mc) { var _m = _mc.querySelector('.modal'); if (_m) { _m.classList.remove('animate-in'); _m.classList.add('animate-out'); } }
-        setTimeout(function() { document.getElementById('modalOverlay').style.display = 'none'; }, 200);
+        setTimeout(function() {
+            var _ov = document.getElementById('modalOverlay');
+            if (_ov) _ov.style.display = 'none';
+            // ★ 根治「弹窗弹出瞬间被甩出窗口」：display=none 时清掉 .modal 残留的
+            //   animate-out（drawerSlideUp translateY→100%），避免下次打开被继承
+            var _mm = _ov ? _ov.querySelector('.modal') : null;
+            if (_mm) _mm.classList.remove('animate-out');
+        }, 200);
         // ★ 密码验证被取消 → 清除token，进入游客模式（防止未认证玩家数据泄露）
         if (NEED_PASSWORD && !AUTHENTICATED) {
             showGuestMode();
