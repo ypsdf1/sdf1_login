@@ -8139,6 +8139,373 @@ public class WebManager {
         minecraftAuthSessions.remove(playerName);
     }
 
+    // ==================== GitHub 第三方登录（App 授权 + user:email 只读） ====================
+    // 复用 session+poller 模式：调用 PHP 端 gh_user_oauth.php 创建会话，
+    // 玩家点击链接走 GitHub App OAuth，回调后 PHP 把 gh_account/gh_email 写入
+    // 玩家记录。Java 轮询 check_session，命中 verified 后 autoLogin + 按凭证还原背包。
+
+    private final ConcurrentHashMap<String, String[]> githubAuthSessions = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, BukkitRunnable> githubAuthPollers = new ConcurrentHashMap<>();
+
+    public boolean isGitHubAuthPending(String playerName) {
+        return githubAuthSessions.containsKey(playerName);
+    }
+
+    public void startGitHubAuth(Player player) {
+        if (!enabled) {
+            player.sendMessage("§cWeb后端未启用");
+            return;
+        }
+        String playerName = player.getName();
+        String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
+        webExecutor.submit(() -> {
+            try {
+                String url = webBaseUrl + "/api/gh_user_oauth.php?action=create_session&player="
+                        + java.net.URLEncoder.encode(playerName, StandardCharsets.UTF_8)
+                        + "&secret=" + secret;
+                String response = doGet(url);
+                if (response == null) {
+                    player.sendMessage("§c无法连接Web后端");
+                    return;
+                }
+                com.google.gson.JsonObject json;
+                try {
+                    json = com.google.gson.JsonParser.parseString(response).getAsJsonObject();
+                } catch (Exception parseEx) {
+                    String preview = response.length() > 150 ? response.substring(0, 150) + "..." : response;
+                    player.sendMessage("§c后端返回异常: " + preview);
+                    plugin.getLogger().warning("[GitHub登录] PHP返回非JSON: " + preview);
+                    return;
+                }
+                if (!json.get("success").getAsBoolean()) {
+                    String error = json.has("error") ? json.get("error").getAsString() : "未知错误";
+                    player.sendMessage("§c验证失败: " + error);
+                    return;
+                }
+                com.google.gson.JsonObject data = json.getAsJsonObject("data");
+                String sessionId = data.get("session_id").getAsString();
+                String authUrl = data.get("auth_url").getAsString();
+                githubAuthSessions.put(playerName, new String[]{sessionId, String.valueOf(System.currentTimeMillis())});
+                final String finalAuthUrl = authUrl;
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (player.isOnline()) {
+                        player.sendMessage("§6§l===== GitHub 登录 =====");
+                        player.sendMessage("§7点击下方链接打开 GitHub 授权页");
+                        player.sendMessage("§7授权后会自动登录并还原装备");
+                        try {
+                            net.kyori.adventure.text.Component msg = net.kyori.adventure.text.Component.text()
+                                    .content("§7[§b点击打开 GitHub 登录§7]")
+                                    .clickEvent(net.kyori.adventure.text.event.ClickEvent.openUrl(finalAuthUrl))
+                                    .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(net.kyori.adventure.text.Component.text("§e点击在浏览器中打开 GitHub 授权")))
+                                    .build();
+                            player.sendMessage(msg);
+                        } catch (Exception ignored) {}
+                    }
+                });
+                startGitHubAuthPoller(playerName, sessionId, player);
+            } catch (Exception e) {
+                plugin.getLogger().warning("[GitHub登录] 创建会话失败: " + e.getMessage());
+                player.sendMessage("§c验证请求失败，请稍后重试");
+            }
+        });
+    }
+
+    private void startGitHubAuthPoller(String playerName, String sessionId, Player player) {
+        BukkitRunnable existing = githubAuthPollers.remove(playerName);
+        if (existing != null) existing.cancel();
+        final String[] pollData = {sessionId};
+        final int[] invalidPolls = {0};
+        final long startTime = System.currentTimeMillis();
+        final long maxPollTime = 660000;
+        BukkitRunnable poller = new BukkitRunnable() {
+            @Override
+            public void run() {
+                if (System.currentTimeMillis() - startTime > maxPollTime) {
+                    plugin.getLogger().info("[GitHub登录] 轮询超时: " + playerName);
+                    githubAuthSessions.remove(playerName);
+                    githubAuthPollers.remove(playerName);
+                    if (player.isOnline()) player.sendMessage("§c验证超时，请重新发起验证");
+                    this.cancel();
+                    return;
+                }
+                if (plugin.getLoggedIn().contains(playerName)) {
+                    plugin.getLogger().info("[GitHub登录] 玩家已登录，停止轮询: " + playerName);
+                    githubAuthSessions.remove(playerName);
+                    githubAuthPollers.remove(playerName);
+                    this.cancel();
+                    return;
+                }
+                webExecutor.submit(() -> {
+                    try {
+                        String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
+                        String url = webBaseUrl + "/api/gh_user_oauth.php?action=check_session&session_id="
+                                + java.net.URLEncoder.encode(pollData[0], StandardCharsets.UTF_8)
+                                + "&secret=" + secret;
+                        String response = doGet(url);
+                        if (response == null) return;
+                        com.google.gson.JsonObject json;
+                        try {
+                            json = com.google.gson.JsonParser.parseString(response).getAsJsonObject();
+                        } catch (Exception parseEx) {
+                            invalidPolls[0]++;
+                            return;
+                        }
+                        if (!json.has("success") || !json.get("success").isJsonPrimitive()
+                                || !json.get("success").getAsBoolean()) {
+                            String err = (json.has("error") && json.get("error").isJsonPrimitive())
+                                    ? json.get("error").getAsString() : "未知错误";
+                            plugin.getLogger().warning("[GitHub登录] PHP返回失败，终止轮询: " + err);
+                            githubAuthSessions.remove(playerName);
+                            githubAuthPollers.remove(playerName);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证失败: " + err);
+                            });
+                            this.cancel();
+                            return;
+                        }
+                        if (!json.has("data") || !json.get("data").isJsonObject()) {
+                            invalidPolls[0]++;
+                            return;
+                        }
+                        com.google.gson.JsonObject data = json.getAsJsonObject("data");
+                        if (!data.has("status") || !data.get("status").isJsonPrimitive()) {
+                            invalidPolls[0]++;
+                            return;
+                        }
+                        String status = data.get("status").getAsString();
+                        invalidPolls[0] = 0;
+                        if ("verified".equals(status)) {
+                            String ghAccount = data.has("gh_account") ? data.get("gh_account").getAsString() : "";
+                            String ghEmail = data.has("gh_email") ? data.get("gh_email").getAsString() : "";
+                            String sessionPlayer = data.has("player_name") ? data.get("player_name").getAsString() : "";
+                            if ((ghAccount.isEmpty() && ghEmail.isEmpty())
+                                    || (sessionPlayer != null && !sessionPlayer.isEmpty()
+                                    && !sessionPlayer.equalsIgnoreCase(playerName))) {
+                                plugin.getLogger().warning("[GitHub登录] verified但校验不通过，拒绝放行");
+                                return;
+                            }
+                            plugin.getLogger().info("[GitHub登录] 验证成功: " + playerName + " -> " + ghAccount + " (" + ghEmail + ")");
+                            // 写入玩家记录
+                            if (ghAccount != null && !ghAccount.isEmpty()) {
+                                plugin.getDb().setGhAccount(playerName, ghAccount, ghEmail);
+                            }
+                            // autoLogin + 按凭证还原背包
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline() && !plugin.getLoggedIn().contains(playerName)) {
+                                    player.sendMessage("§a§lGitHub 登录成功！");
+                                    plugin.autoLogin(player, "github");
+                                }
+                            });
+                            githubAuthSessions.remove(playerName);
+                            githubAuthPollers.remove(playerName);
+                            this.cancel();
+                        } else if ("failed".equals(status) || "expired".equals(status)) {
+                            plugin.getLogger().info("[GitHub登录] 验证失败/过期: " + playerName + " -> " + status);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证" + ("expired".equals(status) ? "已过期" : "失败") + "，请重新发起验证");
+                            });
+                            githubAuthSessions.remove(playerName);
+                            githubAuthPollers.remove(playerName);
+                            this.cancel();
+                        }
+                    } catch (Exception e) {
+                        plugin.getLogger().warning("[GitHub登录] 轮询查询异常: " + e.getMessage());
+                    }
+                });
+            }
+        };
+        poller.runTaskTimerAsynchronously(plugin, 40L, 40L);
+        githubAuthPollers.put(playerName, poller);
+    }
+
+    public void stopGitHubAuthPoller(String playerName) {
+        BukkitRunnable poller = githubAuthPollers.remove(playerName);
+        if (poller != null) poller.cancel();
+        githubAuthSessions.remove(playerName);
+    }
+
+    // ==================== Gitee 第三方登录（与 GitHub 同构，复用 session+poller 模式） ====================
+    // 调用 PHP 端 gitee_oauth.php；凭证在 img.json 的 "gitee oauth" 段。
+    // 回调地址：https://caoyuan.ypshidifu.cn/api/gitee_oauth.php?action=callback
+
+    private final ConcurrentHashMap<String, String[]> giteeAuthSessions = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, BukkitRunnable> giteeAuthPollers = new ConcurrentHashMap<>();
+
+    public boolean isGiteeAuthPending(String playerName) {
+        return giteeAuthSessions.containsKey(playerName);
+    }
+
+    public void startGiteeAuth(Player player) {
+        if (!enabled) {
+            player.sendMessage("§cWeb后端未启用");
+            return;
+        }
+        String playerName = player.getName();
+        String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
+        webExecutor.submit(() -> {
+            try {
+                String url = webBaseUrl + "/api/gitee_oauth.php?action=create_session&player="
+                        + java.net.URLEncoder.encode(playerName, StandardCharsets.UTF_8)
+                        + "&secret=" + secret;
+                String response = doGet(url);
+                if (response == null) {
+                    player.sendMessage("§c无法连接Web后端");
+                    return;
+                }
+                com.google.gson.JsonObject json;
+                try {
+                    json = com.google.gson.JsonParser.parseString(response).getAsJsonObject();
+                } catch (Exception parseEx) {
+                    String preview = response.length() > 150 ? response.substring(0, 150) + "..." : response;
+                    player.sendMessage("§c后端返回异常: " + preview);
+                    plugin.getLogger().warning("[Gitee登录] PHP返回非JSON: " + preview);
+                    return;
+                }
+                if (!json.get("success").getAsBoolean()) {
+                    String error = json.has("error") ? json.get("error").getAsString() : "未知错误";
+                    player.sendMessage("§c验证失败: " + error);
+                    return;
+                }
+                com.google.gson.JsonObject data = json.getAsJsonObject("data");
+                String sessionId = data.get("session_id").getAsString();
+                String authUrl = data.get("auth_url").getAsString();
+                giteeAuthSessions.put(playerName, new String[]{sessionId, String.valueOf(System.currentTimeMillis())});
+                final String finalAuthUrl = authUrl;
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (player.isOnline()) {
+                        player.sendMessage("§6§l===== Gitee 登录 =====");
+                        player.sendMessage("§7点击下方链接打开 Gitee 授权页");
+                        player.sendMessage("§7授权后会自动登录并还原装备");
+                        try {
+                            net.kyori.adventure.text.Component msg = net.kyori.adventure.text.Component.text()
+                                    .content("§7[§b点击打开 Gitee 登录§7]")
+                                    .clickEvent(net.kyori.adventure.text.event.ClickEvent.openUrl(finalAuthUrl))
+                                    .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(net.kyori.adventure.text.Component.text("§e点击在浏览器中打开 Gitee 授权")))
+                                    .build();
+                            player.sendMessage(msg);
+                        } catch (Exception ignored) {}
+                    }
+                });
+                startGiteeAuthPoller(playerName, sessionId, player);
+            } catch (Exception e) {
+                plugin.getLogger().warning("[Gitee登录] 创建会话失败: " + e.getMessage());
+                player.sendMessage("§c验证请求失败，请稍后重试");
+            }
+        });
+    }
+
+    private void startGiteeAuthPoller(String playerName, String sessionId, Player player) {
+        BukkitRunnable existing = giteeAuthPollers.remove(playerName);
+        if (existing != null) existing.cancel();
+        final String[] pollData = {sessionId};
+        final int[] invalidPolls = {0};
+        final long startTime = System.currentTimeMillis();
+        final long maxPollTime = 660000;
+        BukkitRunnable poller = new BukkitRunnable() {
+            @Override
+            public void run() {
+                if (System.currentTimeMillis() - startTime > maxPollTime) {
+                    plugin.getLogger().info("[Gitee登录] 轮询超时: " + playerName);
+                    giteeAuthSessions.remove(playerName);
+                    giteeAuthPollers.remove(playerName);
+                    if (player.isOnline()) player.sendMessage("§c验证超时，请重新发起验证");
+                    this.cancel();
+                    return;
+                }
+                if (plugin.getLoggedIn().contains(playerName)) {
+                    plugin.getLogger().info("[Gitee登录] 玩家已登录，停止轮询: " + playerName);
+                    giteeAuthSessions.remove(playerName);
+                    giteeAuthPollers.remove(playerName);
+                    this.cancel();
+                    return;
+                }
+                webExecutor.submit(() -> {
+                    try {
+                        String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
+                        String url = webBaseUrl + "/api/gitee_oauth.php?action=check_session&session_id="
+                                + java.net.URLEncoder.encode(pollData[0], StandardCharsets.UTF_8)
+                                + "&secret=" + secret;
+                        String response = doGet(url);
+                        if (response == null) return;
+                        com.google.gson.JsonObject json;
+                        try {
+                            json = com.google.gson.JsonParser.parseString(response).getAsJsonObject();
+                        } catch (Exception parseEx) {
+                            invalidPolls[0]++;
+                            return;
+                        }
+                        if (!json.has("success") || !json.get("success").isJsonPrimitive()
+                                || !json.get("success").getAsBoolean()) {
+                            String err = (json.has("error") && json.get("error").isJsonPrimitive())
+                                    ? json.get("error").getAsString() : "未知错误";
+                            plugin.getLogger().warning("[Gitee登录] PHP返回失败，终止轮询: " + err);
+                            giteeAuthSessions.remove(playerName);
+                            giteeAuthPollers.remove(playerName);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证失败: " + err);
+                            });
+                            this.cancel();
+                            return;
+                        }
+                        if (!json.has("data") || !json.get("data").isJsonObject()) {
+                            invalidPolls[0]++;
+                            return;
+                        }
+                        com.google.gson.JsonObject data = json.getAsJsonObject("data");
+                        if (!data.has("status") || !data.get("status").isJsonPrimitive()) {
+                            invalidPolls[0]++;
+                            return;
+                        }
+                        String status = data.get("status").getAsString();
+                        invalidPolls[0] = 0;
+                        if ("verified".equals(status)) {
+                            String ghAccount = data.has("gh_account") ? data.get("gh_account").getAsString() : "";
+                            String ghEmail = data.has("gh_email") ? data.get("gh_email").getAsString() : "";
+                            String sessionPlayer = data.has("player_name") ? data.get("player_name").getAsString() : "";
+                            if ((ghAccount.isEmpty() && ghEmail.isEmpty())
+                                    || (sessionPlayer != null && !sessionPlayer.isEmpty()
+                                    && !sessionPlayer.equalsIgnoreCase(playerName))) {
+                                plugin.getLogger().warning("[Gitee登录] verified但校验不通过，拒绝放行");
+                                return;
+                            }
+                            plugin.getLogger().info("[Gitee登录] 验证成功: " + playerName + " -> " + ghAccount + " (" + ghEmail + ")");
+                            if (ghAccount != null && !ghAccount.isEmpty()) {
+                                plugin.getDb().setGhAccount(playerName, ghAccount, ghEmail);
+                            }
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline() && !plugin.getLoggedIn().contains(playerName)) {
+                                    player.sendMessage("§a§lGitee 登录成功！");
+                                    plugin.autoLogin(player, "gitee");
+                                }
+                            });
+                            giteeAuthSessions.remove(playerName);
+                            giteeAuthPollers.remove(playerName);
+                            this.cancel();
+                        } else if ("failed".equals(status) || "expired".equals(status)) {
+                            plugin.getLogger().info("[Gitee登录] 验证失败/过期: " + playerName + " -> " + status);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证" + ("expired".equals(status) ? "已过期" : "失败") + "，请重新发起验证");
+                            });
+                            giteeAuthSessions.remove(playerName);
+                            giteeAuthPollers.remove(playerName);
+                            this.cancel();
+                        }
+                    } catch (Exception e) {
+                        plugin.getLogger().warning("[Gitee登录] 轮询查询异常: " + e.getMessage());
+                    }
+                });
+            }
+        };
+        poller.runTaskTimerAsynchronously(plugin, 40L, 40L);
+        giteeAuthPollers.put(playerName, poller);
+    }
+
+    public void stopGiteeAuthPoller(String playerName) {
+        BukkitRunnable poller = giteeAuthPollers.remove(playerName);
+        if (poller != null) poller.cancel();
+        giteeAuthSessions.remove(playerName);
+    }
+
     /**
      * 同步在线玩家列表到PHP端（用于Web登录状态检查）
      * 注意：推送所有在线玩家（包括未登录的），PHP端通过 web_login_verified 判断是否已认证

@@ -144,6 +144,15 @@ commands:
   正版:
     description: 正版登录(中文版)
     usage: /正版
+  gl:
+    description: 第三方登录(GitHub / Gitee 凭证匹配)
+    usage: /gl <github|gitee>
+  github:
+    description: 第三方登录(GitHub 快捷方式)
+    usage: /github
+  gitee:
+    description: 第三方登录(Gitee 快捷方式)
+    usage: /gitee
   tpa:
     description: tp传送指令
     usage: /tpa

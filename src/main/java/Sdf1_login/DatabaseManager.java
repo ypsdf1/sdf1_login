@@ -140,6 +140,17 @@ public class DatabaseManager {
             // ===== 2FA 恢复代码（SHA-256 逗号连接存库，明文只发邮件，一次性有效）=====
             safeAdd(st, "twofa_recovery_codes",
                     "TEXT DEFAULT ''");
+            // ===== 第三方登录凭证（不可变身份锚点）=====
+            // 游戏昵称可改、UUID 可变，但微软账户 / GitHub 账号是第三方平台
+            // 绑定的不可变凭据。装备还原时优先认这套凭证而非昵称。
+            safeAdd(st, "ms_account",
+                    "TEXT DEFAULT ''");
+            safeAdd(st, "ms_email",
+                    "TEXT DEFAULT ''");
+            safeAdd(st, "gh_account",
+                    "TEXT DEFAULT ''");
+            safeAdd(st, "gh_email",
+                    "TEXT DEFAULT ''");
 
             // ★ 一次性自愈：历史版本 setField(null) 曾把 temp_password
             //   写成字面量 'null'，会让 credentials 指纹永久不一致、
@@ -1445,6 +1456,193 @@ public class DatabaseManager {
             e.printStackTrace();
         }
         return null;
+    }
+
+    /**
+     * ★ 第三方登录：按微软账户（ms_account）反查玩家名。
+     * @return 命中则返回库里的真实玩家名，否则返回 null
+     */
+    public String findByMsAccount(String msAccount) {
+        if (msAccount == null || msAccount.isEmpty()) return null;
+        try {
+            PreparedStatement ps = db.prepareStatement(
+                    "SELECT player_name FROM users WHERE ms_account=?");
+            ps.setString(1, msAccount);
+            ResultSet rs = ps.executeQuery();
+            String found = null;
+            if (rs.next()) {
+                found = rs.getString(1);
+            }
+            rs.close();
+            ps.close();
+            return found;
+        } catch (SQLException e) {
+            e.printStackTrace();
+            return null;
+        }
+    }
+
+    /**
+     * ★ 第三方登录：按 GitHub 账号（gh_account）反查玩家名。
+     * @return 命中则返回库里的真实玩家名，否则返回 null
+     */
+    public String findByGhAccount(String ghAccount) {
+        if (ghAccount == null || ghAccount.isEmpty()) return null;
+        try {
+            PreparedStatement ps = db.prepareStatement(
+                    "SELECT player_name FROM users WHERE gh_account=?");
+            ps.setString(1, ghAccount);
+            ResultSet rs = ps.executeQuery();
+            String found = null;
+            if (rs.next()) {
+                found = rs.getString(1);
+            }
+            rs.close();
+            ps.close();
+            return found;
+        } catch (SQLException e) {
+            e.printStackTrace();
+            return null;
+        }
+    }
+
+    /**
+     * ★ 第三方登录：按微软邮箱（ms_email，小写化）反查玩家名。
+     * @return 命中则返回库里的真实玩家名，否则返回 null
+     */
+    public String findByMsEmail(String msEmail) {
+        if (msEmail == null || msEmail.isEmpty()) return null;
+        String key = msEmail.trim().toLowerCase();
+        try {
+            PreparedStatement ps = db.prepareStatement(
+                    "SELECT player_name FROM users WHERE LOWER(ms_email)=?");
+            ps.setString(1, key);
+            ResultSet rs = ps.executeQuery();
+            String found = null;
+            if (rs.next()) {
+                found = rs.getString(1);
+            }
+            rs.close();
+            ps.close();
+            return found;
+        } catch (SQLException e) {
+            e.printStackTrace();
+            return null;
+        }
+    }
+
+    /**
+     * ★ 第三方登录：按 GitHub 邮箱（gh_email，小写化）反查玩家名。
+     * @return 命中则返回库里的真实玩家名，否则返回 null
+     */
+    public String findByGhEmail(String ghEmail) {
+        if (ghEmail == null || ghEmail.isEmpty()) return null;
+        String key = ghEmail.trim().toLowerCase();
+        try {
+            PreparedStatement ps = db.prepareStatement(
+                    "SELECT player_name FROM users WHERE LOWER(gh_email)=?");
+            ps.setString(1, key);
+            ResultSet rs = ps.executeQuery();
+            String found = null;
+            if (rs.next()) {
+                found = rs.getString(1);
+            }
+            rs.close();
+            ps.close();
+            return found;
+        } catch (SQLException e) {
+            e.printStackTrace();
+            return null;
+        }
+    }
+
+    /**
+     * ★ 第三方登录：按第三方凭证（ms_account 或 gh_account）匹配已有玩家。
+     * 优先账号精确匹配，其次邮箱小写匹配。
+     * @return 命中则返回库里的真实玩家名，否则返回 null
+     */
+    public String findPlayerByThirdPartyCredential(String msAccount, String ghAccount,
+                                                     String msEmail, String ghEmail) {
+        // 1. ms_account 精确
+        if (msAccount != null && !msAccount.isEmpty()) {
+            String found = findByMsAccount(msAccount);
+            if (found != null) return found;
+        }
+        // 2. gh_account 精确
+        if (ghAccount != null && !ghAccount.isEmpty()) {
+            String found = findByGhAccount(ghAccount);
+            if (found != null) return found;
+        }
+        // 3. ms_email 小写
+        if (msEmail != null && !msEmail.isEmpty()) {
+            String found = findByMsEmail(msEmail);
+            if (found != null) return found;
+        }
+        // 4. gh_email 小写
+        if (ghEmail != null && !ghEmail.isEmpty()) {
+            String found = findByGhEmail(ghEmail);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    /**
+     * ★ 第三方登录：把微软账户凭证写入玩家记录。
+     */
+    public void setMsAccount(String playerName, String msAccount, String msEmail) {
+        try {
+            PreparedStatement ps = db.prepareStatement(
+                    "UPDATE users SET ms_account=?, ms_email=? WHERE player_name=?");
+            ps.setString(1, msAccount == null ? "" : msAccount);
+            ps.setString(2, msEmail == null ? "" : msEmail);
+            ps.setString(3, playerName);
+            ps.executeUpdate();
+            ps.close();
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+    }
+
+    /**
+     * ★ 第三方登录：把 GitHub 账户凭证写入玩家记录。
+     * 若玩家没绑邮箱（email='' 或 null），顺手把 gh_email 写入。
+     */
+    public void setGhAccount(String playerName, String ghAccount, String ghEmail) {
+        try {
+            PreparedStatement ps = db.prepareStatement(
+                    "UPDATE users SET gh_account=?, gh_email=? WHERE player_name=?");
+            ps.setString(1, ghAccount == null ? "" : ghAccount);
+            ps.setString(2, ghEmail == null ? "" : ghEmail);
+            ps.setString(3, playerName);
+            ps.executeUpdate();
+            ps.close();
+            // 玩家没绑邮箱时，顺手把 gh_email 写入 players.email
+            if (ghEmail != null && !ghEmail.isEmpty()) {
+                try {
+                    PreparedStatement check = db.prepareStatement(
+                            "SELECT email FROM users WHERE player_name=?");
+                    check.setString(1, playerName);
+                    ResultSet rs = check.executeQuery();
+                    String curEmail = "";
+                    if (rs.next()) {
+                        curEmail = rs.getString(1) == null ? "" : rs.getString(1);
+                    }
+                    rs.close();
+                    check.close();
+                    if (curEmail.isEmpty()) {
+                        PreparedStatement upd = db.prepareStatement(
+                                "UPDATE users SET email=? WHERE player_name=? AND (email='' OR email IS NULL)");
+                        upd.setString(1, ghEmail);
+                        upd.setString(2, playerName);
+                        upd.executeUpdate();
+                        upd.close();
+                    }
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
     }
 
     public void deleteInventoryBackup(

@@ -3450,6 +3450,108 @@ public class Main extends JavaPlugin
             db.setField(name, "last_login_date", today);
         }
 
+        // ★ 15m44z：第三方凭证自动匹配（进服时按玩家自己名下的 ms/gh 凭证
+        //   反查库内已有玩家，命中则按凭证还原那个玩家的背包给当前昵称）。
+        //   非强制正版：第三方登录（github/gitee）验证成功的玩家，
+        //   即使不是 Minecraft 正版账号也能进服。
+        String matchedByCredential = null;
+        if (db.userExists(name)) {
+            String msAccount = (String) db.getField(name, "ms_account");
+            String ghAccount = (String) db.getField(name, "gh_account");
+            String msEmail = (String) db.getField(name, "ms_email");
+            String ghEmail = (String) db.getField(name, "gh_email");
+            matchedByCredential = db.findPlayerByThirdPartyCredential(
+                    msAccount, ghAccount, msEmail, ghEmail);
+            if (matchedByCredential != null
+                    && !matchedByCredential.equals(name)) {
+                getLogger().info("[第三方登录] 凭证匹配命中: 玩家 " + name
+                        + " -> 库内已有玩家 " + matchedByCredential
+                        + "（按凭证还原该玩家背包）");
+            }
+        }
+        // 按凭证匹配命中已有玩家 → autoLogin 当前昵称 + 还原目标玩家背包
+        if (matchedByCredential != null
+                && !matchedByCredential.equals(name)) {
+            String targetName = matchedByCredential;
+            // 当前昵称不存在 → 创建新账号并挂上目标玩家的第三方凭证
+            if (!db.userExists(name)) {
+                String defaultPwd = "123456aA";
+                String salt = PasswordUtils.generateSalt();
+                String hash = PasswordUtils.hash(defaultPwd, salt);
+                db.createUser(name, hash, salt);
+                db.setField(name, "premium_uuid", p.getUniqueId().toString());
+                db.setField(name, "register_ip", getPlayerIP(p));
+                db.setField(name, "register_type", "thirdparty_match");
+                db.recordIP(name, getPlayerIP(p));
+            }
+            autoLogin(p, "thirdparty_match");
+            // 把目标玩家的第三方凭证挂到当前昵称下（让下次进服仍能匹配）
+            String tMs = (String) db.getField(targetName, "ms_account");
+            String tMsE = (String) db.getField(targetName, "ms_email");
+            String tGh = (String) db.getField(targetName, "gh_account");
+            String tGhE = (String) db.getField(targetName, "gh_email");
+            if (tMs != null && !tMs.isEmpty()) {
+                db.setMsAccount(name, tMs, tMsE);
+            }
+            if (tGh != null && !tGh.isEmpty()) {
+                db.setGhAccount(name, tGh, tGhE);
+            }
+            // 按目标玩家名异步还原背包（复用现有 restoreInventory 异步路径）
+            final String targetFinal = targetName;
+            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                try {
+                    String[] backup = db.loadInventoryBackup(targetFinal);
+                    if (backup == null) {
+                        getLogger().info("[第三方登录] 目标玩家 " + targetFinal + " 无背包备份");
+                        return;
+                    }
+                    final String[] b = backup;
+                    Bukkit.getScheduler().runTask(this, () -> {
+                        try {
+                            if (b != null && isValidBackup(b)) {
+                                List<ItemStack> healExtras = new ArrayList<>();
+                                boolean healedAny = false;
+                                ItemStack[] contents = InventorySerializer.fromBase64(b[0]);
+                                if (contents != null && chestCarryManager != null)
+                                    healedAny |= chestCarryManager.healOversizedArray(contents, healExtras);
+                                if (contents != null) p.getInventory().setContents(contents);
+                                if (b[1] != null && !b[1].isEmpty()) {
+                                    ItemStack[] armor = InventorySerializer.fromBase64(b[1]);
+                                    if (armor != null && chestCarryManager != null)
+                                        healedAny |= chestCarryManager.healOversizedArray(armor, healExtras);
+                                    if (armor != null) p.getInventory().setArmorContents(armor);
+                                }
+                                if (b[2] != null && !b[2].isEmpty()) {
+                                    ItemStack[] extra = InventorySerializer.fromBase64(b[2]);
+                                    if (extra != null && chestCarryManager != null)
+                                        healedAny |= chestCarryManager.healOversizedArray(extra, healExtras);
+                                    if (extra != null) p.getInventory().setExtraContents(extra);
+                                }
+                                for (ItemStack healAdd : healExtras) {
+                                    HashMap<Integer, ItemStack> remH = p.getInventory().addItem(healAdd);
+                                    if (!remH.isEmpty())
+                                        remH.values().forEach(x -> p.getWorld().dropItemNaturally(p.getLocation(), x));
+                                }
+                                int lv = Integer.parseInt(b[3]);
+                                if (lv > 0) p.setLevel(lv);
+                                double xp = Double.parseDouble(b[4]);
+                                if (xp > 0) p.setExp((float) xp);
+                                getLogger().info("[第三方登录] 已还原 " + targetFinal
+                                        + " 的背包给 " + name);
+                                p.sendMessage("§a§l[第三方登录] §f检测到凭证匹配到已有玩家 §e" + targetFinal
+                                        + " §f，已为您还原该玩家的背包数据");
+                            }
+                        } catch (Exception catchEx) {
+                            getLogger().warning("[第三方登录] 还原凭证背包失败: " + catchEx.getMessage());
+                        }
+                    });
+                } catch (Exception catchEx) {
+                    getLogger().warning("[第三方登录] 异步读背包失败: " + catchEx.getMessage());
+                }
+            });
+            return;
+        }
+
         // ★ 检查点0：已通过OAuth验证的正版玩家直接自动登录
         if (isVerifiedPremiumPlayer(name)) {
             String currentIP = getPlayerIP(p);
@@ -10464,6 +10566,58 @@ public class Main extends JavaPlugin
             }
             // 发起Microsoft OAuth验证
             handleMinecraftAuth(p);
+            return true;
+        }
+
+        // ===== /gl <provider>：第三方登录（github / gitee）=====
+        // 用法：/gl github 或 /gl gitee；/gl 不带参数 → 列出可用方式
+        if (cmdName.equals("gl") || cmdName.equals("github") || cmdName.equals("gitee")) {
+            if (!(sender instanceof Player)) {
+                sender.sendMessage("§c仅玩家可用");
+                return true;
+            }
+            Player p = (Player) sender;
+            if (loggedIn.contains(p.getName())) {
+                p.sendMessage("§c您已登录，无需重复验证");
+                return true;
+            }
+            String provider = "github";
+            if (cmdName.equals("gl")) {
+                if (args.length > 1) {
+                    provider = args[1].toLowerCase();
+                } else {
+                    p.sendMessage("§6§l===== 第三方登录 =====");
+                    p.sendMessage("§7执行 §f/gl github §7或 §f/gl gitee §7选择登录方式");
+                    p.sendMessage("§7GitHub / Gitee 授权成功后会自动登录并还原装备");
+                    p.sendMessage("§6§l====================");
+                    return true;
+                }
+            } else if (cmdName.equals("gitee")) {
+                provider = "gitee";
+            } else {
+                provider = "github";
+            }
+            if (!provider.equals("github") && !provider.equals("gitee")) {
+                p.sendMessage("§c未知登录方式: " + provider + "，请选 github / gitee");
+                return true;
+            }
+            if (webManager == null) {
+                p.sendMessage("§cWeb后端未启用");
+                return true;
+            }
+            if (provider.equals("github") && webManager.isGitHubAuthPending(p.getName())) {
+                p.sendMessage("§e您已有一个 GitHub 验证会话进行中，请查看聊天中的链接");
+                return true;
+            }
+            if (provider.equals("gitee") && webManager.isGiteeAuthPending(p.getName())) {
+                p.sendMessage("§e您已有一个 Gitee 验证会话进行中，请查看聊天中的链接");
+                return true;
+            }
+            if (provider.equals("github")) {
+                webManager.startGitHubAuth(p);
+            } else {
+                webManager.startGiteeAuth(p);
+            }
             return true;
         }
 
