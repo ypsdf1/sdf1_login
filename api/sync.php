@@ -1900,8 +1900,18 @@ function syncLogin() {
 
     // ★ 调试日志：记录插件推送的用户数据
     debugLog("sync_login: 插件推送用户数据", [
-        'user_count' => count($users)
+        'user_count' => count($users),
+        // ★ 15m44z 诊断：记首条user完整字段 + 找hfhghg的推送值，定位Java最后登录字段名/值
+        'first_user_keys' => !empty($users) ? array_keys(array_values($users)[0]) : [],
+        'first_user_sample' => !empty($users) ? array_values($users)[0] : []
     ]);
+    // ★ 15m44z 诊断：专门抓 hfhghg 的推送 last_login 相关字段值
+    foreach ($users as $__u) {
+        if (($__u['player_name'] ?? '') === 'hfhghg') {
+            debugLog("sync_login: hfhghg 推送字段", ['hfhghg_raw' => $__u]);
+            break;
+        }
+    }
 
     $db = getDB();
     $now = time();
@@ -1915,7 +1925,11 @@ function syncLogin() {
             if (!$name) continue;
 
             $registerTime = (int)($user['register_time'] ?? 0);
-            $lastLoginTime = (int)($user['last_login_time'] ?? 0);
+            // ★ 15m44z 修：最后登录字段名兼容（Java 可能推 last_login_time/last_login/lastLogin/last_login_ts/lastLoginTime）
+            $lastLoginTime = 0;
+            foreach (['last_login_time','last_login','lastLogin','last_login_ts','lastLoginTime'] as $ltKey) {
+                if (isset($user[$ltKey]) && (int)$user[$ltKey] > 0) { $lastLoginTime = (int)$user[$ltKey]; break; }
+            }
             if ($registerTime > 1000000000000) { $registerTime = intval($registerTime / 1000); }
             if ($lastLoginTime > 1000000000000) { $lastLoginTime = intval($lastLoginTime / 1000); }
 
