@@ -478,6 +478,42 @@ function getMinecraftProfile($mcAccessToken) {
 }
 
 /**
+ * 步骤7: 校验Minecraft Java 版权益（entitlements）
+ * ★ 关键修复（2026-11-28）：/minecraft/profile 接口对"Xbox已关联MC但未购买"的
+ *   账号返回200（profile含皮肤/在线），仅完全没碰MC的账号才404。
+ *   导致"无购买记录的微软账号"也被判正版。
+ *   改用 /entitlements/self 接口：正版Java账号才有 minecraft-java-game 权益。
+ * @return array ['owned' => bool, 'items' => array] 或 ['error' => ...]
+ */
+function getMinecraftEntitlement($mcAccessToken) {
+    $result = msGet('https://api.minecraftservices.com/entitlements/self', [
+        'Authorization: Bearer ' . $mcAccessToken,
+    ]);
+    if (isset($result['error'])) {
+        return ['error' => 'MC entitlements failed: ' . $result['error']];
+    }
+    if ($result['code'] === 404 || $result['code'] === 403) {
+        // 404/403：账号没有任何权益（未购买）
+        return ['owned' => false, 'items' => []];
+    }
+    if ($result['code'] !== 200) {
+        return ['error' => 'MC entitlements HTTP ' . $result['code'], 'response' => $result['body']];
+    }
+    $body = $result['body'];
+    $items = is_array($body) ? ($body['items'] ?? []) : [];
+    $owned = false;
+    foreach ($items as $item) {
+        // 正版Java版权益标识：name=minecraft-java-game 且 owner 是本人
+        if (is_array($item) && isset($item['name'])
+            && stripos($item['name'], 'minecraft-java-game') !== false) {
+            $owned = true;
+            break;
+        }
+    }
+    return ['owned' => $owned, 'items' => $items];
+}
+
+/**
  * 完整OAuth流程（从授权码到Minecraft Profile）
  */
 function completeAuthFlow($code) {
@@ -501,10 +537,21 @@ function completeAuthFlow($code) {
     $profileResult = getMinecraftProfile($mcResult['access_token']);
     if (isset($profileResult['error'])) return $profileResult;
 
+    // 步骤7: 校验正版权益（entitlements）—— 2026-11-28 修复"无购买记录账号被判正版"
+    $entResult = getMinecraftEntitlement($mcResult['access_token']);
+    if (isset($entResult['error'])) {
+        // entitlements 接口调用失败不阻断（网络/限流），但记日志
+        @error_log('[entitlements] 校验失败: ' . $entResult['error']);
+    } elseif (!$entResult['owned']) {
+        // 账号没有 MC Java 正版权益 → 非正版
+        return ['error' => '账号未购买 Minecraft Java 版（无正版权益）', 'entitlement_items' => $entResult['items']];
+    }
+
     return [
         'uuid' => $profileResult['uuid'],
         'name' => $profileResult['name'],
         'access_token' => $mcResult['access_token'],
+        'premium_owned' => true,
     ];
 }
 
