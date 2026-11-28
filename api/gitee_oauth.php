@@ -1,0 +1,343 @@
+<?php
+/**
+ * Gitee OAuth 登录 - 第三方登录凭证绑定
+ *
+ * 流程：
+ * 1. Java 调 create_session → 生成 Gitee 授权 URL → 返回给 Java
+ * 2. 玩家浏览器打开 URL → Gitee 登录授权 → 回调到本文件 callback
+ * 3. callback 处理 code → 换 token → 拉取 user 信息 → 存 mc_auth_sessions(status=verified)
+ * 4. Java 轮询 check_session → 命中 verified 后写入玩家 gh_account/gh_email
+ *
+ * 凭证来源：Web/img.json 的 "gitee oauth" 段（占位符进 git，真值由运维
+ * 单独 FTP 上传到 /plugin/img.json，不经 git）。account.json 里的
+ * "gitee oauth" 段是参考真值，部署时由运维同步到 img.json。
+ *
+ * 回调地址：https://caoyuan.ypshidifu.cn/api/gitee_oauth.php?action=callback
+ *   （需在 Gitee OAuth 应用配置中注册为「重定向 URL」）
+ */
+
+header('Content-Type: application/json; charset=utf-8');
+header('Access-Control-Allow-Origin: *');
+
+// 加载密钥配置
+require_once __DIR__ . '/pay_secrets.php';
+require_once __DIR__ . '/../security.php';
+require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../captcha_guard.php';
+
+// ===== IP 黑名单拦截（与 minecraft_auth.php 同逻辑）=====
+function giteeAuthIpBlacklisted() {
+    if (PHP_SAPI === 'cli') return false;
+    $ip = $_SERVER['REMOTE_ADDR'] ?? '';
+    if ($ip === '') return false;
+    if (isset($_REQUEST['secret']) && $_REQUEST['secret'] === SECRET_KEY) return false;
+    try {
+        $path = sqlDbFile('java');
+        if (!file_exists($path)) return false;
+        $w = new PDO('sqlite:' . $path);
+        $w->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $st = $w->prepare("SELECT 1 FROM web_ip_blacklist WHERE ip = ? AND (expire = 0 OR expire > ?) LIMIT 1");
+        $st->execute([$ip, time()]);
+        if (!$st->fetch()) return false;
+        $token = isset($_REQUEST['web_token']) ? (string)$_REQUEST['web_token'] : '';
+        if ($token === '') return true;
+        $t = $w->prepare("SELECT created_at, expire_seconds FROM weblogin_tokens WHERE web_token = ? LIMIT 1");
+        $t->execute([$token]);
+        $row = $t->fetch(PDO::FETCH_ASSOC);
+        return !($row && (time() - (int)$row['created_at']) <= (int)$row['expire_seconds']);
+    } catch (\Throwable $e) {
+        return false;
+    }
+}
+if (giteeAuthIpBlacklisted()) {
+    http_response_code(403);
+    while (ob_get_level() > 0) { @ob_end_clean(); }
+    echo json_encode(['success' => false, 'blocked_ip' => true,
+        'message' => '该IP已被服务器封禁，需在游戏内执行 /web 获取授权token后才能访问'], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+function success($data = null) {
+    while (ob_get_level() > 0) { @ob_end_clean(); }
+    echo json_encode(['success' => true, 'data' => $data], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+function error($msg, $code = 400) {
+    while (ob_get_level() > 0) { @ob_end_clean(); }
+    http_response_code($code);
+    echo json_encode(['success' => false, 'error' => $msg], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+function getParam($key, $default = '') {
+    return isset($_GET[$key]) ? trim($_GET[$key]) : $default;
+}
+
+// ===== 读取 Gitee OAuth 凭证 =====
+function loadGiteeCreds() {
+    // img.json 优先（真值），account.json 兜底（参考）
+    $candidates = [
+        __DIR__ . '/../img.json',
+        __DIR__ . '/../../Sdf1_login/account.json',
+        __DIR__ . '/../../../Sdf1_login/account.json',
+    ];
+    foreach ($candidates as $f) {
+        if (!is_file($f)) continue;
+        $raw = @file_get_contents($f);
+        if ($raw === false) continue;
+        $j = @json_decode($raw, true);
+        if (!is_array($j)) continue;
+        // img.json 用 "gitee oauth" 段（顶层），account.json 也用 "gitee oauth" 段
+        $sec = $j['gitee oauth'] ?? null;
+        if (is_array($sec) && !empty($sec['Client ID']) && !empty($sec['Client Secret'])) {
+            return [
+                'client_id' => $sec['Client ID'],
+                'client_secret' => $sec['Client Secret'],
+            ];
+        }
+    }
+    return null;
+}
+
+// ===== 会话表（与 minecraft_auth.php 共用 mc_auth_sessions，但用前缀区分）=====
+function getDb() {
+    $possiblePaths = [
+        dirname(__DIR__) . '/data/orders.db',
+        dirname(__DIR__) . '/orders.db',
+        dirname(__DIR__) . '/../data/orders.db',
+        dirname(__DIR__) . '/../orders.db',
+    ];
+    foreach ($possiblePaths as $path) {
+        if (file_exists($path)) {
+            $db = new PDO('sqlite:' . $path);
+            $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $db->exec('PRAGMA journal_mode=WAL');
+            return $db;
+        }
+    }
+    $dir = dirname($possiblePaths[0]);
+    if (!is_dir($dir)) @mkdir($dir, 0755, true);
+    $db = new PDO('sqlite:' . $possiblePaths[0]);
+    $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $db->exec('PRAGMA journal_mode=WAL');
+    return $db;
+}
+
+function ensureTable($db) {
+    $db->exec("CREATE TABLE IF NOT EXISTS mc_auth_sessions (
+        session_id TEXT PRIMARY KEY,
+        player_name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        mc_uuid TEXT DEFAULT '',
+        mc_username TEXT DEFAULT '',
+        mc_access_token TEXT DEFAULT '',
+        ip_address TEXT DEFAULT '',
+        provider TEXT DEFAULT 'ms',
+        gh_account TEXT DEFAULT '',
+        gh_email TEXT DEFAULT '',
+        gh_access_token TEXT DEFAULT '',
+        created_at INTEGER NOT NULL,
+        verified_at INTEGER DEFAULT 0,
+        expires_at INTEGER NOT NULL
+    )");
+    // 兼容老表：补新列
+    $cols = $db->query("PRAGMA table_info(mc_auth_sessions)")->fetchAll(PDO::FETCH_ASSOC);
+    $names = array_column($cols, 'name');
+    foreach (['provider','gh_account','gh_email','gh_access_token'] as $c) {
+        if (!in_array($c, $names)) {
+            $db->exec("ALTER TABLE mc_auth_sessions ADD COLUMN $c TEXT DEFAULT ''");
+        }
+    }
+}
+
+function generateSessionId() {
+    return 'gi_' . bin2hex(random_bytes(12)); // gitee 前缀区分
+}
+
+// ===== Gitee API 工具 =====
+function giteePost($url, $data, $headers = []) {
+    $ch = curl_init($url);
+    $defaultHeaders = ['Accept: application/json'];
+    $hasContentType = false;
+    foreach ($headers as $h) {
+        if (stripos($h, 'Content-Type:') === 0) $hasContentType = true;
+    }
+    if (!$hasContentType) $defaultHeaders[] = 'Content-Type: application/x-www-form-urlencoded';
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_POSTFIELDS => is_array($data) ? http_build_query($data) : $data,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => 30,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_HTTPHEADER => array_merge($defaultHeaders, $headers),
+    ]);
+    $response = curl_exec($ch);
+    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $error = curl_error($ch);
+    // PHP8.5 curl_close() 废弃 → 不显式关闭（与 15m44w 续5c 一致）
+    return ['body' => $response, 'http_code' => $httpCode, 'error' => $error];
+}
+
+// ===== 主逻辑 =====
+$action = getParam('action', 'create_session');
+$secret = getParam('secret', '');
+if ($secret !== SECRET_KEY) {
+    // callback 是浏览器回调，无需 secret；其它 action 必须带
+    if ($action !== 'callback') {
+        error('密钥错误', 401);
+    }
+}
+
+$creds = loadGiteeCreds();
+if ($action !== 'callback' && $creds === null) {
+    error('Gitee OAuth 未配置（img.json 缺 gitee oauth 段）', 500);
+}
+
+$db = getDb();
+ensureTable($db);
+$callbackUrl = 'https://caoyuan.ypshidifu.cn/api/gitee_oauth.php?action=callback';
+
+switch ($action) {
+    case 'create_session':
+        $playerName = getParam('player');
+        if ($playerName === '') error('player 参数缺失');
+        $sessionId = generateSessionId();
+        $now = time();
+        $st = $db->prepare("INSERT INTO mc_auth_sessions
+            (session_id, player_name, status, provider, ip_address, created_at, expires_at)
+            VALUES (?, ?, 'pending', 'gitee', ?, ?, ?)");
+        $ip = $_SERVER['REMOTE_ADDR'] ?? '';
+        $st->execute([$sessionId, $playerName, $ip, $now, $now + 600]);
+
+        $redirectUri = urlencode($callbackUrl);
+        $authUrl = 'https://gitee.com/oauth/authorize?'
+            . http_build_query([
+                'client_id' => $creds['client_id'],
+                'redirect_uri' => $callbackUrl,
+                'response_type' => 'code',
+                'scope' => 'user_info,emails,projects',
+                'state' => $sessionId,
+            ]);
+        success([
+            'session_id' => $sessionId,
+            'auth_url' => $authUrl,
+        ]);
+        break;
+
+    case 'callback':
+        $code = getParam('code');
+        $state = getParam('state');
+        $err = getParam('error');
+        if ($err !== '') {
+            http_response_code(400);
+            while (ob_get_level() > 0) { @ob_end_clean(); }
+            echo '<h2>Gitee 授权失败</h2><p>' . htmlspecialchars($err) . '</p><p><a href="javascript:history.back()">返回</a></p>';
+            exit;
+        }
+        if ($code === '' || $state === '') {
+            error('code/state 参数缺失');
+        }
+        // 查 session
+        $st = $db->prepare("SELECT * FROM mc_auth_sessions WHERE session_id = ?");
+        $st->execute([$state]);
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$row) error('会话不存在', 404);
+        if (time() > (int)$row['expires_at']) {
+            $db->prepare("UPDATE mc_auth_sessions SET status='expired' WHERE session_id=?")->execute([$state]);
+            error('会话已过期', 410);
+        }
+        // 换 token
+        $tokenUrl = 'https://gitee.com/oauth/token';
+        $res = giteePost($tokenUrl, [
+            'client_id' => $creds['client_id'],
+            'client_secret' => $creds['client_secret'],
+            'grant_type' => 'authorization_code',
+            'code' => $code,
+            'redirect_uri' => $callbackUrl,
+        ]);
+        if ($res['http_code'] !== 200 && $res['http_code'] !== 201) {
+            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$state]);
+            error('token 交换失败: ' . mb_substr((string)$res['body'], 0, 200), 502);
+        }
+        $tokenData = json_decode((string)$res['body'], true);
+        if (!is_array($tokenData) || empty($tokenData['access_token'])) {
+            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$state]);
+            error('access_token 缺失', 502);
+        }
+        $accessToken = $tokenData['access_token'];
+        // 拉 user 信息
+        $userRes = giteePost('https://gitee.com/api/v5/user', [
+            'access_token' => $accessToken,
+        ]);
+        if ($userRes['http_code'] !== 200) {
+            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$state]);
+            error('user 拉取失败: ' . mb_substr((string)$userRes['body'], 0, 200), 502);
+        }
+        $user = json_decode((string)$userRes['body'], true);
+        if (!is_array($user) || empty($user['login'])) {
+            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$state]);
+            error('user 信息异常', 502);
+        }
+        $giteeLogin = $user['login'];
+        $giteeEmail = $user['email'] ?? '';
+        // Gitee 的 email 可能是 null，走 /user/emails 接口拿
+        if ($giteeEmail === '' || $giteeEmail === null) {
+            $emailRes = giteePost('https://gitee.com/api/v5/user/emails', [
+                'access_token' => $accessToken,
+            ]);
+            if ($emailRes['http_code'] === 200) {
+                $emails = json_decode((string)$emailRes['body'], true);
+                if (is_array($emails)) {
+                    foreach ($emails as $e) {
+                        if (!empty($e['email']) && !empty($e['primary'])) {
+                            $giteeEmail = $e['email'];
+                            break;
+                        }
+                    }
+                    if ($giteeEmail === '') {
+                        foreach ($emails as $e) {
+                            if (!empty($e['email'])) { $giteeEmail = $e['email']; break; }
+                        }
+                    }
+                }
+            }
+        }
+        // 写 session 为 verified
+        $st = $db->prepare("UPDATE mc_auth_sessions SET status='verified',
+            gh_account=?, gh_email=?, gh_access_token=?, verified_at=?
+            WHERE session_id=?");
+        $st->execute([$giteeLogin, $giteeEmail, $accessToken, time(), $state]);
+
+        // 浏览器提示（玩家点完授权后看到）
+        while (ob_get_level() > 0) { @ob_end_clean(); }
+        echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权成功</title></head><body style="font-family:monospace;text-align:center;padding:40px">';
+        echo '<h2 style="color:#4d90fe">✓ Gitee 授权成功</h2>';
+        echo '<p>账号：<b>' . htmlspecialchars($giteeLogin) . '</b></p>';
+        echo $giteeEmail !== '' ? '<p>邮箱：<b>' . htmlspecialchars($giteeEmail) . '</b></p>' : '';
+        echo '<p>正在等待游戏内登录… 请返回游戏</p>';
+        echo '<script>setTimeout(function(){ window.close(); }, 8000);</script>';
+        echo '</body></html>';
+        exit;
+
+    case 'check_session':
+        $sessionId = getParam('session_id');
+        if ($sessionId === '') error('session_id 参数缺失');
+        $st = $db->prepare("SELECT * FROM mc_auth_sessions WHERE session_id = ?");
+        $st->execute([$sessionId]);
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$row) error('会话不存在', 404);
+        if ((int)$row['status'] !== 0 && $row['status'] === 'pending' && time() > (int)$row['expires_at']) {
+            $db->prepare("UPDATE mc_auth_sessions SET status='expired' WHERE session_id=?")->execute([$sessionId]);
+            $row['status'] = 'expired';
+        }
+        success([
+            'status' => $row['status'],
+            'player_name' => $row['player_name'],
+            'provider' => $row['provider'] ?? 'gitee',
+            'gh_account' => $row['gh_account'] ?? '',
+            'gh_email' => $row['gh_email'] ?? '',
+        ]);
+        break;
+
+    default:
+        error('未知 action');
+}
