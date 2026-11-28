@@ -1645,6 +1645,28 @@ public class DatabaseManager {
         }
     }
 
+    /** 查询玩家当前绑定的第三方凭证（ms_account / gh_account），供 /mslogin status 展示 */
+    public java.util.Map<String, String> getPlayerCredentialInfo(String playerName) {
+        java.util.Map<String, String> m = new java.util.HashMap<>();
+        m.put("ms_account", "");
+        m.put("gh_account", "");
+        try {
+            PreparedStatement ps = db.prepareStatement(
+                    "SELECT ms_account, gh_account FROM users WHERE player_name=?");
+            ps.setString(1, playerName);
+            java.sql.ResultSet rs = ps.executeQuery();
+            if (rs.next()) {
+                m.put("ms_account", rs.getString("ms_account") == null ? "" : rs.getString("ms_account"));
+                m.put("gh_account", rs.getString("gh_account") == null ? "" : rs.getString("gh_account"));
+            }
+            rs.close();
+            ps.close();
+        } catch (Exception e) {
+            logger.warning("[getPlayerCredentialInfo] 失败: " + e.getMessage());
+        }
+        return m;
+    }
+
     public void deleteInventoryBackup(
             String name) {
         try {

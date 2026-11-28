@@ -4672,7 +4672,7 @@ public class Main extends JavaPlugin
     private static final Set<String> FROZEN_ALLOWED_CMDS = new HashSet<>(java.util.Arrays.asList(
             "l", "login", "reg", "sdf1_login",
             "注册", "登录",
-            "mslogin", "正版",
+            "mslogin", "正版", "gl", "github", "gitee",
             "找回密码",
             "web", "控制台"));
 
@@ -10548,24 +10548,111 @@ public class Main extends JavaPlugin
             return true;
         }
 
-        // ===== /mslogin 或 /正版：通过Microsoft OAuth正版验证 =====
+        // ===== /mslogin（或 /正版）：第三方登录管理器 CLI =====
+        // 用法：
+        //   /mslogin              → 显示菜单
+        //   /mslogin bind <ms|github|gitee>  → 绑定（发起 OAuth，授权后自动写入凭证列）
+        //   /mslogin unbind <ms|github|gitee> → 解绑（清空 users 表对应凭证列）
+        //   /mslogin status       → 查看当前玩家已绑定的第三方凭证
         if (cmdName.equals("mslogin") || cmdName.equals("正版")) {
             if (!(sender instanceof Player)) {
                 sender.sendMessage("§c仅玩家可用");
                 return true;
             }
             Player p = (Player) sender;
-            if (loggedIn.contains(p.getName())) {
-                p.sendMessage("§c您已登录，无需重复验证");
+            String msPname = p.getName();
+            // 不带参数 → 菜单
+            if (args.length < 2) {
+                p.sendMessage("§6§l===== 第三方登录管理器 =====");
+                p.sendMessage("§7绑定: §f/mslogin bind §7<ms|github|gitee>");
+                p.sendMessage("§7解绑: §f/mslogin unbind §7<ms|github|gitee>");
+                p.sendMessage("§7状态: §f/mslogin status");
+                p.sendMessage("§6§l===========================");
                 return true;
             }
-            // 检查是否已在等待验证
-            if (webManager != null && webManager.isMinecraftAuthPending(p.getName())) {
-                p.sendMessage("§e您已有一个验证会话进行中，请查看聊天中的链接");
+            String msSub = args[1].toLowerCase();
+            if (msSub.equals("bind")) {
+                if (!loggedIn.contains(msPname)) {
+                    p.sendMessage("§c请先 §e/l <密码> §c登录，再执行 /mslogin bind");
+                    return true;
+                }
+                if (args.length < 3) {
+                    p.sendMessage("§c用法: §f/mslogin bind <ms|github|gitee>");
+                    return true;
+                }
+                String msTarget = args[2].toLowerCase();
+                if (webManager == null) {
+                    p.sendMessage("§cWeb后端未启用，无法绑定");
+                    return true;
+                }
+                if (msTarget.equals("ms")) {
+                    if (webManager.isMinecraftAuthPending(msPname)) {
+                        p.sendMessage("§e您已有一个验证会话进行中，请查看聊天中的链接");
+                        return true;
+                    }
+                    handleMinecraftAuth(p);
+                } else if (msTarget.equals("github")) {
+                    if (webManager.isGitHubAuthPending(msPname)) {
+                        p.sendMessage("§e您已有一个 GitHub 验证会话进行中");
+                        return true;
+                    }
+                    webManager.startGitHubAuth(p);
+                } else if (msTarget.equals("gitee")) {
+                    if (webManager.isGiteeAuthPending(msPname)) {
+                        p.sendMessage("§e您已有一个 Gitee 验证会话进行中");
+                        return true;
+                    }
+                    webManager.startGiteeAuth(p);
+                } else {
+                    p.sendMessage("§c未知绑定目标: " + msTarget + "，请选 ms / github / gitee");
+                    return true;
+                }
+                p.sendMessage("§a已发起 " + msTarget + " 绑定，请按聊天链接完成授权。授权成功后自动写入凭证并登录");
                 return true;
             }
-            // 发起Microsoft OAuth验证
-            handleMinecraftAuth(p);
+            if (msSub.equals("unbind")) {
+                if (!loggedIn.contains(msPname)) {
+                    p.sendMessage("§c请先登录，再解绑");
+                    return true;
+                }
+                if (args.length < 3) {
+                    p.sendMessage("§c用法: §f/mslogin unbind <ms|github|gitee>");
+                    return true;
+                }
+                String msTarget = args[2].toLowerCase();
+                if (getDb() == null) {
+                    p.sendMessage("§c数据库未就绪，无法解绑");
+                    return true;
+                }
+                if (msTarget.equals("ms")) {
+                    getDb().setMsAccount(msPname, "", "");
+                    p.sendMessage("§a已解绑微软凭证（ms_account / ms_email 已清空）");
+                } else if (msTarget.equals("github")) {
+                    getDb().setGhAccount(msPname, "", "");
+                    p.sendMessage("§a已解绑 GitHub 凭证（gh_account / gh_email 已清空）");
+                } else if (msTarget.equals("gitee")) {
+                    getDb().setGhAccount(msPname, "", "");
+                    p.sendMessage("§a已解绑 Gitee 凭证（gh_account / gh_email 已清空）");
+                } else {
+                    p.sendMessage("§c未知解绑目标: " + msTarget + "，请选 ms / github / gitee");
+                    return true;
+                }
+                return true;
+            }
+            if (msSub.equals("status")) {
+                if (getDb() == null) {
+                    p.sendMessage("§c数据库未就绪");
+                    return true;
+                }
+                java.util.Map<String, String> info = getDb().getPlayerCredentialInfo(msPname);
+                p.sendMessage("§6§l===== 当前绑定状态 =====");
+                p.sendMessage("§7玩家: §f" + msPname);
+                p.sendMessage("§7微软: " + (info.getOrDefault("ms_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("ms_account")));
+                p.sendMessage("§7GitHub: " + (info.getOrDefault("gh_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("gh_account")));
+                p.sendMessage("§6§l======================");
+                return true;
+            }
+            p.sendMessage("§c未知子命令: " + msSub + "，可用: bind / unbind / status");
             return true;
         }
 
