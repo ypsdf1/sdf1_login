@@ -1944,8 +1944,14 @@ function syncLogin() {
             $oldLastLoginTime = 0;
             $sel = $db->prepare("SELECT email, register_time, points, last_login_time FROM users WHERE player_name = :selName");
             $sel->bindValue(':selName', $name, SQLITE3_TEXT);
-            $sel->execute();
-            $selRow = $sel->fetchArray(SQLITE3_ASSOC);
+            // ★ 15m44z 修（最后登录 PHP 不存根因）：db_mode=mysql 下 getDB() 返回 SdfDbRouter→SdfMySqlStmt，
+            //   SQLite 风格 `$sel->execute(); $sel->fetchArray()` 在 MySQL 模式必炸：SdfMySqlStmt 没有
+            //   fetchArray（只在 execute() 返回的 SdfMySqlResult 上才有）。原代码 execute 返回值被丢弃，
+            //   fetchArray 误调在 stmt 上 → 抛「SdfMySqlStmt::fetchArray() 未实现」→ 外层 catch ROLLBACK，
+            //   整批 713 人全回滚，synced_count=0，hfhghg last_login_time 永远 0。
+            //   改「execute 返回值接住再 fetchArray」，MySQL/SQLite 双兼容（与下方清理段 1981-1986 正确范式对齐）。
+            $selRes = $sel->execute();
+            $selRow = $selRes ? $selRes->fetchArray(SQLITE3_ASSOC) : false;
             if ($selRow) {
                 $oldEmail = (string)($selRow['email'] ?? '');
                 $oldRegisterTime = (int)($selRow['register_time'] ?? 0);
@@ -2067,6 +2073,9 @@ function syncLogin() {
         $db->exec("COMMIT");
     } catch (\Throwable $e) {
         try { $db->exec("ROLLBACK"); } catch (\Throwable $e2) {}
+        // ★ 15m44z：外层 catch 必须记日志，否则整批事务 ROLLBACK 静默失败、synced_count=0 无从定位
+        //   （本 bug 的根因 fetchArray 未实现就是被这个无日志 catch 吞掉的）
+        debugLog("sync_login: 事务异常已回滚", ['error' => $e->getMessage(), 'synced_before_rollback' => $count]);
     }
 
     debugLog("sync_login: 同步完成", ['synced_count' => $count, 'cleared_users' => ($orphanedUsers ?? []) ? count($orphanedUsers) : 0]);
