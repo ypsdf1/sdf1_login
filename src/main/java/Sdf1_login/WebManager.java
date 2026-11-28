@@ -8167,6 +8167,9 @@ public class WebManager {
         //   用 HMAC-SHA256 加签加密后传 oauth=<密文>，PHP 同算法解密。真值不明文入 PHP/日志。
         String ghOauth = java.net.URLEncoder.encode(
                 OauthFallback.buildOauthCiphertext(OauthFallback.GITHUB, secretKey), StandardCharsets.UTF_8);
+        // ★ 点了必吱声：后台 doGet 可能卡 4s+（CF 断流/网络慢），期间玩家端若零反馈就是"死静默"。
+        //   提交前同步发一条「正在生成授权…」占位，让玩家立刻知道状态；后台各出口再补最终结果。
+        player.sendMessage("§e正在连接 Web 后端，生成 GitHub 授权链接…（若网络慢请稍候数秒）");
         webExecutor.submit(() -> {
             try {
                 String url = webBaseUrl + "/api/gh_oauth.php?purpose=login&action=create_session&player="
@@ -8175,7 +8178,8 @@ public class WebManager {
                         + "&oauth=" + ghOauth;
                 String response = doGet(url);
                 if (response == null) {
-                    player.sendMessage("§c无法连接Web后端");
+                    plugin.getLogger().warning("[GitHub登录] doGet 返回 null（Web通信未启用/SSL断路器开/连接超时15s）player=" + playerName);
+                    player.sendMessage("§c无法连接 Web 后端（网络超时或 Web 通信未启用），请重试");
                     return;
                 }
                 com.google.gson.JsonObject json;
@@ -8214,8 +8218,9 @@ public class WebManager {
                 });
                 startGitHubAuthPoller(playerName, sessionId, player);
             } catch (Exception e) {
-                plugin.getLogger().warning("[GitHub登录] 创建会话失败: " + e.getMessage());
-                player.sendMessage("§c验证请求失败，请稍后重试");
+                plugin.getLogger().warning("[GitHub登录] 创建会话失败（详细）: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                e.printStackTrace();
+                player.sendMessage("§c生成 GitHub 授权链接失败: " + e.getClass().getSimpleName() + "，请稍后重试");
             }
         });
     }
@@ -8357,6 +8362,8 @@ public class WebManager {
         // ★ oauth.md 加签兜底：img.json 炸开/占位时，把 jar 内 oauth.md 的 Gitee 真值加签加密传 oauth=<密文>。
         String giOauth = java.net.URLEncoder.encode(
                 OauthFallback.buildOauthCiphertext(OauthFallback.GITEE, secretKey), StandardCharsets.UTF_8);
+        // ★ 点了必吱声：提交前同步发「正在生成授权…」占位，避免后台 doGet 卡顿时玩家端死静默。
+        player.sendMessage("§e正在连接 Web 后端，生成 Gitee 授权链接…（若网络慢请稍候数秒）");
         webExecutor.submit(() -> {
             try {
                 String url = webBaseUrl + "/api/gitee_oauth.php?action=create_session&player="
@@ -8365,7 +8372,8 @@ public class WebManager {
                         + "&oauth=" + giOauth;
                 String response = doGet(url);
                 if (response == null) {
-                    player.sendMessage("§c无法连接Web后端");
+                    plugin.getLogger().warning("[Gitee登录] doGet 返回 null（Web通信未启用/SSL断路器开/连接超时15s）player=" + playerName);
+                    player.sendMessage("§c无法连接 Web 后端（网络超时或 Web 通信未启用），请重试");
                     return;
                 }
                 com.google.gson.JsonObject json;
@@ -8404,8 +8412,9 @@ public class WebManager {
                 });
                 startGiteeAuthPoller(playerName, sessionId, player);
             } catch (Exception e) {
-                plugin.getLogger().warning("[Gitee登录] 创建会话失败: " + e.getMessage());
-                player.sendMessage("§c验证请求失败，请稍后重试");
+                plugin.getLogger().warning("[Gitee登录] 创建会话失败（详细）: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                e.printStackTrace();
+                player.sendMessage("§c生成 Gitee 授权链接失败: " + e.getClass().getSimpleName() + "，请稍后重试");
             }
         });
     }
