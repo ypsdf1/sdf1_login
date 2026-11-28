@@ -10564,10 +10564,14 @@ public class Main extends JavaPlugin
             // 不带参数 → 菜单
             if (args.length < 2) {
                 p.sendMessage("§6§l===== 第三方登录管理器 =====");
-                p.sendMessage("§7绑定: §f/mslogin bind §7<ms|github|gitee>");
-                p.sendMessage("§7解绑: §f/mslogin unbind §7<ms|github|gitee>");
-                p.sendMessage("§7状态: §f/mslogin status");
-                p.sendMessage("§6§l===========================");
+                p.sendMessage("§7把游戏账号绑定到第三方平台，换设备也能一键还原装备。");
+                p.sendMessage("");
+                p.sendMessage("§e  绑定§7  §f/mslogin bind <ms|github|gitee>");
+                p.sendMessage("§e  解绑§7  §f/mslogin unbind <ms|github|gitee>");
+                p.sendMessage("§e  查看§7  §f/mslogin status");
+                p.sendMessage("");
+                p.sendMessage("§7提示: 绑定后换设备，用 §f/gl <平台> §7即可一键登录并还原装备。");
+                p.sendMessage("§6§l===============================");
                 return true;
             }
             String msSub = args[1].toLowerCase();
@@ -10674,8 +10678,10 @@ public class Main extends JavaPlugin
                     provider = args[1].toLowerCase();
                 } else {
                     p.sendMessage("§6§l===== 第三方登录 =====");
-                    p.sendMessage("§7执行 §f/gl github §7或 §f/gl gitee §7选择登录方式");
-                    p.sendMessage("§7GitHub / Gitee 授权成功后会自动登录并还原装备");
+                    p.sendMessage("§7选一个平台登录，授权后自动还原装备。");
+                    p.sendMessage("§e  /gl github §7— GitHub 账号登录");
+                    p.sendMessage("§e  /gl gitee §7  — Gitee 账号登录");
+                    p.sendMessage("§7提示: 还没绑定？先用 §f/mslogin bind §7绑定第三方账号。");
                     p.sendMessage("§6§l====================");
                     return true;
                 }
