@@ -8160,7 +8160,7 @@ public class WebManager {
         String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
         webExecutor.submit(() -> {
             try {
-                String url = webBaseUrl + "/api/gh_user_oauth.php?action=create_session&player="
+                String url = webBaseUrl + "/api/gh_oauth.php?purpose=login&action=create_session&player="
                         + java.net.URLEncoder.encode(playerName, StandardCharsets.UTF_8)
                         + "&secret=" + secret;
                 String response = doGet(url);
@@ -8238,8 +8238,10 @@ public class WebManager {
                 webExecutor.submit(() -> {
                     try {
                         String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
-                        String url = webBaseUrl + "/api/gh_user_oauth.php?action=check_session&session_id="
-                                + java.net.URLEncoder.encode(pollData[0], StandardCharsets.UTF_8)
+                        // ★ 15m44z：gh_oauth.php 登录用途按玩家名查持久会话
+                        //   （gh_oauth.php 写 mc_auth_sessions 时 session_id='ghlogin_'+md5(playerName)）
+                        String url = webBaseUrl + "/api/gh_oauth.php?purpose=login&action=check_session&player="
+                                + java.net.URLEncoder.encode(playerName, StandardCharsets.UTF_8)
                                 + "&secret=" + secret;
                         String response = doGet(url);
                         if (response == null) return;
