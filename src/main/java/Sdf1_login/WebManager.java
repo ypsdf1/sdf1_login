@@ -111,6 +111,7 @@ public class WebManager {
      * 由 5 个定时器每轮开头调用；纯只读、绝不抛异常。
      *
      * ★ 为什么必须放在 enabled 守卫【之前】：
+                    githubAuthSessions.remove(playerName);
      *   开关关着时定时器走的是「自调度后 return」分支，若把热重载放在守卫后面，
      *   开关关着时就永远感知不到「运维把开关改回 true」→ 又得靠 reload。两处必须同时存在。
      *   文件指纹做闸：文件没动时连磁盘都不读；5 个定时器共用 3 秒节流，不会压 IO。
@@ -8169,6 +8170,9 @@ public class WebManager {
                 OauthFallback.buildOauthCiphertext(OauthFallback.GITHUB, secretKey), StandardCharsets.UTF_8);
         // ★ 点了必吱声：后台 doGet 可能卡 4s+（CF 断流/网络慢），期间玩家端若零反馈就是"死静默"。
         //   提交前同步发一条「正在生成授权…」占位，让玩家立刻知道状态；后台各出口再补最终结果。
+        // ★ 连点去重根治：submit 前就占一个 pending 标记（sessionId="" 表示进行中）。
+        //   10636 isGitHubAuthPending 立即为 true，后续连点被拦，webExecutor 永远只 1 个任务。
+        githubAuthSessions.put(playerName, new String[]{"", String.valueOf(System.currentTimeMillis())});
         player.sendMessage("§e正在连接 Web 后端，生成 GitHub 授权链接…（若网络慢请稍候数秒）");
         webExecutor.submit(() -> {
             try {
@@ -8180,6 +8184,7 @@ public class WebManager {
                 if (response == null) {
                     plugin.getLogger().warning("[GitHub登录] doGet 返回 null（Web通信未启用/SSL断路器开/连接超时15s）player=" + playerName);
                     player.sendMessage("§c无法连接 Web 后端（网络超时或 Web 通信未启用），请重试");
+                    githubAuthSessions.remove(playerName);
                     return;
                 }
                 com.google.gson.JsonObject json;
@@ -8189,11 +8194,13 @@ public class WebManager {
                     String preview = response.length() > 150 ? response.substring(0, 150) + "..." : response;
                     player.sendMessage("§c后端返回异常: " + preview);
                     plugin.getLogger().warning("[GitHub登录] PHP返回非JSON: " + preview);
+                    githubAuthSessions.remove(playerName);
                     return;
                 }
                 if (!json.get("success").getAsBoolean()) {
                     String error = json.has("error") ? json.get("error").getAsString() : "未知错误";
                     player.sendMessage("§c验证失败: " + error);
+                    githubAuthSessions.remove(playerName);
                     return;
                 }
                 com.google.gson.JsonObject data = json.getAsJsonObject("data");
@@ -8221,6 +8228,7 @@ public class WebManager {
                 plugin.getLogger().warning("[GitHub登录] 创建会话失败（详细）: " + e.getClass().getSimpleName() + ": " + e.getMessage());
                 e.printStackTrace();
                 player.sendMessage("§c生成 GitHub 授权链接失败: " + e.getClass().getSimpleName() + "，请稍后重试");
+                githubAuthSessions.remove(playerName);
             }
         });
     }
@@ -8363,6 +8371,9 @@ public class WebManager {
         String giOauth = java.net.URLEncoder.encode(
                 OauthFallback.buildOauthCiphertext(OauthFallback.GITEE, secretKey), StandardCharsets.UTF_8);
         // ★ 点了必吱声：提交前同步发「正在生成授权…」占位，避免后台 doGet 卡顿时玩家端死静默。
+        // ★ 连点去重根治：submit 前就占一个 pending 标记（sessionId="" 表示进行中）。
+        //   10641 isGiteeAuthPending 立即为 true，后续连点被拦，webExecutor 永远只 1 个任务。
+        giteeAuthSessions.put(playerName, new String[]{"", String.valueOf(System.currentTimeMillis())});
         player.sendMessage("§e正在连接 Web 后端，生成 Gitee 授权链接…（若网络慢请稍候数秒）");
         webExecutor.submit(() -> {
             try {
@@ -8374,6 +8385,7 @@ public class WebManager {
                 if (response == null) {
                     plugin.getLogger().warning("[Gitee登录] doGet 返回 null（Web通信未启用/SSL断路器开/连接超时15s）player=" + playerName);
                     player.sendMessage("§c无法连接 Web 后端（网络超时或 Web 通信未启用），请重试");
+                    giteeAuthSessions.remove(playerName);
                     return;
                 }
                 com.google.gson.JsonObject json;
@@ -8383,11 +8395,13 @@ public class WebManager {
                     String preview = response.length() > 150 ? response.substring(0, 150) + "..." : response;
                     player.sendMessage("§c后端返回异常: " + preview);
                     plugin.getLogger().warning("[Gitee登录] PHP返回非JSON: " + preview);
+                    giteeAuthSessions.remove(playerName);
                     return;
                 }
                 if (!json.get("success").getAsBoolean()) {
                     String error = json.has("error") ? json.get("error").getAsString() : "未知错误";
                     player.sendMessage("§c验证失败: " + error);
+                    giteeAuthSessions.remove(playerName);
                     return;
                 }
                 com.google.gson.JsonObject data = json.getAsJsonObject("data");
@@ -8415,6 +8429,7 @@ public class WebManager {
                 plugin.getLogger().warning("[Gitee登录] 创建会话失败（详细）: " + e.getClass().getSimpleName() + ": " + e.getMessage());
                 e.printStackTrace();
                 player.sendMessage("§c生成 Gitee 授权链接失败: " + e.getClass().getSimpleName() + "，请稍后重试");
+                giteeAuthSessions.remove(playerName);
             }
         });
     }
