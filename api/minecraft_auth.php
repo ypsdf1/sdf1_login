@@ -996,11 +996,15 @@ switch ($action) {
         $premiumOwned = $switchOn ? (int)(!empty($result["premium_owned"])) : 1;
         $stmt = $db->prepare("UPDATE mc_auth_sessions SET status = 'verified', mc_uuid = ?, mc_username = ?, mc_access_token = ?, premium_owned = ?, verified_at = ? WHERE session_id = ?");
         $stmt->execute([$result['uuid'], $result['name'], $result['access_token'], $premiumOwned, time(), $sessionId]);
+        // 严格模式(开关开)下未购号 premium_owned=0 → 不算"验证成功", 仅绑定微软账号
+        // 兜底模式(开关关)下 premium_owned 恒1 → 一律验证成功(买了忘勾选也放行)
+        $boundOnly = ($switchOn && !$premiumOwned);
         success([
-            'status' => 'verified',
+            'status' => $boundOnly ? 'bound' : 'verified',
             'mc_uuid' => $result['uuid'],
             'mc_username' => $result['name'],
             'premium_owned' => (bool)$premiumOwned,
+            'bound_only' => $boundOnly,
         ]);
         break;
     }
@@ -1186,7 +1190,7 @@ submitting=false;
 var body='';
 try{body=xhr.responseText||'';}catch(e){}
 try{var d=JSON.parse(body);
-if(d.success){showMsg('✅ 验证成功！请关闭此页面返回游戏','ok');}
+if(d.success){if(d.bound_only){showMsg('已绑定微软账号，未检测到正版权益，5分钟后可再验证','ok');}else{showMsg('✅ 验证成功！请关闭此页面返回游戏','ok');}}
 else{showMsg('❌ '+(d.error||d.message||'验证失败'),'err');enableBtn();}
 }catch(e){showRealStatus(xhr.status,body);}
 }};
