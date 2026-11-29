@@ -8040,7 +8040,9 @@ public class WebManager {
                     offlined[0] = true;
                     plugin.getLogger().info("[正版验证] 玩家下线，转为后台继续轮询: " + playerName);
                 }
-                // 玩家已登录（可能通过其他方式）
+                // 玩家已登录（可能通过 /login 等方式）→ 停止轮询
+                // ★ 用户定调(2026-11-29): 玩家已登录→轮询停止; 玩家 /mslogin 点微软账号且未登录→开始轮询
+                //   停止条件: 1.token 过期未成功 2.轮询成功正版验证(verified)
                 if (plugin.getLoggedIn().contains(playerName)) {
                     plugin.getLogger().info("[正版验证] 玩家已登录，停止轮询: " + playerName);
                     minecraftAuthSessions.remove(playerName);
@@ -8110,6 +8112,7 @@ public class WebManager {
                             String mcUuid = data.has("mc_uuid") ? data.get("mc_uuid").getAsString() : "";
                             String mcUsername = data.has("mc_username") ? data.get("mc_username").getAsString() : "";
                             String sessionPlayer = data.has("player_name") ? data.get("player_name").getAsString() : "";
+
                             // ★ fail-closed：凭证不全 / 会话归属玩家不符 → 一律不放行（继续轮询直到超时）
                             if (mcUuid.isEmpty() || mcUsername.isEmpty()
                                     || (sessionPlayer != null && !sessionPlayer.isEmpty()
