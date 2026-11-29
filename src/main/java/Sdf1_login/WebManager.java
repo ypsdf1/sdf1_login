@@ -7981,6 +7981,21 @@ public class WebManager {
     /**
      * 启动轮询器：定期检查PHP端验证状态
      */
+    /**
+     * ★ 2026-11-29: 线程安全终止 poller。
+     * BukkitRunnable.cancel() 在非主线程(webExecutor 异步 lambda)调用对 scheduler 不生效 →
+     * 导致 expired/failed 后 poller 不停、每秒空转刷日志。改用 scheduler.cancelTask(taskId),
+     * 它线程安全、任意线程可调。
+     */
+    private void cancelSafe(final BukkitRunnable r) {
+        if (r == null) return;
+        int id = r.getTaskId();
+        if (id > 0) {
+            plugin.getServer().getScheduler().cancelTask(id);
+        }
+        r.cancel();
+    }
+
     private void startMinecraftAuthPoller(String playerName, String sessionId, Player player) {
         // 取消已有的轮询器
         BukkitRunnable existing = minecraftAuthPollers.remove(playerName);
@@ -8006,7 +8021,7 @@ public class WebManager {
                     if (player.isOnline()) {
                         player.sendMessage("§c验证超时，请重新发起验证");
                     }
-                    this.cancel();
+                    cancelSafe(this);
                     return;
                 }
                 // ★ 玩家已下线也不停轮询：PHP 一旦判定 verified 就照样写入内存+数据库，
@@ -8020,7 +8035,7 @@ public class WebManager {
                     plugin.getLogger().info("[正版验证] 玩家已登录，停止轮询: " + playerName);
                     minecraftAuthSessions.remove(playerName);
                     minecraftAuthPollers.remove(playerName);
-                    this.cancel();
+                    cancelSafe(this);
                     return;
                 }
                 // 异步查询PHP
@@ -8064,7 +8079,7 @@ public class WebManager {
                                     player.sendMessage("§c验证失败: " + err);
                                 }
                             });
-                            this.cancel();
+                            cancelSafe(this);
                             return;
                         }
                         if (!json.has("data") || !json.get("data").isJsonObject()) {
@@ -8130,7 +8145,7 @@ public class WebManager {
                              });
                             minecraftAuthSessions.remove(playerName);
                             minecraftAuthPollers.remove(playerName);
-                            this.cancel();
+                            cancelSafe(this);
                         } else if ("failed".equals(status) || "expired".equals(status)) {
                             plugin.getLogger().info("[正版验证] 验证失败/过期: " + playerName + " -> " + status);
                             Bukkit.getScheduler().runTask(plugin, () -> {
@@ -8145,7 +8160,7 @@ public class WebManager {
                             });
                             minecraftAuthSessions.remove(playerName);
                             minecraftAuthPollers.remove(playerName);
-                            this.cancel();
+                            cancelSafe(this);
                         }
                         // status == "pending" → 继续轮询
                     } catch (Exception e) {
