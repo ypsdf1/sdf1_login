@@ -373,6 +373,14 @@ public class WebManager {
     private static final int HTTP_CONNECT_TIMEOUT_S = 10;     // 连接（含TLS握手）超时秒数 ★ 125批：4→10（关CF直连源站跨网抖动，4s太短判死→熔断；10s扛住偶发慢连接）
     private static final int GET_REQUEST_TIMEOUT_S = 15;     // GET 响应超时（原30秒：链路挂起时白等30秒还刷屏）
     private static final int CONNECT_RETRY_MAX = 1;          // 连接阶段失败后的立即重试次数
+    /**
+     * ★ 2026-11-29: 所有 web HTTP 请求的【全局响应上限】120 秒。
+     * 语义：120s 都回不了 1 个 http api = 服务端挂了, 应扭头修 PHP, 而非让 Java 无限制白等。
+     * 用法：各请求构建点的 .timeout(X) 统一包成 reqTimeoutSec(X) 取 min(X, MAX), 既保留快判死(8/10/15s)
+     * 又不允许任何请求超过 120s。
+     */
+    private static final int MAX_REQUEST_TIMEOUT_S = 120;
+    private static int reqTimeoutSec(int x) { return x < MAX_REQUEST_TIMEOUT_S ? x : MAX_REQUEST_TIMEOUT_S; }
     // 旁路线程池：超时的HTTP请求挪到这里继续等，不占DB队列的门（最多8个慢请求同时挂着）
     private final java.util.concurrent.ExecutorService httpSideExecutor =
             new java.util.concurrent.ThreadPoolExecutor(0, 8, 30L, java.util.concurrent.TimeUnit.SECONDS,
@@ -949,7 +957,7 @@ public class WebManager {
         try {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(urlStr))
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(Duration.ofSeconds(reqTimeoutSec(10)))
                     .header("User-Agent", "Sdf1-WebManager/2.8-http")
                     .header("Accept", "application/json")
                     .GET()
@@ -1107,7 +1115,7 @@ public class WebManager {
         try {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(urlStr))
-                    .timeout(Duration.ofSeconds(timeoutSeconds))  // ★ 2026-10-08 按入参超时：普通 15 秒，补单 8 秒（POLLER_TIMEOUT_S）
+                    .timeout(Duration.ofSeconds(reqTimeoutSec(timeoutSeconds)))  // ★ 2026-10-08 按入参超时：普通 15 秒，补单 8 秒（POLLER_TIMEOUT_S）
                     .header("User-Agent", "Sdf1-WebManager/2.9")
                     .header("Accept", "application/json")
                     .GET()
@@ -1184,7 +1192,7 @@ public class WebManager {
         try {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(urlStr))
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(Duration.ofSeconds(reqTimeoutSec(10)))
                     .header("User-Agent", "Sdf1-WebManager/2.8")
                     .GET()
                     .build();
@@ -1221,7 +1229,7 @@ public class WebManager {
         try {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(urlStr))
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(Duration.ofSeconds(reqTimeoutSec(10)))
                     .header("User-Agent", "Sdf1-WebManager/2.8")
                     .header("Content-Type", "application/json; charset=UTF-8")
                     .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
@@ -1274,7 +1282,7 @@ public class WebManager {
         try {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(urlStr))
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(Duration.ofSeconds(reqTimeoutSec(10)))
                     .header("User-Agent", "Sdf1-WebManager/2.8")
                     .header("Content-Type", "application/json; charset=UTF-8")
                     .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
@@ -1340,7 +1348,7 @@ public class WebManager {
         try {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(urlStr))
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(Duration.ofSeconds(reqTimeoutSec(10)))
                     .header("User-Agent", "Sdf1-WebManager/2.8-http")
                     .header("Content-Type", "application/json; charset=UTF-8")
                     .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
@@ -1384,7 +1392,7 @@ public class WebManager {
             try {
                 HttpRequest req = HttpRequest.newBuilder()
                         .uri(URI.create(urlStr))
-                        .timeout(Duration.ofSeconds(10))
+                        .timeout(Duration.ofSeconds(reqTimeoutSec(10)))
                         .header("User-Agent", "Sdf1-WebManager/2.8")
                         .header("Content-Type", "application/json; charset=UTF-8")
                         .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
@@ -3722,7 +3730,7 @@ public class WebManager {
         try {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(urlStr))
-                    .timeout(Duration.ofSeconds(TX_SYNC_HTTP_TIMEOUT_S))
+                    .timeout(Duration.ofSeconds(reqTimeoutSec(TX_SYNC_HTTP_TIMEOUT_S)))
                     .header("User-Agent", "Sdf1-WebManager/2.9")
                     .header("Content-Type", "application/json; charset=UTF-8")
                     .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
