@@ -8289,7 +8289,7 @@ public class WebManager {
                     githubAuthSessions.remove(playerName);
                     githubAuthPollers.remove(playerName);
                     if (player.isOnline()) player.sendMessage("§c验证超时，请重新发起验证");
-                    this.cancel();
+                    cancelSafe(this);
                     return;
                 }
                 if (plugin.getLoggedIn().contains(playerName)) {
@@ -8326,7 +8326,7 @@ public class WebManager {
                             Bukkit.getScheduler().runTask(plugin, () -> {
                                 if (player.isOnline()) player.sendMessage("§c验证失败: " + err);
                             });
-                            this.cancel();
+                            cancelSafe(this);
                             return;
                         }
                         if (!json.has("data") || !json.get("data").isJsonObject()) {
@@ -8368,7 +8368,7 @@ public class WebManager {
                             });
                             githubAuthSessions.remove(playerName);
                             githubAuthPollers.remove(playerName);
-                            this.cancel();
+                            cancelSafe(this);
                         } else if ("failed".equals(status) || "expired".equals(status)) {
                             plugin.getLogger().info("[GitHub登录] 验证失败/过期: " + playerName + " -> " + status);
                             Bukkit.getScheduler().runTask(plugin, () -> {
@@ -8376,7 +8376,7 @@ public class WebManager {
                             });
                             githubAuthSessions.remove(playerName);
                             githubAuthPollers.remove(playerName);
-                            this.cancel();
+                            cancelSafe(this);
                         }
                     } catch (Exception e) {
                         plugin.getLogger().warning("[GitHub登录] 轮询查询异常: " + e.getMessage());
@@ -8495,7 +8495,7 @@ public class WebManager {
                     giteeAuthSessions.remove(playerName);
                     giteeAuthPollers.remove(playerName);
                     if (player.isOnline()) player.sendMessage("§c验证超时，请重新发起验证");
-                    this.cancel();
+                    cancelSafe(this);
                     return;
                 }
                 if (plugin.getLoggedIn().contains(playerName)) {
@@ -8530,7 +8530,7 @@ public class WebManager {
                             Bukkit.getScheduler().runTask(plugin, () -> {
                                 if (player.isOnline()) player.sendMessage("§c验证失败: " + err);
                             });
-                            this.cancel();
+                            cancelSafe(this);
                             return;
                         }
                         if (!json.has("data") || !json.get("data").isJsonObject()) {
@@ -8570,7 +8570,7 @@ public class WebManager {
                             });
                             giteeAuthSessions.remove(playerName);
                             giteeAuthPollers.remove(playerName);
-                            this.cancel();
+                            cancelSafe(this);
                         } else if ("failed".equals(status) || "expired".equals(status)) {
                             plugin.getLogger().info("[Gitee登录] 验证失败/过期: " + playerName + " -> " + status);
                             Bukkit.getScheduler().runTask(plugin, () -> {
@@ -8578,7 +8578,7 @@ public class WebManager {
                             });
                             giteeAuthSessions.remove(playerName);
                             giteeAuthPollers.remove(playerName);
-                            this.cancel();
+                            cancelSafe(this);
                         }
                     } catch (Exception e) {
                         plugin.getLogger().warning("[Gitee登录] 轮询查询异常: " + e.getMessage());
