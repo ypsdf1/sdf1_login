@@ -8108,19 +8108,22 @@ public class WebManager {
                                         + sessionPlayer + ", uuid=" + mcUuid + ", name=" + mcUsername);
                                 return;
                             }
-                            // ★ 正版 vs 非正版分流（PHP 侧 getMinecraftEntitlement 已判）
-                            //   - premium_owned=true → 永久内存标记 + 绑定账号 + 自动登录
-                            //   - 否则 → 仅绑定账号到玩家，不写内存标记，下次进服走普通登录（5分钟临时标记）
+                            // ★ 正版验证开关分流（config.premiumVerifyEnabled，默认开）：
+                            //   - 开 → 仅 entitlements 真到账(premium_owned=true) 才写永久标记，其余走 5 分钟临时兜底
+                            //   - 关 → 流程不变但一律 5 分钟临时标记(不写永久)，重启即失效；token 不入库，下个 token 重来
                             boolean premiumOwned = data.has("premium_owned") && data.get("premium_owned").getAsBoolean();
-                            if (premiumOwned) {
-                                plugin.getLogger().info("[正版验证] 验证成功(已购正版): " + playerName + " -> " + mcUsername + " (" + mcUuid + ")");
-                                // 记录为已验证正版玩家（永久内存标记，重启前有效）
+                            final boolean _switchOn = config.premiumVerifyEnabled;
+                            final boolean _permanent = _switchOn && premiumOwned;  // 开关开且真到账才永久
+                            if (_permanent) {
+                                plugin.getLogger().info("[正版验证] 验证成功(已购正版·开关开): " + playerName + " -> " + mcUsername + " (" + mcUuid + ")");
                                 plugin.addVerifiedPremiumPlayer(playerName, mcUuid, mcUsername);
-                                // 绑定账号：把 mc_username 写入 users.ms_account（玩家名 → 正版账号名）
                                 plugin.getDb().setMsAccount(playerName, mcUsername, null);
                             } else {
-                                plugin.getLogger().info("[正版验证] 验证成功(未购正版): " + playerName + " -> " + mcUsername + " (" + mcUuid + ")，仅绑定不走正版自动登录");
-                                // 仅绑定账号：写 mc_username 到 ms_account，供下次进服"按凭证还原背包"
+                                if (_switchOn) {
+                                    plugin.getLogger().info("[正版验证] 验证成功(未到账·开关开走兜底): " + playerName + " -> " + mcUsername + " (" + mcUuid + ")，仅绑定+5分钟临时标记");
+                                } else {
+                                    plugin.getLogger().info("[正版验证] 验证成功(开关关·兜底): " + playerName + " -> " + mcUsername + " (" + mcUuid + ")，仅绑定+5分钟临时标记");
+                                }
                                 plugin.getDb().setMsAccount(playerName, mcUsername, null);
                             }
                             // ★ 记录OAuth登录IP（用于异地登录风控）
@@ -8130,14 +8133,14 @@ public class WebManager {
                             if (oauthIP != null && !oauthIP.isEmpty()) {
                                 plugin.getDb().setField(playerName, "last_oauth_ip", oauthIP);
                             }
-                             // 在主线程执行自动登录(提示按 premiumOwned 分流)
-                             final boolean _premium = premiumOwned;
+                             // 在主线程执行自动登录(提示按「开关+正版本」分流: 永久标记 vs 5分钟兜底)
+                             final boolean _perm = _permanent;
                              Bukkit.getScheduler().runTask(plugin, () -> {
                                  if (player.isOnline() && !plugin.getLoggedIn().contains(playerName)) {
-                                     if (_premium) {
+                                     if (_perm) {
                                          player.sendMessage("§a§l正版验证成功！欢迎 "+mcUsername+"！(已标记为正版玩家, 自动登录生效)");
                                      } else {
-                                         player.sendMessage("§a微软账号已绑定 "+mcUsername+"(未检测到正版权益, 普通登录 5 分钟临时放行)");
+                                         player.sendMessage("§a微软账号已绑定 "+mcUsername+"(5分钟临时放行)");
                                          player.sendMessage("§7如需正版自动登录, 请确认该 Microsoft 账号已购买 Minecraft Java 版后重试");
                                      }
                                      plugin.autoLogin(player, "premium");
