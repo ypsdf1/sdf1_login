@@ -156,33 +156,6 @@ function ensureTable($db) {
     } catch (\Throwable $e) { /* 忽略,表可能还没数据 */ }
 }
 
-/**
- * 生成随机session_id
- */
-
-/**
- * ★ 正版验证开关（读 img.json 顶层「正版验证开关」，缺省=开）。
- *   - 开(true,默认) → 严格: 仅 entitlements 真到账才算正版
- *   - 关(false) → 兜底: 流程不变但一律 5 分钟临时标记
- *   读取优先级: img.json > account.json > 默认 true。每次调用重读文件(懒重载,不缓存)。
- */
-function premiumVerifyEnabled() {
-    foreach ([__DIR__ . '/../img.json', __DIR__ . '/../account.json'] as $f) {
-        if (!is_file($f)) continue;
-        $d = json_decode((string)@file_get_contents($f), true);
-        if (is_array($d)) {
-            if (isset($d["正版验证开关"])) {
-                $v = $d["正版验证开关"];
-                return (is_bool($v) ? $v : (is_numeric($v) ? ((float)$v > 0) : filter_var($v, FILTER_VALIDATE_BOOLEAN)));
-            }
-            if (is_array($d["server"] ?? null) && isset($d["server"]["正版验证开关"])) {
-                $v = $d["server"]["正版验证开关"];
-                return (is_bool($v) ? $v : (is_numeric($v) ? ((float)$v > 0) : filter_var($v, FILTER_VALIDATE_BOOLEAN)));
-            }
-        }
-    }
-    return true; // 缺省=开
-}
 function generateSessionId() {
     return bin2hex(random_bytes(16));
 }
@@ -773,9 +746,8 @@ switch ($action) {
         if ($session['status'] === 'verified') {
             $result['mc_uuid'] = $session['mc_uuid'];
             $result['mc_username'] = $session['mc_username'];
-             // ★ 正版验证开关门控(2026-11-29): premium_owned 由 verify_code 按开关存库——
-             //   开关开(默认)=严格(entitlements 真到账才 1); 开关关=兜底(恒 1)。
-             //   此处读 DB 列, check_session 与 verify_code 天然一致。
+              // ★ premium_owned 恒 1 = 验证流程通过 (Java poller 据「正版验证开关」决定永久/5分钟)
+              //   此处读 DB 列(verify_code 存 1), check_session 与 verify_code 一致。
             $result['premium_owned'] = !empty($session['premium_owned']); // ★ 读 DB 列(verify_code 按 entitlements 结果存, 0/1)
             $result['verified_at'] = $session['verified_at'];
         } elseif ($session['status'] === 'failed') {
@@ -1019,18 +991,14 @@ switch ($action) {
             error('验证失败: ' . $result['error']);
         }
 
-        // 验证成功 ★ 正版验证开关门控 premium_owned 落库:
-        //   开关开(默认) → 严格: 仅 completeAuthFlow 的 entitlements 真到账($result.premium_owned)才记 1, 其余 0
-        //   开关关 → 兜底: 一律 1(流程不变, 正版验证失败也放行)
-        $switchOn = premiumVerifyEnabled();
-        $premiumOwned = $switchOn ? (int)(!empty($result["premium_owned"])) : 1;
-        $stmt = $db->prepare("UPDATE mc_auth_sessions SET status = 'verified', mc_uuid = ?, mc_username = ?, mc_access_token = ?, premium_owned = ?, verified_at = ? WHERE session_id = ?");
-        $stmt->execute([$result['uuid'], $result['name'], $result['access_token'], $premiumOwned, time(), $sessionId]);
+        // 验证成功（premium_owned 恒 1 = 验证流程通过, Java poller 据开关决定永久/5分钟）
+        $stmt = $db->prepare("UPDATE mc_auth_sessions SET status = 'verified', mc_uuid = ?, mc_username = ?, mc_access_token = ?, premium_owned = 1, verified_at = ? WHERE session_id = ?");
+        $stmt->execute([$result['uuid'], $result['name'], $result['access_token'], time(), $sessionId]);
         success([
             'status' => 'verified',
             'mc_uuid' => $result['uuid'],
             'mc_username' => $result['name'],
-            'premium_owned' => (bool)$premiumOwned,  // ★ 回传开关门控后的正版判定(Java poller 据此决定永久/5分钟)
+            'premium_owned' => true,  // ★ 恒 true: 验证流程通过
         ]);
         break;
     }
