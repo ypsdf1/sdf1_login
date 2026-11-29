@@ -149,10 +149,10 @@ function ensureTable($db) {
     try {
         $db->exec("ALTER TABLE mc_auth_sessions ADD COLUMN premium_owned INTEGER DEFAULT 0");
     } catch (\Throwable $e) { /* 已存在则忽略 */ }
-    // ★ 2026-11-29: 启动清理——仅把"超过 5 分钟"的旧 failed 置 expired,
-    //   近期 failed(5min 内)保留, 让用户能重新发起验证, 避免"秒拒"残留。
+    // ★ 2026-11-29: 启动清理——仅把"超过 10 分钟(600s 窗口)"的旧 failed 置 expired,
+    //   近期 failed(10min 内)保留, 让用户能在粘贴页重发授权码自愈, 避免"秒拒"残留。
     try {
-        $db->exec("UPDATE mc_auth_sessions SET status = 'expired' WHERE status = 'failed' AND created_at < " . (time() - 300));
+        $db->exec("UPDATE mc_auth_sessions SET status = 'expired' WHERE status = 'failed' AND created_at < " . (time() - 600));
     } catch (\Throwable $e) { /* 忽略,表可能还没数据 */ }
 }
 
@@ -680,7 +680,7 @@ switch ($action) {
             error('Microsoft OAuth未配置：缺少MS_CLIENT_ID，请在pay_secrets.php中设置');
         }
 
-        // 清理该玩家的旧会话
+        // 清理该玩家的旧会话(含 expired/failed/pending, 仅保留 verified 历史)
         $stmt = $db->prepare("DELETE FROM mc_auth_sessions WHERE player_name = ? AND status != 'verified'");
         $stmt->execute([$player]);
 
@@ -950,8 +950,8 @@ switch ($action) {
             error('会话不存在或已过期');
         }
         if ($session['status'] !== 'pending') {
-            // ★ 2026-11-29 自愈: failed 且仍在 10min 窗口内 → 重置 pending 允许重发(不秒拒); 超出窗口 → expired
-            if ($session['status'] === 'failed' && time() < $session['expires_at']) {
+            // ★ 2026-11-29 自愈: failed/expired 且仍在 10min 窗口内 → 重置 pending 允许重发(不秒拒); 超出窗口 → expired
+            if (($session['status'] === 'failed' || $session['status'] === 'expired') && time() < $session['expires_at']) {
                 try {
                     $stmtR = $db->prepare("UPDATE mc_auth_sessions SET status = 'pending' WHERE session_id = ?");
                     $stmtR->execute([$sessionId]);
@@ -968,7 +968,7 @@ switch ($action) {
                 $debugLine4 = "  ★ 会话 " . $session['status'] . " 超出窗口,清空暂存
 ";
                 @file_put_contents(__DIR__ . '/debug_minecraft.log', $debugLine4, FILE_APPEND);
-                error($session['status'] === 'failed' ? '验证失败,请重新发起正版验证' : '会话状态异常: ' . $session['status']);
+                error($session['status'] === 'failed' ? '验证失败,请重新发起正版验证' : ($session['status'] === 'expired' ? '会话已过期,请回游戏重新发起验证' : '会话状态异常: ' . $session['status']));
             }
         }
         if (time() > $session['expires_at']) {
