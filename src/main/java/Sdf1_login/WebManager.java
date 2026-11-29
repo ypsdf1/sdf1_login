@@ -7881,6 +7881,12 @@ public class WebManager {
     private final ConcurrentHashMap<String, String[]> minecraftAuthSessions = new ConcurrentHashMap<>();
     // 玩家名 -> pollingTask - 轮询定时器
     private final ConcurrentHashMap<String, BukkitRunnable> minecraftAuthPollers = new ConcurrentHashMap<>();
+
+    /** ★ 正版验证开关（强制显示的页面一次性组件, 默认开）。不写任何配置/文件, 刷新或重启即复原默认开。
+     *  开→严格(仅 entitlements 真到账才永久标记, 其余 5分钟兜底); 关→流程不变但一律 5分钟临时。
+     *  本常量恒 true(默认开); 若需临时关, 改此常量重新部署。
+     */
+    private static final boolean PREMIUM_VERIFY_SWITCH_ON = true;
     /**
      * 检查玩家是否有进行中的Minecraft验证会话
      */
@@ -8108,11 +8114,11 @@ public class WebManager {
                                         + sessionPlayer + ", uuid=" + mcUuid + ", name=" + mcUsername);
                                 return;
                             }
-                            // ★ 正版验证开关分流（config.premiumVerifyEnabled，默认开）：
+                            // ★ 正版验证开关（强制显示的页面组件, 默认开, 不跟随配置, 刷新复原）：
                             //   - 开 → 仅 entitlements 真到账(premium_owned=true) 才写永久标记，其余走 5 分钟临时兜底
                             //   - 关 → 流程不变但一律 5 分钟临时标记(不写永久)，重启即失效；token 不入库，下个 token 重来
                             boolean premiumOwned = data.has("premium_owned") && data.get("premium_owned").getAsBoolean();
-                            final boolean _switchOn = config.premiumVerifyEnabled;
+                            final boolean _switchOn = PREMIUM_VERIFY_SWITCH_ON; // 强制显示组件: 默认开, 非持久, 重启/刷新复原
                             final boolean _permanent = _switchOn && premiumOwned;  // 开关开且真到账才永久
                             if (_permanent) {
                                 plugin.getLogger().info("[正版验证] 验证成功(已购正版·开关开): " + playerName + " -> " + mcUsername + " (" + mcUuid + ")");

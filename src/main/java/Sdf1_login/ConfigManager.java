@@ -24,7 +24,6 @@ public class ConfigManager {
     public int autoApproveDelayMinutes = 30;
     public int loginTimeout = 60;
     public boolean afkEnabled = false;
-    public boolean premiumVerifyEnabled = true;
     public int afkTimeout = 300;
     public boolean smtpSsl = true;
     public String smtpVerifyCode = "";
@@ -437,7 +436,6 @@ public class ConfigManager {
         loginTimeout = parseInt(m.getOrDefault("登录超时秒数", "60"), 60);
         afkEnabled = Boolean.parseBoolean(m.getOrDefault("挂机踢出", "false"));
         afkTimeout = parseInt(m.getOrDefault("挂机超时秒数", "300"), 300);
-        premiumVerifyEnabled = Boolean.parseBoolean(m.getOrDefault("正版验证开关", "true"));
         smtpSsl = Boolean.parseBoolean(m.getOrDefault("smtp加密", "true"));
         httpPort = parseInt(m.getOrDefault("http-port", "8080"), 8080);
         broadcastServerUrl = m.getOrDefault("resource-pack-url", "");
@@ -638,7 +636,6 @@ public class ConfigManager {
         managed.put("登录超时秒数", String.valueOf(loginTimeout));
         managed.put("挂机踢出", String.valueOf(afkEnabled));
         managed.put("挂机超时秒数", String.valueOf(afkTimeout));
-        managed.put("正版验证开关", String.valueOf(premiumVerifyEnabled));
         managed.put("resource-pack-url", broadcastServerUrl);
         managed.put("http-port", String.valueOf(httpPort));
         managed.put("垃圾站_启用", String.valueOf(garbageEnabled));
@@ -731,7 +728,6 @@ public class ConfigManager {
         L.add("登录超时秒数=60");
         L.add("挂机踢出=false");
         L.add("挂机超时秒数=300");
-        L.add("正版验证开关=true");
         L.add("resource-pack-url=");
         L.add("http-port=8080");
         L.add("垃圾站_启用=true");
