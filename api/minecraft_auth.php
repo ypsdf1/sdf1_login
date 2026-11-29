@@ -861,13 +861,30 @@ switch ($action) {
 
         // 验证成功！（premium_owned 由 completeAuthFlow 通过 entitlements 判定）
         $premiumOwned = !empty($result['premium_owned']) ? 1 : 0;
+        $boundOnly = !empty($result['bound_only']);
+        // ★ 严格模式(开关开)下未购号: 不标记 verified, 标 failed + 显示失败页(10min 窗口内可重发自愈)
+        $switchOn = (postParam("premium_switch") === "") ? true : (postParam("premium_switch") === "1");
+        if ($switchOn && !$premiumOwned) {
+            $stmt = $db->prepare("UPDATE mc_auth_sessions SET status = 'failed' WHERE session_id = ?");
+            $stmt->execute([$state]);
+            header('Content-Type: text/html; charset=utf-8');
+            echo "<!DOCTYPE html><html><head><meta charset='utf-8'><title>验证失败</title>
+            <style>body{font-family:sans-serif;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#1a1a2e;color:#fff;}
+            .card{background:#16213e;padding:40px;border-radius:16px;text-align:center;max-width:400px;}
+            .icon{font-size:48px;margin-bottom:16px;}</style></head>
+            <body><div class='card'><div class='icon'>❌</div><h2>未检测到 Minecraft 正版权益</h2>
+            <p style='color:#facc15;'>该 Microsoft 账号未购买 Minecraft Java 版，正版验证未通过</p>
+            <p style='color:#888;font-size:14px;'>已绑定你的微软账号，可改用 §f/login <密码> §7手动登录<br>10分钟内可重新粘贴授权码再试</p>
+            </div></body></html>";
+            exit;
+        }
+        // 兜底模式(开关关)或严格模式已购号: 标记 verified + 显示成功页
         $stmt = $db->prepare("UPDATE mc_auth_sessions SET status = 'verified', mc_uuid = ?, mc_username = ?, mc_access_token = ?, premium_owned = ?, verified_at = ? WHERE session_id = ?");
         $stmt->execute([$result['uuid'] ?? '', $result['name'] ?? '', $result['access_token'] ?? '', $premiumOwned, time(), $state]);
 
         // 显示成功页面(软失败仅绑定通路也走这里, 文案按 premium_owned 分流)
         $mcName = htmlspecialchars($result['name'] ?? '');
         $mcUuid = htmlspecialchars($result['uuid'] ?? '');
-        $boundOnly = !empty($result['bound_only']);
         header('Content-Type: text/html; charset=utf-8');
         echo "<!DOCTYPE html><html><head><meta charset='utf-8'><title>验证成功</title>
         <style>body{font-family:sans-serif;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#1a1a2e;color:#fff;}
@@ -991,20 +1008,24 @@ switch ($action) {
             error('验证失败: ' . $result['error']);
         }
 
-        // 验证成功 ★ 读 premium_switch 参数: 开(默认)→严格(仅 entitlements 真到账=1); 关→兜底恒1
+        // 验证成功 ★ 读 premium_switch 参数: 开(默认)→严格(Mojang后端查到权益才成功); 关→兜底(买了忘勾选也放行)
         $switchOn = (postParam("premium_switch") === "") ? true : (postParam("premium_switch") === "1");
         $premiumOwned = $switchOn ? (int)(!empty($result["premium_owned"])) : 1;
+        // 严格模式下未购号: 不算"验证成功", 标记 failed(允许 10min 窗口内重发自愈), 不回调 Java
+        if ($switchOn && !$premiumOwned) {
+            $stmt = $db->prepare("UPDATE mc_auth_sessions SET status = 'failed' WHERE session_id = ?");
+            $stmt->execute([$sessionId]);
+            error('验证失败: 未检测到 Minecraft 正版权益(账号未购买 Java 版), 请确认购买后重试');
+        }
+        // 兜底模式(开关关)或严格模式已购号: 回调成功
         $stmt = $db->prepare("UPDATE mc_auth_sessions SET status = 'verified', mc_uuid = ?, mc_username = ?, mc_access_token = ?, premium_owned = ?, verified_at = ? WHERE session_id = ?");
         $stmt->execute([$result['uuid'], $result['name'], $result['access_token'], $premiumOwned, time(), $sessionId]);
-        // 严格模式(开关开)下未购号 premium_owned=0 → 不算"验证成功", 仅绑定微软账号
-        // 兜底模式(开关关)下 premium_owned 恒1 → 一律验证成功(买了忘勾选也放行)
-        $boundOnly = ($switchOn && !$premiumOwned);
         success([
-            'status' => $boundOnly ? 'bound' : 'verified',
+            'status' => 'verified',
             'mc_uuid' => $result['uuid'],
             'mc_username' => $result['name'],
             'premium_owned' => (bool)$premiumOwned,
-            'bound_only' => $boundOnly,
+            'bound_only' => false,
         ]);
         break;
     }
