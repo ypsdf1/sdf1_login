@@ -8107,14 +8107,19 @@ public class WebManager {
                             if (oauthIP != null && !oauthIP.isEmpty()) {
                                 plugin.getDb().setField(playerName, "last_oauth_ip", oauthIP);
                             }
-                            // 在主线程执行自动登录
-                            Bukkit.getScheduler().runTask(plugin, () -> {
-                                if (player.isOnline() && !plugin.getLoggedIn().contains(playerName)) {
-                                    player.sendMessage("§a§l正版验证成功！欢迎 " + mcUsername + "！");
-                                    plugin.autoLogin(player, "premium");
-                                }
-                            });
-                            // 清理会话
+                             // 在主线程执行自动登录(提示按 premiumOwned 分流)
+                             final boolean _premium = premiumOwned;
+                             Bukkit.getScheduler().runTask(plugin, () -> {
+                                 if (player.isOnline() && !plugin.getLoggedIn().contains(playerName)) {
+                                     if (_premium) {
+                                         player.sendMessage("§a§l正版验证成功！欢迎 "+mcUsername+"！(已标记为正版玩家, 自动登录生效)");
+                                     } else {
+                                         player.sendMessage("§a微软账号已绑定 "+mcUsername+"(未检测到正版权益, 普通登录 5 分钟临时放行)");
+                                         player.sendMessage("§7如需正版自动登录, 请确认该 Microsoft 账号已购买 Minecraft Java 版后重试");
+                                     }
+                                     plugin.autoLogin(player, "premium");
+                                 }
+                             });
                             minecraftAuthSessions.remove(playerName);
                             minecraftAuthPollers.remove(playerName);
                             this.cancel();
