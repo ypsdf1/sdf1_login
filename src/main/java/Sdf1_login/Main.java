@@ -10577,20 +10577,22 @@ public class Main extends JavaPlugin
             //   手敲 /mslogin bind-github → args=["bind-github"]（单 token，length=1）。
             //   旧版条件 args.length>=2 漏掉了单 token，bind 永远落到菜单分支不触发。
             //   拆成 [mslogin, bind, github] 后 length=3，下方 bind/unbind/status 才接得住。
-            if (args.length >= 1 && args[0].toLowerCase().contains("-")) {
+            // ★ 单 token 子命令归一化(status / 连字符 token 如 bind-github)：
+            //   /mslogin status        → args=["status"]      → 拆成 [mslogin,status]
+            //   /mslogin bind-github   → args=["bind-github"] → 拆成 [mslogin,bind,github]
+            //   旧版只归一化连字符 token，漏掉 status 这种纯单词 token → args.length=1<2 误入菜单分支。
+            if (args.length == 1) {
                 String _first = args[0].toLowerCase();
-                String _act = _first.substring(0, _first.indexOf('-'));
-                String _tgt = _first.substring(_first.indexOf('-') + 1);
-                if (args.length == 1) {
+                if (_first.contains("-")) {
+                    String _act = _first.substring(0, _first.indexOf('-'));
+                    String _tgt = _first.substring(_first.indexOf('-') + 1);
                     args = new String[] { "mslogin", _act, _tgt };
                 } else {
-                    // 理论上不会到（args[0] 是命令名，不可能带连字符），兜底保持原样
-                    args = new String[] { args[0], _act, _tgt,
-                            args.length > 2 ? args[2] : "",
-                            args.length > 3 ? args[3] : "" };
+                    // 纯单词 token(status 等)→ 补成 [mslogin, token]，下方 status 分支才接得住
+                    args = new String[] { "mslogin", _first };
                 }
             }
-            // 不带参数 → 菜单
+            // 不带参数 → 菜单(此时 args.length<2 说明是裸 /mslogin)
             if (args.length < 2) {
                 p.sendMessage(net.kyori.adventure.text.Component.text("\n§6§l═══════ 第三方登录管理器 ═══════\n"));
                 p.sendMessage(net.kyori.adventure.text.Component.text("§7把游戏账号绑定到第三方平台，换设备也能一键还原装备。"));
