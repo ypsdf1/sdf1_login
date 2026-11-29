@@ -35,7 +35,12 @@ require_once __DIR__ . '/../gh_api.php';   // 15m44s: ghApiRequest（验活 toke
 
 
 $cfg = loadImgJson();
-if (!$cfg['gh_enabled']) {
+// ★ 15m44u 起：gh_enabled 只门控「工单 issue 双向同步」。
+//   但 purpose=login（玩家绑定/第三方登录）是独立用途，不应因工单同步关闭而失效，
+//   否则玩家点 [绑定 GitHub] 时 gh_oauth.php 一进来就吐 HTML「未启用」→ Java 解析炸 → 完全静默。
+//   故：仅当「非 login 用途」且 gh_enabled=false 时才拦；login 用途放行（用 gh_client_id 走 OAuth）。
+$_purposeEarly = isset($_GET['purpose']) ? trim((string)$_GET['purpose']) : '';
+if (!$cfg['gh_enabled'] && $_purposeEarly !== 'login') {
     header('Content-Type: text/html; charset=utf-8');
     echo '<meta charset="utf-8"><title>GitHub 工单同步未启用</title>'
        . '<p>GitHub issue 工单同步未启用（img.json 的 模式.type 需填 GitHub）。</p>'
@@ -47,6 +52,47 @@ $clientId    = $cfg['gh_client_id'];
 $clientSec   = $cfg['gh_client_secret'];
 $baseSite    = rtrim('https://caoyuan.ypshidifu.cn/plugin', '/');
 $oauthUrl    = $baseSite . '/api/gh_oauth.php';
+
+// ★ oauth.md 加签兜底（Java 侧 OauthFallback.buildOauthCiphertext 传 oauth=<密文>）：
+//   img.json 的 gh_client_id / gh_client_secret 缺失或占位（12345/example/000000/88888）时，
+//   解密 Java 传来的 oauth 密文取 GitHub 真值。真值不裸奔：HMAC-SHA256 加签，防篡改+防泄露。
+//   算法（Java/PHP 约定一致，密钥=SECRET_KEY）：
+//     payload = base64("clientId\x1FclientSecret")
+//     mac     = base64( hash_hmac('sha256', payload, SECRET_KEY, raw) )
+//     oauth   = payload . "." . mac
+//   解密：按最后一个 "." 拆出 mac 验签 → base64_decode(payload) → 按 \x1F 拆出 id/secret。
+$isOauthPlaceholder = function ($v) {
+    $s = trim((string)$v);
+    return ($s === '' || $s === '12345' || strtolower($s) === 'example'
+        || $s === '000000' || $s === '88888');
+};
+// 解密 oauth 密文 → [id, secret]；验签失败/格式错返回 null（维持 img.json 原值不动）
+$oauthFb = function ($cipher, $secret) {
+    if ($cipher === '' || $secret === '') return null;
+    $dot = strrpos($cipher, '.');
+    if ($dot === false) return null;
+    $payload = substr($cipher, 0, $dot);
+    $mac     = substr($cipher, $dot + 1);
+    // 验签：HMAC-SHA256(payload, secret) 的 base64，恒时比较防 timing attack
+    $expect = base64_encode(hash_hmac('sha256', $payload, $secret, true));
+    if (!hash_equals($expect, $mac)) return null;
+    $raw = base64_decode($payload, true);
+    if ($raw === false) return null;
+    $parts = explode("\u001F", $raw, 2);
+    if (count($parts) < 2) return null;
+    return [trim($parts[0]), trim($parts[1])];
+};
+$fb = $oauthFb(isset($_GET['oauth']) ? trim((string)$_GET['oauth']) : '', SECRET_KEY);
+if (($purpose === 'login' || $code !== '') && $fb !== null) {
+    if ($isOauthPlaceholder($clientId) && $fb[0] !== '') {
+        $clientId = $fb[0];
+        @error_log('[gh_oauth.php] gh_client_id 用 oauth.md 加签兜底（img.json 缺失/占位）');
+    }
+    if ($isOauthPlaceholder($clientSec) && $fb[1] !== '') {
+        $clientSec = $fb[1];
+        @error_log('[gh_oauth.php] gh_client_secret 用 oauth.md 加签兜底（img.json 缺失/占位）');
+    }
+}
 
 // ★ 15m44z 第三方登录用途（Java 调）：靠 action + purpose=login 区分
 //   Java 带 secret 调 create_session / check_session，返回 JSON；

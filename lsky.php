@@ -69,6 +69,10 @@ function loadImgJson() {
         'gh_client_id' => '',
         'gh_client_secret' => '',
         'gh_webhook_secret' => '',
+        // ★ oauth.md 兜底（第三方登录凭证）：img.json 炸开/占位时用 oauth.md 的真值。
+        //   gitee 的 client 凭证（gitee_oauth.php 用）
+        'gi_client_id' => '',
+        'gi_client_secret' => '',
         // 15m44s: GitHub issue label（tag）映射，动作→label 名（可在 img.json repo.tag 配置）
         'gh_label_map' => [
             '正常关单' => '已完成',

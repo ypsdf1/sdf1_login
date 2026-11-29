@@ -268,7 +268,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $mode !== 'none') {
                 secLog('twofa_disabled', 'mode=' . $mode);
                 $ok = '二次验证已关闭' . ($mode === 'boot' ? '（引导模式强制关闭）' : '');
             } else {
-                throw new Exception('未知操作');
+                // ★ CF/网络抖动可能把 POST 的 act 字段剥掉 → $act 为空时不应抛错
+                //   (否则会误报"未知操作")。静默返回 + 提示重试; 非空但真不匹配才报未知操作。
+                if ($act === '') {
+                    $_SESSION['sec_flash_ok'] = '本次请求未携带操作标记(CF/网络抖动), 未执行任何保存。请重试。';
+                    header('Location: admin_2fa_setup.php'); exit;
+                }
+                secLog('unknown_act', 'act=' . $act);
+                throw new Exception('未知操作: ' . htmlspecialchars($act, ENT_QUOTES, 'UTF-8'));
             }
         } catch (Exception $e) {
             $err = $e->getMessage();

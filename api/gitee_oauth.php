@@ -188,6 +188,33 @@ if ($secret !== SECRET_KEY) {
 }
 
 $creds = loadGiteeCreds();
+// ★ oauth.md 加签兜底（Java 侧 OauthFallback.buildOauthCiphertext 传 oauth=<密文>）：
+//   img.json 缺 "gitee oauth" 段时，解密 Java 加签传来的 oauth 密文取 Gitee 真值。
+//   算法与 gh_oauth.php 完全一致（HMAC-SHA256，密钥=SECRET_KEY）：
+//     payload=base64("id\x1Fsecret"); mac=base64(hash_hmac('sha256',payload,secret,true)); oauth=payload.mac
+if ($creds === null && $action !== 'callback') {
+    $cipher = trim((string)(isset($_GET['oauth']) ? $_GET['oauth'] : ''));
+    $fbId = ''; $fbSec = '';
+    if ($cipher !== '') {
+        $dot = strrpos($cipher, '.');
+        if ($dot !== false) {
+            $payload = substr($cipher, 0, $dot);
+            $mac     = substr($cipher, $dot + 1);
+            $expect  = base64_encode(hash_hmac('sha256', $payload, SECRET_KEY, true));
+            if (hash_equals($expect, $mac)) {
+                $raw = base64_decode($payload, true);
+                if ($raw !== false) {
+                    $pp = explode("\u001F", $raw, 2);
+                    if (count($pp) === 2) { $fbId = trim($pp[0]); $fbSec = trim($pp[1]); }
+                }
+            }
+        }
+    }
+    if ($fbId !== '' && $fbSec !== '') {
+        $creds = ['client_id' => $fbId, 'client_secret' => $fbSec];
+        @error_log('[gitee_oauth.php] Gitee 凭证用 oauth.md 加签兜底（img.json 缺 gitee oauth 段）');
+    }
+}
 if ($action !== 'callback' && $creds === null) {
     error('Gitee OAuth 未配置（img.json 缺 gitee oauth 段）', 500);
 }

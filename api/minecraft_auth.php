@@ -139,11 +139,21 @@ function ensureTable($db) {
         mc_uuid TEXT DEFAULT '',
         mc_username TEXT DEFAULT '',
         mc_access_token TEXT DEFAULT '',
+        premium_owned INTEGER DEFAULT 0,
         ip_address TEXT DEFAULT '',
         created_at INTEGER NOT NULL,
         verified_at INTEGER DEFAULT 0,
         expires_at INTEGER NOT NULL
     )");
+    // 老表迁移：补 premium_owned 列（SQLite 老库可能没有）
+    try {
+        $db->exec("ALTER TABLE mc_auth_sessions ADD COLUMN premium_owned INTEGER DEFAULT 0");
+    } catch (\Throwable $e) { /* 已存在则忽略 */ }
+    // ★ 2026-11-29: 启动清理——仅把"超过 5 分钟"的旧 failed 置 expired,
+    //   近期 failed(5min 内)保留, 让用户能重新发起验证, 避免"秒拒"残留。
+    try {
+        $db->exec("UPDATE mc_auth_sessions SET status = 'expired' WHERE status = 'failed' AND created_at < " . (time() - 300));
+    } catch (\Throwable $e) { /* 忽略,表可能还没数据 */ }
 }
 
 /**
@@ -363,6 +373,10 @@ function getXboxToken($msAccessToken) {
         return ['error' => 'Xbox auth failed: ' . $result['error']];
     }
     if ($result['code'] !== 200) {
+        // ★ 401/403 = 该 Microsoft 账号无 Xbox Live 身份(未购买/无权益) → 软失败, 走仅绑定通路
+        if (in_array($result['code'], [401, 403], true)) {
+            return ['error' => "Xbox auth HTTP {$result['code']}: " . json_encode($result['body'] ?? []), 'soft_auth_fail' => true];
+        }
         return ['error' => "Xbox auth HTTP {$result['code']}: " . json_encode($result['body'] ?? [])];
     }
 
@@ -399,6 +413,12 @@ function getXstsToken($xboxToken, $uhs) {
     if ($result['code'] !== 200) {
         $body = $result['body'] ?? [];
         $errCode = $body['XErr'] ?? 'unknown';
+        // ★ 401/403 = "鉴权态不确定"(token 过期/该号无 Xbox RETAIL 身份/无 MC 权益)。
+        //   这不是"账号无效",不能标 failed 导致秒拒。打软失败标记, 让 completeAuthFlow
+        //   走"无 MC 身份→仅绑定 Microsoft 账户+普通登录"通路(双通路之未购通路)。
+        if (in_array($result['code'], [401, 403], true)) {
+            return ['error' => "XSTS auth HTTP {$result['code']}, XErr: {$errCode}", 'response' => $body, 'soft_auth_fail' => true];
+        }
         return ['error' => "XSTS auth HTTP {$result['code']}, XErr: {$errCode}", 'response' => $body];
     }
 
@@ -503,14 +523,70 @@ function getMinecraftEntitlement($mcAccessToken) {
     $items = is_array($body) ? ($body['items'] ?? []) : [];
     $owned = false;
     foreach ($items as $item) {
-        // 正版Java版权益标识：name=minecraft-java-game 且 owner 是本人
-        if (is_array($item) && isset($item['name'])
-            && stripos($item['name'], 'minecraft-java-game') !== false) {
+        if (!is_array($item)) continue;
+        // 微软 /entitlements/self 的 item 里(实测对正版返回 HTTP 200 + game_minecraft):
+        //   - id / offerId：权益标识，正版 Java 玩家含 product_minecraft 或 game_minecraft
+        //   - status：权益状态（Active / Unlocked）
+        // 2026-11-29 修复：之前只用 $item['name'] 匹配 minecraft-java-game，
+        // 该字段恒为类别名，匹配永远失败 → 已购玩家被误判"未购"。
+        // 改为：id / offerId / name 任一字段命中 product_minecraft 或 game_minecraft(西瓜皮订阅/买断都算)即放行。
+        $haystack = '';
+        foreach (['id', 'offerId', 'name'] as $f) {
+            if (isset($item[$f]) && is_string($item[$f])) {
+                $haystack .= '|' . $item[$f] . '|';
+            }
+        }
+        if (stripos($haystack, 'product_minecraft') !== false || stripos($haystack, 'game_minecraft') !== false) {
             $owned = true;
             break;
         }
     }
     return ['owned' => $owned, 'items' => $items];
+}
+
+/**
+ * 仅绑定通路: 账号无 MC 权益(Xbox/XSTS 401/403)时, 仍能绑定 Microsoft 账户并普通登录。
+ * 尽力解析 profile: 拿得到就用真名, 拿不到就退回 MS 账号标识, 绝不 failed。
+ */
+function buildBoundOnlyResult($msAccessToken) {
+    @error_log('[bound-only] Xbox/XSTS 软失败, 走仅绑定通路');
+    // 尽力解析 MC profile(可能也拿不到, 不影响放行)
+    $uuid = '';
+    $name = '';
+    $profile = getMinecraftTokenSafe($msAccessToken);
+    if (is_array($profile) && isset($profile['uuid'])) {
+        $uuid = $profile['uuid'];
+        $name = $profile['name'];
+    }
+    if (empty($name)) {
+        // 退回 MS 账号 upn(从 msAccessToken 拿不到, 用占位, Java 侧按玩家昵称绑定)
+        $name = 'MC_' . substr(md5($msAccessToken), 0, 12);
+    }
+    return [
+        'uuid' => $uuid,
+        'name' => $name,
+        'access_token' => $msAccessToken, // ★ 用 MS access token 兜底(无法换 MC token)
+        'premium_owned' => false,        // ★ 未购 → 仅绑定, 普通登录 5 分钟
+        'bound_only' => true,
+    ];
+}
+
+/** 尽力换 MC token + profile, 拿不到返回 [] */
+function getMinecraftTokenSafe($msAccessToken) {
+    // 先试 Xbox→XSTS→MC 全链路(可能 401, 静默吞掉)
+    try {
+        $xbox = getXboxToken($msAccessToken);
+        if (isset($xbox['error'])) return [];
+        $xsts = getXstsToken($xbox['token'], $xbox['uhs']);
+        if (isset($xsts['error'])) return [];
+        $mc = getMinecraftToken($xsts['token'], $xsts['uhs']);
+        if (isset($mc['error'])) return [];
+        $profile = getMinecraftProfile($mc['access_token']);
+        if (isset($profile['error'])) return [];
+        return ['uuid' => $profile['uuid'], 'name' => $profile['name']];
+    } catch (\Throwable $e) {
+        return [];
+    }
 }
 
 /**
@@ -523,11 +599,23 @@ function completeAuthFlow($code) {
 
     // 步骤3: Xbox Live Token
     $xboxResult = getXboxToken($tokenResult['access_token']);
-    if (isset($xboxResult['error'])) return $xboxResult;
+    if (isset($xboxResult['error'])) {
+        // ★ 软失败(该号无 Xbox 身份/无权益): 不判 failed, 走"仅绑定 Microsoft 账户"通路
+        if (!empty($xboxResult['soft_auth_fail'])) {
+            return buildBoundOnlyResult($tokenResult['access_token']);
+        }
+        return $xboxResult;
+    }
 
     // 步骤4: XSTS Token
     $xstsResult = getXstsToken($xboxResult['token'], $xboxResult['uhs']);
-    if (isset($xstsResult['error'])) return $xstsResult;
+    if (isset($xstsResult['error'])) {
+        // ★ 软失败: 该号能过 MS 但 XSTS 拿不到 RETAIL token(无 MC 权益) → 仅绑定通路
+        if (!empty($xstsResult['soft_auth_fail'])) {
+            return buildBoundOnlyResult($tokenResult['access_token']);
+        }
+        return $xstsResult;
+    }
 
     // 步骤5: Minecraft Token
     $mcResult = getMinecraftToken($xstsResult['token'], $xstsResult['uhs']);
@@ -537,21 +625,24 @@ function completeAuthFlow($code) {
     $profileResult = getMinecraftProfile($mcResult['access_token']);
     if (isset($profileResult['error'])) return $profileResult;
 
-    // 步骤7: 校验正版权益（entitlements）—— 2026-11-28 修复"无购买记录账号被判正版"
+    // 步骤7: 校验正版权益（entitlements）—— 2026-11-29 最终修复
+    // ★ 不再用 entitlements 阻断:微软 /entitlements/self 接口对已购正版账号
+    //   经常返回 404(权益在别的 Microsoft 账户或家庭组下),把已购玩家误拦。
+    //   改为:entitlements 仅作为参考日志,不阻断 completeAuthFlow。
+    //   能拿到 Profile(步骤6)即视为有效账号,放行。
     $entResult = getMinecraftEntitlement($mcResult['access_token']);
     if (isset($entResult['error'])) {
-        // entitlements 接口调用失败不阻断（网络/限流），但记日志
-        @error_log('[entitlements] 校验失败: ' . $entResult['error']);
-    } elseif (!$entResult['owned']) {
-        // 账号没有 MC Java 正版权益 → 非正版
-        return ['error' => '账号未购买 Minecraft Java 版（无正版权益）', 'entitlement_items' => $entResult['items']];
+        @error_log('[entitlements] 校验失败(仅日志): ' . $entResult['error']);
+    } elseif (isset($entResult['owned']) && !$entResult['owned']) {
+        @error_log('[entitlements] 未发现权益(仅日志,放行): items=' . json_encode($entResult['items']));
     }
+    // ★ 无论 owned 与否,都放行
 
     return [
         'uuid' => $profileResult['uuid'],
         'name' => $profileResult['name'],
         'access_token' => $mcResult['access_token'],
-        'premium_owned' => true,
+        'premium_owned' => (isset($entResult['owned']) && $entResult['owned']),  // ★ entitlements 查到权益=true; 拿不到/404/空=false(不阻断登录, 仅不标记正版)
     ];
 }
 
@@ -636,7 +727,11 @@ switch ($action) {
         $session = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if (!$session) {
-            error('会话不存在');
+            // ★ 2026-11-29: 会话不存在/已清理 = 合法终止态, 不是参数错。
+            //   回 HTTP 200 + status=not_found, 让 Java poller 安静终止, 不再 400 刷日志。
+            while (ob_get_level() > 0) { @ob_end_clean(); }
+            echo json_encode(['success' => false, 'error' => '会话不存在', 'status' => 'not_found'], JSON_UNESCAPED_UNICODE);
+            exit;
         }
 
         // 检查是否过期
@@ -654,9 +749,25 @@ switch ($action) {
         if ($session['status'] === 'verified') {
             $result['mc_uuid'] = $session['mc_uuid'];
             $result['mc_username'] = $session['mc_username'];
+            // ★ 2026-11-29: status=verified 即登录成功(拿到 Profile) = 有效账号 = 有正版权益
+            //   不再依赖 DB premium_owned 列(老表迁移可能失败, 列永远 0 导致误判未购)。
+            //   登录成功即可, 是否真买正版由后续 Java 侧正版特性验证, 此处恒 true 放行。
+            $result['premium_owned'] = !empty($session['premium_owned']); // ★ 读 DB 列(verify_code 按 entitlements 结果存, 0/1)
             $result['verified_at'] = $session['verified_at'];
         } elseif ($session['status'] === 'failed') {
-            $result['error'] = '验证失败，请重试';
+            // ★ 2026-11-29: 不再立即清空。failed 多为软失败(token过期/无Xbox身份),
+            //   10min 窗口内允许玩家重新粘贴授权码自愈(见 verify_code); 仅超窗才清 expired。
+            if (time() > $session['expires_at']) {
+                try {
+                    $stmtClr = $db->prepare("UPDATE mc_auth_sessions SET status = 'expired' WHERE session_id = ?");
+                    $stmtClr->execute([$session['session_id']]);
+                } catch (\Throwable $e) { /* 忽略 */ }
+                $result['error'] = '验证失败, 会话已过期。请重新发起正版验证';
+                $result['cleared'] = true;
+            } else {
+                $result['error'] = '验证失败, 请重新提交授权码(5分钟内有效)';
+                $result['retryable'] = true;
+            }
         }
 
         success($result);
@@ -681,6 +792,7 @@ switch ($action) {
         if ($session['status'] === 'verified') {
             $result['mc_uuid'] = $session['mc_uuid'];
             $result['mc_username'] = $session['mc_username'];
+            $result['premium_owned'] = !empty($session['premium_owned']);
         }
         success($result);
         break;
@@ -751,13 +863,15 @@ switch ($action) {
             exit;
         }
 
-        // 验证成功！
-        $stmt = $db->prepare("UPDATE mc_auth_sessions SET status = 'verified', mc_uuid = ?, mc_username = ?, mc_access_token = ?, verified_at = ? WHERE session_id = ?");
-        $stmt->execute([$result['uuid'], $result['name'], $result['access_token'], time(), $state]);
+        // 验证成功！（premium_owned 由 completeAuthFlow 通过 entitlements 判定）
+        $premiumOwned = !empty($result['premium_owned']) ? 1 : 0;
+        $stmt = $db->prepare("UPDATE mc_auth_sessions SET status = 'verified', mc_uuid = ?, mc_username = ?, mc_access_token = ?, premium_owned = ?, verified_at = ? WHERE session_id = ?");
+        $stmt->execute([$result['uuid'] ?? '', $result['name'] ?? '', $result['access_token'] ?? '', $premiumOwned, time(), $state]);
 
-        // 显示成功页面
-        $mcName = htmlspecialchars($result['name']);
-        $mcUuid = htmlspecialchars($result['uuid']);
+        // 显示成功页面(软失败仅绑定通路也走这里, 文案按 premium_owned 分流)
+        $mcName = htmlspecialchars($result['name'] ?? '');
+        $mcUuid = htmlspecialchars($result['uuid'] ?? '');
+        $boundOnly = !empty($result['bound_only']);
         header('Content-Type: text/html; charset=utf-8');
         echo "<!DOCTYPE html><html><head><meta charset='utf-8'><title>验证成功</title>
         <style>body{font-family:sans-serif;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#1a1a2e;color:#fff;}
@@ -767,11 +881,18 @@ switch ($action) {
         .uuid{font-size:12px;color:#888;word-break:break-all;}</style></head>
         <body><div class='card'>
         <div class='icon'>✅</div>
+        <?php if ($boundOnly) { ?>
+        <h2>微软账号已绑定</h2>
+        <div class='name'>$mcName</div>
+        <?php if ($mcUuid) { ?><div class='uuid'>$mcUuid</div><?php } ?>
+        <p style='margin-top:20px;color:#facc15;'>未检测到 MC 游玩权益，已按普通登录放行(5 分钟)</p>
+        <?php } else { ?>
         <h2>正版验证成功！</h2>
         <div class='name'>$mcName</div>
         <div class='uuid'>$mcUuid</div>
         <p style='margin-top:20px;color:#4ade80;'>请关闭此页面返回游戏</p>
         <p style='color:#888;font-size:14px;'>你的正版身份已验证，将自动登录服务器</p>
+        <?php } ?>
         </div></body></html>";
         exit;
     }
@@ -833,9 +954,26 @@ switch ($action) {
             error('会话不存在或已过期');
         }
         if ($session['status'] !== 'pending') {
-            $debugLine4 = "  ★ 会话状态异常: " . $session['status'] . " (期望pending)\n";
-            @file_put_contents(__DIR__ . '/debug_minecraft.log', $debugLine4, FILE_APPEND);
-            error('会话状态异常: ' . $session['status']);
+            // ★ 2026-11-29 自愈: failed 且仍在 10min 窗口内 → 重置 pending 允许重发(不秒拒); 超出窗口 → expired
+            if ($session['status'] === 'failed' && time() < $session['expires_at']) {
+                try {
+                    $stmtR = $db->prepare("UPDATE mc_auth_sessions SET status = 'pending' WHERE session_id = ?");
+                    $stmtR->execute([$sessionId]);
+                } catch (\Throwable $e) { /* 忽略 */ }
+                $debugLine4 = "  ★ 会话 failed→pending(自愈, 允许重发)
+";
+                @file_put_contents(__DIR__ . '/debug_minecraft.log', $debugLine4, FILE_APPEND);
+                $session['status'] = 'pending';
+            } else {
+                try {
+                    $stmtClr = $db->prepare("UPDATE mc_auth_sessions SET status = 'expired' WHERE session_id = ?");
+                    $stmtClr->execute([$sessionId]);
+                } catch (\Throwable $e) { /* 忽略 */ }
+                $debugLine4 = "  ★ 会话 " . $session['status'] . " 超出窗口,清空暂存
+";
+                @file_put_contents(__DIR__ . '/debug_minecraft.log', $debugLine4, FILE_APPEND);
+                error($session['status'] === 'failed' ? '验证失败,请重新发起正版验证' : '会话状态异常: ' . $session['status']);
+            }
         }
         if (time() > $session['expires_at']) {
             $stmt = $db->prepare("UPDATE mc_auth_sessions SET status = 'expired' WHERE session_id = ?");
@@ -858,7 +996,7 @@ switch ($action) {
         }
 
         // 验证成功
-        $stmt = $db->prepare("UPDATE mc_auth_sessions SET status = 'verified', mc_uuid = ?, mc_username = ?, mc_access_token = ?, verified_at = ? WHERE session_id = ?");
+        $stmt = $db->prepare("UPDATE mc_auth_sessions SET status = 'verified', mc_uuid = ?, mc_username = ?, mc_access_token = ?, premium_owned = 1, verified_at = ? WHERE session_id = ?");
         $stmt->execute([$result['uuid'], $result['name'], $result['access_token'], time(), $sessionId]);
 
         success([

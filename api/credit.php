@@ -38,7 +38,48 @@ require_once $coreFile;
 $action = $_GET['action'] ?? '';
 $db = getDB();
 
-// ====== 初始化表结构 ======
+// ====== 跨方言幂等加列 ======
+// MySQL 无 PRAGMA，老逻辑靠 PRAGMA table_info 预检在 db_mode=mysql 下恒失效
+// （$cols 为空 → in_array 永远 false → 每次 sync 都裸跑 ALTER → duplicate column 500）。
+// 这里用「试 SHOW COLUMNS（MySQL）/ 否则 PRAGMA table_info（SQLite）」双路预检，
+// 列已存在直接返回 true 跳过，不存在才真正 ALTER。彻底根治重复加列。
+function creditColumnExists($db, $table, $col) {
+    // MySQL：SHOW COLUMNS FROM <table> LIKE '<col>'（命中即列在）
+    try {
+        $r = $db->query("SHOW COLUMNS FROM `" . $table . "` LIKE '" . $col . "'");
+        if ($r !== false && $r !== null) {
+            $row = $r->fetchArray();
+            if (is_array($row) && count($row) > 0) return true;
+            // MySQL 侧：SHOW 能执行但 0 行 → 列不在（SQLite 下 fetchArray 也是 []，但 SQLite 根本不认 SHOW，会走到 catch）
+            return false;
+        }
+    } catch (\Throwable $e) {
+        // SQLite 不认 SHOW COLUMNS → 落 PRAGMA 分支
+    }
+    // SQLite：PRAGMA table_info
+    try {
+        $ci = $db->query("PRAGMA table_info(" . $table . ")");
+        while ($c = $ci->fetchArray(SQLITE3_ASSOC)) {
+            if ($c['name'] === $col) return true;
+        }
+        return false;
+    } catch (\Throwable $e) {
+        return false;
+    }
+}
+function creditAddColumnIfAbsent($db, $table, $col, $defn) {
+    if (creditColumnExists($db, $table, $col)) return true;   // 已在 → 幂等跳过
+    try {
+        $db->exec("ALTER TABLE " . $table . " ADD COLUMN " . $col . " " . $defn);
+    } catch (\Throwable $e) {
+        // 并发场景列恰好被加 → duplicate 属正常，忽略；其他记日志
+        if (stripos($e->getMessage(), 'duplicate') === false) {
+            @error_log("[credit] 加列 $table.$col 异常: " . $e->getMessage());
+        }
+    }
+    return true;
+}
+
 function ensureCreditTables($db) {
     $db->exec("CREATE TABLE IF NOT EXISTS credit_records (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,28 +107,12 @@ function ensureCreditTables($db) {
         multiplier REAL DEFAULT 0,
         amount REAL DEFAULT 0
     )");
-    // ★ 第63批：已有表扩展新列
-    $ci2 = $db->query("PRAGMA table_info(credit_rules)");
-    $crCols = [];
-    while ($c = $ci2->fetchArray(SQLITE3_ASSOC)) $crCols[] = $c['name'];
-    if (!in_array('limit_amount', $crCols)) {
-        $db->exec("ALTER TABLE credit_rules ADD COLUMN limit_amount REAL DEFAULT 0");
-    }
-    if (!in_array('multiplier', $crCols)) {
-        $db->exec("ALTER TABLE credit_rules ADD COLUMN multiplier REAL DEFAULT 0");
-    }
-    // ★ 第64批：amount 列
-    if (!in_array('amount', $crCols)) {
-        $db->exec("ALTER TABLE credit_rules ADD COLUMN amount REAL DEFAULT 0");
-    }
-    // users 表加 credit_score 列（如果不存在）
-    $ci = $db->query("PRAGMA table_info(users)");
-    $cols = [];
-    while ($c = $ci->fetchArray(SQLITE3_ASSOC)) $cols[] = $c['name'];
-    if (!in_array('credit_score', $cols)) {
-        // ★ 第58批-问题4：REAL 支持小数积分
-        $db->exec("ALTER TABLE users ADD COLUMN credit_score REAL DEFAULT 100");
-    }
+    // ★ 第63/64批：已有表扩展新列 —— 幂等加列（MySQL/SQLite 都先查列在不在，在就跳过，根治 duplicate 500）
+    creditAddColumnIfAbsent($db, 'credit_rules', 'limit_amount', 'REAL DEFAULT 0');
+    creditAddColumnIfAbsent($db, 'credit_rules', 'multiplier', 'REAL DEFAULT 0');
+    creditAddColumnIfAbsent($db, 'credit_rules', 'amount', 'REAL DEFAULT 0');
+    // users 表加 credit_score 列（跨方言幂等：列已存在则跳过，绝不重复 ALTER）
+    creditAddColumnIfAbsent($db, 'users', 'credit_score', 'REAL DEFAULT 100');
     // ★ 第98批（2026-11-08，#402）：镜像列类型一次性修复
     //   生产 MySQL 的 users.credit_score 是整型（initTables 历史 DDL 建表产物，
     //   实测 caoyuanjava 为 bigint(20)）→ Java 推送的 99.30 被 MySQL 截断成 99，
