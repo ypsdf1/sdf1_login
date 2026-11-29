@@ -396,6 +396,25 @@ if ($code !== '') {
                 $upsertOk = $st->execute() !== false;
             } catch (\Throwable $e2) { $upsertOk = false; }
         }
+        // ★ 拉 GitHub 用户 login（token 接口不返回 user_login, 需调 /user 取 login）
+        if ($ghUser === '') {
+            $chU = curl_init();
+            curl_setopt($chU, CURLOPT_URL, 'https://api.github.com/user');
+            curl_setopt($chU, CURLOPT_HTTPHEADER, [
+                'Authorization: token ' . $accessToken,
+                'Accept: application/vnd.github.v3+json',
+            ]);
+            curl_setopt($chU, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($chU, CURLOPT_TIMEOUT, 15);
+            curl_setopt($chU, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($chU, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+            $userBody = curl_exec($chU);
+            $userObj = json_decode((string)$userBody, true);
+            if (is_array($userObj) && !empty($userObj['login'])) {
+                $ghUser = (string)$userObj['login'];
+            }
+            curl_close($chU);
+        }
         // 拉 GitHub 主邮箱（只读 user:email scope）
         $ghEmail = '';
         $chE = curl_init();

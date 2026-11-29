@@ -241,7 +241,7 @@ switch ($action) {
                 'client_id' => $creds['client_id'],
                 'redirect_uri' => $callbackUrl,
                 'response_type' => 'code',
-                'scope' => 'user_info,emails,projects',
+                'scope' => 'user_info',
                 'state' => $sessionId,
             ]);
         success([
