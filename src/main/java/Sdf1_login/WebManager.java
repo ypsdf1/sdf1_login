@@ -8040,16 +8040,11 @@ public class WebManager {
                     offlined[0] = true;
                     plugin.getLogger().info("[正版验证] 玩家下线，转为后台继续轮询: " + playerName);
                 }
-                // 玩家已登录（可能通过 /login 等方式）→ 停止轮询
-                // ★ 用户定调(2026-11-29): 玩家已登录→轮询停止; 玩家 /mslogin 点微软账号且未登录→开始轮询
-                //   停止条件: 1.token 过期未成功 2.轮询成功正版验证(verified)
-                if (plugin.getLoggedIn().contains(playerName)) {
-                    plugin.getLogger().info("[正版验证] 玩家已登录，停止轮询: " + playerName);
-                    minecraftAuthSessions.remove(playerName);
-                    minecraftAuthPollers.remove(playerName);
-                    cancelSafe(this);
-                    return;
-                }
+                // ★ 用户定调(2026-11-29 脑图): 已登录的玩家才是候补目标!
+                //   poller 不因 loggedIn 终止, 持续跑到两个停止条件之一:
+                //   1. token 过期(10分钟)仍未 verified → 超时终止
+                //   2. PHP 回调 verified(玩家成功候补通过) → 补标记终止
+                //   已登录时 poller 继续跑, verified 后补 addVerifiedPremiumPlayer + autoLogin
                 // 异步查询PHP
                 webExecutor.submit(() -> {
                     try {
@@ -8149,9 +8144,14 @@ public class WebManager {
                              // 在主线程执行自动登录(提示按「开关+正版本」分流: 永久标记 vs 5分钟兜底)
                              final boolean _perm = _permanent;
                              Bukkit.getScheduler().runTask(plugin, () -> {
-                                 if (player.isOnline() && !plugin.getLoggedIn().contains(playerName)) {
+                                 // ★ 脑图: 已登录玩家才是候补目标 → 已登录时也执行候补(补标记+autoLogin)
+                                 if (player.isOnline()) {
                                      if (_perm) {
-                                         player.sendMessage("§a§l正版验证成功！欢迎 "+mcUsername+"！(已标记为正版玩家, 自动登录生效)");
+                                         if (plugin.getLoggedIn().contains(playerName)) {
+                                             player.sendMessage("§a§l正版验证成功！已补正版标记，下次进服免密登录");
+                                         } else {
+                                             player.sendMessage("§a§l正版验证成功！欢迎 "+mcUsername+"！(已标记为正版玩家, 自动登录生效)");
+                                         }
                                      } else {
                                          player.sendMessage("§a微软账号已绑定 "+mcUsername+"(5分钟临时放行)");
                                          player.sendMessage("§7如需正版自动登录, 请确认该 Microsoft 账号已购买 Minecraft Java 版后重试");
