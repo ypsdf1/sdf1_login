@@ -533,7 +533,10 @@ function getMinecraftEntitlement($mcAccessToken) {
                 $haystack .= '|' . $item[$f] . '|';
             }
         }
-        if (stripos($haystack, 'product_minecraft') !== false || stripos($haystack, 'game_minecraft') !== false) {
+        // ★ 2026-11-29 严格模式: 只认买断记录(product_minecraft), 不认西瓜皮订阅/家庭共享(game_minecraft)
+        //   用户语义: "强制正版=只要 Mojang 后端没查到购买记录就是失败"
+        //   西瓜皮/一口价买断的区分: product_minecraft=买断, game_minecraft=西瓜皮订阅(宽松模式才放行)
+        if (stripos($haystack, 'product_minecraft') !== false) {
             $owned = true;
             break;
         }
