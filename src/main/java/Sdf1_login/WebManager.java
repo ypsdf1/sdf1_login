@@ -7975,8 +7975,8 @@ public class WebManager {
                         }
                     }
                 });
-                // 启动轮询
-                startMinecraftAuthPoller(playerName, sessionId, player);
+                // 启动轮询(非绑定模式: 正版验证流程, 不自动放行未购号)
+                startMinecraftAuthPoller(playerName, sessionId, player, false);
             } catch (Exception e) {
                 plugin.getLogger().warning("[正版验证] 创建会话失败: " + e.getMessage());
                 player.sendMessage("§c验证请求失败，请稍后重试");
@@ -8003,6 +8003,10 @@ public class WebManager {
     }
 
     private void startMinecraftAuthPoller(String playerName, String sessionId, Player player) {
+        startMinecraftAuthPoller(playerName, sessionId, player, false);
+    }
+
+    private void startMinecraftAuthPoller(String playerName, String sessionId, Player player, boolean bindMode) {
         // 取消已有的轮询器
         BukkitRunnable existing = minecraftAuthPollers.remove(playerName);
         if (existing != null) {
@@ -8156,17 +8160,30 @@ public class WebManager {
                             minecraftAuthPollers.remove(playerName);
                             cancelSafe(this);
                         } else if ("failed".equals(status) || "expired".equals(status)) {
-                            plugin.getLogger().info("[正版验证] 验证失败/过期: " + playerName + " -> " + status);
-                            Bukkit.getScheduler().runTask(plugin, () -> {
-                                if (player.isOnline()) {
-                                    if ("expired".equals(status)) {
-                                    player.sendMessage("§c验证链接已过期，请重新发起正版验证");
-                                } else {
-                                    player.sendMessage("§c未通过正版验证（账号未购买 Minecraft Java 版，或网络异常）");
-                                    player.sendMessage("§7已绑定你的微软账号，可改用 §f/login <密码> §7手动登录");
-                                }
-                                }
-                            });
+                            plugin.getLogger().info("[正版验证] 验证失败/过期: " + playerName + " -> " + status + " bindMode=" + bindMode);
+                            if (bindMode) {
+                                // 绑定模式: 未通过正版也绑定微软账号+5分钟放行(后续若正版过了, 轮询会再判永久)
+                                try { plugin.getDb().setMsAccount(playerName, null, null); } catch (Throwable ignore) {}
+                                Bukkit.getScheduler().runTask(plugin, () -> {
+                                    if (player.isOnline()) {
+                                        recordJavaLogin(playerName, beginIp);
+                                        plugin.autoLogin(player, "premium");
+                                        player.sendMessage("§a微软账号已绑定 "+playerName+"(5分钟临时放行)");
+                                        player.sendMessage("§7如需正版自动登录, 请确认该 Microsoft 账号已购买 Minecraft Java 版");
+                                    }
+                                });
+                            } else {
+                                Bukkit.getScheduler().runTask(plugin, () -> {
+                                    if (player.isOnline()) {
+                                        if ("expired".equals(status)) {
+                                        player.sendMessage("§c验证链接已过期，请重新发起正版验证");
+                                    } else {
+                                        player.sendMessage("§c未通过正版验证（账号未购买 Minecraft Java 版，或网络异常）");
+                                        player.sendMessage("§7已绑定你的微软账号，可改用 §f/login <密码> §7手动登录");
+                                    }
+                                    }
+                                });
+                            }
                             minecraftAuthSessions.remove(playerName);
                             minecraftAuthPollers.remove(playerName);
                             cancelSafe(this);
