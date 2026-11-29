@@ -533,10 +533,11 @@ function getMinecraftEntitlement($mcAccessToken) {
                 $haystack .= '|' . $item[$f] . '|';
             }
         }
-        // ★ 严格模式: 西瓜皮(game_minecraft)+买断(product_minecraft)都放行
-        //   宽松模式: 买不买都放行(兜底买了忘勾选)
+        // ★ 严格模式: 只认买断(product_minecraft), 西瓜皮/试用/家庭共享(game_minecraft)不算"已购"
+        //   宽松模式: 买断+西瓜皮都放行(兜底买了忘勾选)
         //   未购号(404/空 items)→ owned=false → 严格模式 failed
-        if (stripos($haystack, 'product_minecraft') !== false || stripos($haystack, 'game_minecraft') !== false) {
+        //   该号 entitlements 只返回 game_minecraft(西瓜皮权益,非买断) → 严格模式 owned=false
+        if (stripos($haystack, 'product_minecraft') !== false) {
             $owned = true;
             break;
         }
