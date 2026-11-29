@@ -503,7 +503,10 @@ function getMinecraftProfile($mcAccessToken) {
  * @return array ['owned' => bool, 'items' => array] 或 ['error' => ...]
  */
 function getMinecraftEntitlement($mcAccessToken) {
-    $result = msGet('https://api.minecraftservices.com/entitlements/self', [
+    // ★ 2026-11-29 改查 /entitlements/mcstore(买断记录), 非 /entitlements/self(权益记录,含西瓜皮/试用/共享)
+    //   PCL2/HMCL 启动器都查 mcstore: 买断号才有 product_minecraft 权益, 试用/共享不算
+    //   未购号 mcstore 返回 404/空 items → owned=false → 严格模式 failed
+    $result = msGet('https://api.minecraftservices.com/entitlements/mcstore', [
         'Authorization: Bearer ' . $mcAccessToken,
     ]);
     if (isset($result['error'])) {
