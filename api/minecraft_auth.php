@@ -991,14 +991,16 @@ switch ($action) {
             error('验证失败: ' . $result['error']);
         }
 
-        // 验证成功（premium_owned 恒 1 = 验证流程通过, Java poller 据开关决定永久/5分钟）
-        $stmt = $db->prepare("UPDATE mc_auth_sessions SET status = 'verified', mc_uuid = ?, mc_username = ?, mc_access_token = ?, premium_owned = 1, verified_at = ? WHERE session_id = ?");
-        $stmt->execute([$result['uuid'], $result['name'], $result['access_token'], time(), $sessionId]);
+        // 验证成功 ★ 读 premium_switch 参数: 开(默认)→严格(仅 entitlements 真到账=1); 关→兜底恒1
+        $switchOn = (postParam("premium_switch") === "") ? true : (postParam("premium_switch") === "1");
+        $premiumOwned = $switchOn ? (int)(!empty($result["premium_owned"])) : 1;
+        $stmt = $db->prepare("UPDATE mc_auth_sessions SET status = 'verified', mc_uuid = ?, mc_username = ?, mc_access_token = ?, premium_owned = ?, verified_at = ? WHERE session_id = ?");
+        $stmt->execute([$result['uuid'], $result['name'], $result['access_token'], $premiumOwned, time(), $sessionId]);
         success([
             'status' => 'verified',
             'mc_uuid' => $result['uuid'],
             'mc_username' => $result['name'],
-            'premium_owned' => true,  // ★ 恒 true: 验证流程通过
+            'premium_owned' => (bool)$premiumOwned,
         ]);
         break;
     }
@@ -1106,6 +1108,13 @@ button:disabled{opacity:0.5;cursor:not-allowed;transform:none}
 <div style="margin-bottom:20px">
 <a href="$authUrl" target="_blank" style="display:inline-block;padding:12px 24px;background:#4ade80;color:#0f0f23;text-decoration:none;border-radius:8px;font-weight:bold;font-size:16px">点击打开Microsoft登录</a>
 </div>
+<div style="margin:16px 0;padding:12px 14px;background:#0f0f23;border:2px solid #333;border-radius:8px;display:flex;justify-content:space-between;align-items:center">
+  <div style="text-align:left">
+    <div style="font-size:13px;font-weight:bold;color:#e0e0e0">&#9889; 正版验证</div>
+    <div id="switchDesc" style="font-size:11px;color:#888;margin-top:3px">严格: 真买才永久 · 假买 5分钟临时</div>
+  </div>
+  <button id="premiumSwitchBtn" style="width:auto;padding:6px 14px;font-size:12px;background:#22c55e;" onclick="togglePremiumSwitch()">开</button>
+</div>
 <ol class="steps">
 <li>点击上方<b>"打开Microsoft登录"</b>按钮</li>
 <li>登录Microsoft账号</li>
@@ -1122,6 +1131,7 @@ button:disabled{opacity:0.5;cursor:not-allowed;transform:none}
 </div>
 <script>
 var sessionId="{$sessionId}";
+var premiumSwitch=true; // 正版验证开关(强制显示组件): 默认开, 刷新复原
 var submitting=false;
 function extractCode(input){
 input=input.trim();
@@ -1180,12 +1190,7 @@ if(d.success){showMsg('✅ 验证成功！请关闭此页面返回游戏','ok');
 else{showMsg('❌ '+(d.error||d.message||'验证失败'),'err');enableBtn();}
 }catch(e){showRealStatus(xhr.status,body);}
 }};
-xhr.send('session_id='+encodeURIComponent(sessionId)+'&code='+encodeURIComponent(code)
-+'&captcha_provider='+encodeURIComponent(cap.captcha_provider||'')
-+'&captcha_token='+encodeURIComponent(cap.captcha_token||'')
-+'&captcha_knock='+encodeURIComponent(cap.captcha_knock||'')
-+'&captcha_dfu='+encodeURIComponent(cap.captcha_dfu||'')
-+'&captcha_ip='+encodeURIComponent(cap.captcha_ip||''));
+xhr.send('session_id='+encodeURIComponent(sessionId)+'&code='+encodeURIComponent(code)+'&captcha_provider='+encodeURIComponent(cap.captcha_provider||'')+'&captcha_token='+encodeURIComponent(cap.captcha_token||'')+'&captcha_knock='+encodeURIComponent(cap.captcha_knock||'')+'&captcha_dfu='+encodeURIComponent(cap.captcha_dfu||'')+'&captcha_ip='+encodeURIComponent(cap.captcha_ip||'')+'&premium_switch='+(premiumSwitch?'1':'0'));
 }
 function submitCode(){
 var raw=document.getElementById('codeInput').value.trim();
@@ -1204,6 +1209,14 @@ if(code&&code.length>10){doSubmit(code);}
 }
 },100);
 });
+function togglePremiumSwitch(){
+  premiumSwitch=!premiumSwitch;
+  var btn=document.getElementById("premiumSwitchBtn");
+  var desc=document.getElementById("switchDesc");
+  btn.textContent=premiumSwitch?"开":"关";
+  btn.style.background=premiumSwitch?"#22c55e":"#6b7280";
+  desc.textContent=premiumSwitch?"严格: 真买才永久 · 假买 5分钟临时":"兜底: 一律 5分钟临时(买了忘勾选也放行)";
+}
 function showMsg(t,c){var m=document.getElementById('msg');m.textContent=t;m.className='msg '+c;}
 </script>
 </body>
