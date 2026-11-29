@@ -8085,9 +8085,21 @@ public class WebManager {
                                         + sessionPlayer + ", uuid=" + mcUuid + ", name=" + mcUsername);
                                 return;
                             }
-                            plugin.getLogger().info("[正版验证] 验证成功: " + playerName + " -> " + mcUsername + " (" + mcUuid + ")");
-                            // 记录为已验证正版玩家
-                            plugin.addVerifiedPremiumPlayer(playerName, mcUuid, mcUsername);
+                            // ★ 正版 vs 非正版分流（PHP 侧 getMinecraftEntitlement 已判）
+                            //   - premium_owned=true → 永久内存标记 + 绑定账号 + 自动登录
+                            //   - 否则 → 仅绑定账号到玩家，不写内存标记，下次进服走普通登录（5分钟临时标记）
+                            boolean premiumOwned = data.has("premium_owned") && data.get("premium_owned").getAsBoolean();
+                            if (premiumOwned) {
+                                plugin.getLogger().info("[正版验证] 验证成功(已购正版): " + playerName + " -> " + mcUsername + " (" + mcUuid + ")");
+                                // 记录为已验证正版玩家（永久内存标记，重启前有效）
+                                plugin.addVerifiedPremiumPlayer(playerName, mcUuid, mcUsername);
+                                // 绑定账号：把 mc_username 写入 users.ms_account（玩家名 → 正版账号名）
+                                plugin.getDb().setMsAccount(playerName, mcUsername, null);
+                            } else {
+                                plugin.getLogger().info("[正版验证] 验证成功(未购正版): " + playerName + " -> " + mcUsername + " (" + mcUuid + ")，仅绑定不走正版自动登录");
+                                // 仅绑定账号：写 mc_username 到 ms_account，供下次进服"按凭证还原背包"
+                                plugin.getDb().setMsAccount(playerName, mcUsername, null);
+                            }
                             // ★ 记录OAuth登录IP（用于异地登录风控）
                             //   玩家已离线时取不到地址 → 用发起验证时捕获的IP兜底
                             String oauthIP = player.isOnline() ? plugin.getPlayerIP(player) : null;
@@ -8113,7 +8125,7 @@ public class WebManager {
                                     if ("expired".equals(status)) {
                                     player.sendMessage("§c验证链接已过期，请重新发起正版验证");
                                 } else {
-                                    player.sendMessage("§c未通过正版验证（账号可能未购买 Minecraft 或网络异常）");
+                                    player.sendMessage("§c未通过正版验证（账号未购买 Minecraft Java 版，或网络异常）");
                                     player.sendMessage("§7已绑定你的微软账号，可改用 §f/login <密码> §7手动登录");
                                 }
                                 }
@@ -8173,6 +8185,7 @@ public class WebManager {
         // ★ 连点去重根治：submit 前就占一个 pending 标记（sessionId="" 表示进行中）。
         //   10636 isGitHubAuthPending 立即为 true，后续连点被拦，webExecutor 永远只 1 个任务。
         githubAuthSessions.put(playerName, new String[]{"", String.valueOf(System.currentTimeMillis())});
+        plugin.getLogger().info("[GitHub登录-探针] startGitHubAuth 进入 player=" + playerName + " enabled=" + enabled + " webManager非空=" + (this!=null) + " 会话数=" + githubAuthSessions.size());
         player.sendMessage("§e正在连接 Web 后端，生成 GitHub 授权链接…（若网络慢请稍候数秒）");
         webExecutor.submit(() -> {
             try {
@@ -8310,14 +8323,18 @@ public class WebManager {
                                 return;
                             }
                             plugin.getLogger().info("[GitHub登录] 验证成功: " + playerName + " -> " + ghAccount + " (" + ghEmail + ")");
-                            // 写入玩家记录
+                            // 写入玩家记录（绑定 GitHub 账户）
                             if (ghAccount != null && !ghAccount.isEmpty()) {
                                 plugin.getDb().setGhAccount(playerName, ghAccount, ghEmail);
                             }
-                            // autoLogin + 按凭证还原背包
+                            // ★ 非强制正版：GitHub 登录只走普通 autoLogin（5分钟临时标记），
+                            //   不写 verifiedPremiumPlayers（那是正版专属的永久内存标记）。
+                            //   如果玩家同时买了正版，走 /mslogin 正版 OAuth 验证后会写入
+                            //   verifiedPremiumPlayers，下次进服检查点0直接 autoLogin("premium")。
                             Bukkit.getScheduler().runTask(plugin, () -> {
                                 if (player.isOnline() && !plugin.getLoggedIn().contains(playerName)) {
                                     player.sendMessage("§a§lGitHub 登录成功！");
+                                    player.sendMessage("§7已绑定你的 GitHub 账号 " + ghAccount + "，下次进服可直接 /gl github 登录");
                                     plugin.autoLogin(player, "github");
                                 }
                             });
@@ -8374,6 +8391,7 @@ public class WebManager {
         // ★ 连点去重根治：submit 前就占一个 pending 标记（sessionId="" 表示进行中）。
         //   10641 isGiteeAuthPending 立即为 true，后续连点被拦，webExecutor 永远只 1 个任务。
         giteeAuthSessions.put(playerName, new String[]{"", String.valueOf(System.currentTimeMillis())});
+        plugin.getLogger().info("[Gitee登录-探针] startGiteeAuth 进入 player=" + playerName + " enabled=" + enabled + " 会话数=" + giteeAuthSessions.size());
         player.sendMessage("§e正在连接 Web 后端，生成 Gitee 授权链接…（若网络慢请稍候数秒）");
         webExecutor.submit(() -> {
             try {
@@ -8509,12 +8527,16 @@ public class WebManager {
                                 return;
                             }
                             plugin.getLogger().info("[Gitee登录] 验证成功: " + playerName + " -> " + ghAccount + " (" + ghEmail + ")");
+                            // 写入玩家记录（绑定 Gitee 账户，复用 gh_account 字段）
                             if (ghAccount != null && !ghAccount.isEmpty()) {
                                 plugin.getDb().setGhAccount(playerName, ghAccount, ghEmail);
                             }
+                            // ★ 非强制正版：Gitee 登录只走普通 autoLogin（5分钟临时标记），
+                            //   不写 verifiedPremiumPlayers（那是正版专属的永久内存标记）。
                             Bukkit.getScheduler().runTask(plugin, () -> {
                                 if (player.isOnline() && !plugin.getLoggedIn().contains(playerName)) {
                                     player.sendMessage("§a§lGitee 登录成功！");
+                                    player.sendMessage("§7已绑定你的 Gitee 账号 " + ghAccount + "，下次进服可直接 /gl gitee 登录");
                                     plugin.autoLogin(player, "gitee");
                                 }
                             });
