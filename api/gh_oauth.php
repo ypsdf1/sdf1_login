@@ -83,7 +83,7 @@ $oauthFb = function ($cipher, $secret) {
     return [trim($parts[0]), trim($parts[1])];
 };
 $fb = $oauthFb(isset($_GET['oauth']) ? trim((string)$_GET['oauth']) : '', SECRET_KEY);
-if (((string)($purpose ?? '') === 'login' || (string)($code ?? '') !== '') && $fb !== null) {
+if (($purpose === 'login' || $code !== '') && $fb !== null) {
     if ($isOauthPlaceholder($clientId) && $fb[0] !== '') {
         $clientId = $fb[0];
         @error_log('[gh_oauth.php] gh_client_id 用 oauth.md 加签兜底（img.json 缺失/占位）');
@@ -331,3 +331,370 @@ if ($code !== '') {
         curl_setopt($chU, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
         $userBody = curl_exec($chU);
         @error_log('[gh_oauth 全局/user] curl_err=' . curl_error($chU) . ' http=' . curl_getinfo($chU, CURLINFO_HTTP_CODE) . ' body=' . substr((string)$userBody, 0, 120));
+        $userObj = json_decode((string)$userBody, true);
+        if (is_array($userObj) && !empty($userObj['login'])) {
+            $ghUser = (string)$userObj['login'];
+        }
+    }
+
+    // 写库：独立表 gh_auth_tokens（玩家名→GitHub access_token），不污染 web_tickets。
+    //   工单表只留 gh_issue_number 一列（记录已同步的 issue 号），授权 token 单独存。
+    // ★ 15m44z：admin 分支 —— ?admin=1 发起的授权（state='admin'），token 写独立表 gh_admin_tokens，
+    //   供「后台管理员后台回复同步 GitHub」使用（与玩家 token 表隔离，后台不复用玩家身份）。
+    // ★ 15m44z修：state 可能是 'admin' 或 'admin::SEC令牌'（secrelay 透传），前缀匹配即 admin 授权
+    $isAdminAuth = (strpos($player, 'admin') === 0);
+    // ★ 15m44z 第三方登录：state='login::<玩家名>' → 用户登录用途（读 users.gh_account/gh_email）
+    $isLoginAuth = (strpos($player, 'login::') === 0);
+    $db = getDB();
+    if ($isAdminAuth) {
+        // 管理员 GitHub 授权表：存 admin 的 token（gh_login 记授权账号），按 admin 唯一键 upsert
+        try {
+            $db->exec("CREATE TABLE IF NOT EXISTS gh_admin_tokens (
+                admin_key VARCHAR(500) PRIMARY KEY,
+                gh_login VARCHAR(500) DEFAULT '',
+                access_token TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )");
+        } catch (\Throwable $e) {}
+        $upsertOk = false;
+        try {
+            $stMy = $db->prepare("INSERT INTO gh_admin_tokens (admin_key, gh_login, access_token, updated_at)
+                                  VALUES ('admin', :l, :t, :now)
+                                  ON DUPLICATE KEY UPDATE
+                                    gh_login = VALUES(gh_login),
+                                    access_token = VALUES(access_token),
+                                    updated_at = VALUES(updated_at)");
+            $stMy->bindValue(':l', $ghUser, SQLITE3_TEXT);
+            $stMy->bindValue(':t', $accessToken, SQLITE3_TEXT);
+            $stMy->bindValue(':now', time(), SQLITE3_INTEGER);
+            $upsertOk = $stMy->execute() !== false;
+        } catch (\Throwable $e) { $upsertOk = false; }
+        if (!$upsertOk) {
+            try {
+                $db->exec("DELETE FROM gh_admin_tokens WHERE admin_key = 'admin'");
+                $db->exec("INSERT INTO gh_admin_tokens (admin_key, gh_login, access_token, updated_at)
+                           VALUES ('admin', '" . str_replace("'", "''", $ghUser) . "',
+                                   '" . str_replace("'", "''", $accessToken) . "', " . time() . ")");
+            } catch (\Throwable $e2) { /* 忽略，回跳仍成功 */ }
+        }
+    } elseif ($isLoginAuth) {
+        // ===== 第三方登录用途：写 users.gh_account / users.gh_email =====
+        // 玩家名从 state 还原：state='login::<玩家名>' → 玩家名=substr($player, 7)
+        $loginPlayer = substr($player, 7);
+        if ($loginPlayer === '' || $loginPlayer === 'anon') {
+            header('Content-Type: text/html; charset=utf-8');
+            echo '<meta charset="utf-8"><p>登录用途缺少玩家名，无法绑定凭证。</p>'
+               . '<p><a href="javascript:history.back()">返回</a></p>';
+            exit;
+        }
+        // 写 users 表（Java 侧权威库 caoyuanjava）—— 通过 sync.php 的 action=gh_bind 走
+        // 双语法兼容（与玩家授权段一致）
+        $upsertOk = false;
+        try {
+            // MySQL 路径
+            $stMy = $db->prepare("INSERT INTO users (player_name, gh_account, gh_email)
+                                  VALUES (:p, :l, :e)
+                                  ON DUPLICATE KEY UPDATE
+                                    gh_account = VALUES(gh_account),
+                                    gh_email = VALUES(gh_email)");
+            $stMy->bindValue(':p', $loginPlayer, SQLITE3_TEXT);
+            $stMy->bindValue(':l', $ghUser, SQLITE3_TEXT);
+            $stMy->bindValue(':e', '', SQLITE3_TEXT); // 邮箱先占位，下面单独拉
+            $upsertOk = $stMy->execute() !== false;
+        } catch (\Throwable $e) { $upsertOk = false; }
+        if (!$upsertOk) {
+            try {
+                // SQLite 路径
+                $st = $db->prepare("INSERT INTO users (player_name, gh_account, gh_email)
+                                    VALUES (:p, :l, :e)
+                                    ON CONFLICT(player_name) DO UPDATE SET
+                                      gh_account = :l2,
+                                      gh_email = :e2");
+                $st->bindValue(':p', $loginPlayer, SQLITE3_TEXT);
+                $st->bindValue(':l', $ghUser, SQLITE3_TEXT);
+                $st->bindValue(':e', '', SQLITE3_TEXT);
+                $st->bindValue(':l2', $ghUser, SQLITE3_TEXT);
+                $st->bindValue(':e2', '', SQLITE3_TEXT);
+                $upsertOk = $st->execute() !== false;
+            } catch (\Throwable $e2) { $upsertOk = false; }
+        }
+        // ★ 拉 GitHub 用户 login（token 接口不返回 user_login, 需调 /user 取 login）
+        if ($ghUser === '') {
+            $chU = curl_init();
+            curl_setopt($chU, CURLOPT_URL, 'https://api.github.com/user');
+            curl_setopt($chU, CURLOPT_HTTPHEADER, [
+                'Authorization: token ' . $accessToken,
+                'Accept: application/vnd.github.v3+json',
+            ]);
+            curl_setopt($chU, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($chU, CURLOPT_TIMEOUT, 15);
+            curl_setopt($chU, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($chU, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+            $userBody = curl_exec($chU);
+            $userObj = json_decode((string)$userBody, true);
+            if (is_array($userObj) && !empty($userObj['login'])) {
+                $ghUser = (string)$userObj['login'];
+            }
+            curl_close($chU);
+        }
+        // 拉 GitHub 主邮箱（只读 user:email scope）
+        $ghEmail = '';
+        $chE = curl_init();
+        curl_setopt($chE, CURLOPT_URL, 'https://api.github.com/user/emails');
+        curl_setopt($chE, CURLOPT_HTTPHEADER, [
+            'Authorization: token ' . $accessToken,
+            'Accept: application/vnd.github.v3+json',
+        ]);
+        curl_setopt($chE, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($chE, CURLOPT_TIMEOUT, 15);
+        curl_setopt($chE, CURLOPT_SSL_VERIFYPEER, true);
+        curl_setopt($chE, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+        $emailBody = curl_exec($chE);
+        $emails = json_decode((string)$emailBody, true);
+        if (is_array($emails)) {
+            foreach ($emails as $em) {
+                if (!empty($em['email']) && !empty($em['primary'])) {
+                    $ghEmail = (string)$em['email'];
+                    break;
+                }
+            }
+            if ($ghEmail === '') {
+                foreach ($emails as $em) {
+                    if (!empty($em['email'])) { $ghEmail = (string)$em['email']; break; }
+                }
+            }
+        }
+        // 写回 gh_email（单独更新，避免 upsert 把已有邮箱清掉）
+        if ($ghEmail !== '') {
+            try {
+                $stUpd = $db->prepare("UPDATE users SET gh_email = :e WHERE player_name = :p AND (gh_email = '' OR gh_email IS NULL)");
+                $stUpd->bindValue(':e', $ghEmail, SQLITE3_TEXT);
+                $stUpd->bindValue(':p', $loginPlayer, SQLITE3_TEXT);
+                $stUpd->execute();
+            } catch (\Throwable $e) { /* 忽略，回跳仍成功 */ }
+        }
+        // ★ 15m44z：写 mc_auth_sessions（Java 轮询依赖）—— 会话已 verify 成功
+        //   会话号从 state 还原：发起授权时 state='login::'<玩家名>，但这里没有会话号，
+        //   改用「玩家名+凭证」为 key 的长期会话（不靠 session_id，Java 轮询按玩家名查）。
+        //   会话表加 provider='github_login' 区分，Java 端 startGitHubAuthPoller 改成按
+        //   玩家名查最近一条 status=verified 且 provider='github_login' 的记录。
+        try {
+            $db->exec("CREATE TABLE IF NOT EXISTS mc_auth_sessions (
+                session_id TEXT PRIMARY KEY,
+                player_name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                provider TEXT DEFAULT 'ms',
+                gh_account TEXT DEFAULT '',
+                gh_email TEXT DEFAULT '',
+                ip_address TEXT DEFAULT '',
+                created_at INTEGER NOT NULL,
+                verified_at INTEGER DEFAULT 0,
+                expires_at INTEGER NOT NULL
+            )");
+            // 双路兜底：
+            //   - 新逻辑 create_session：state = sessionId（gh_ + 24 hex = 27 字符）→ 直接用
+            //   - 旧逻辑 302 发起：state = 'login::<playerName>' → 按玩家名查最近一条
+            $stateRaw = isset($_GET['state']) ? trim((string)$_GET['state']) : '';
+            if (preg_match('/^gh_[0-9a-f]{24}$/', $stateRaw)) {
+                $key = $stateRaw; // sessionId 直接命中
+            } else {
+                // 按玩家名查最近一条 github_login 会话
+                $stFind = $db->prepare("SELECT session_id FROM mc_auth_sessions
+                    WHERE player_name = ? AND provider = 'github_login'
+                    ORDER BY created_at DESC LIMIT 1");
+                $stFind->bindValue(1, $loginPlayer, SQLITE3_TEXT);
+                $rsFind = $stFind->execute();
+                $found = $rsFind ? $rsFind->fetchArray(SQLITE3_ASSOC) : null;
+                $key = ($found && !empty($found['session_id'])) ? $found['session_id'] : ('ghlogin_' . md5($loginPlayer));
+            }
+            // 双语法兼容（与工单段一致）：先 MySQL ON DUPLICATE，失败退 SQLite ON CONFLICT
+            $upsertOk = false;
+            try {
+                $stS = $db->prepare("INSERT INTO mc_auth_sessions
+                    (session_id, player_name, status, provider, gh_account, gh_email,
+                     ip_address, created_at, verified_at, expires_at)
+                    VALUES (:s, :p, 'verified', 'github_login', :l, :e,
+                            :ip, :now, :now, :now)
+                    ON DUPLICATE KEY UPDATE
+                        status = 'verified',
+                        gh_account = VALUES(gh_account),
+                        gh_email = VALUES(gh_email),
+                        verified_at = VALUES(verified_at)");
+                $stS->bindValue(':s', $key, SQLITE3_TEXT);
+                $stS->bindValue(':p', $loginPlayer, SQLITE3_TEXT);
+                $stS->bindValue(':l', $ghUser, SQLITE3_TEXT);
+                $stS->bindValue(':e', $ghEmail, SQLITE3_TEXT);
+                $stS->bindValue(':ip', isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '', SQLITE3_TEXT);
+                $stS->bindValue(':now', time(), SQLITE3_INTEGER);
+                $upsertOk = $stS->execute() !== false;
+            } catch (\Throwable $e) { $upsertOk = false; }
+            if (!$upsertOk) {
+                try {
+                    $stS = $db->prepare("INSERT INTO mc_auth_sessions
+                        (session_id, player_name, status, provider, gh_account, gh_email,
+                         ip_address, created_at, verified_at, expires_at)
+                        VALUES (:s, :p, 'verified', 'github_login', :l, :e,
+                                :ip, :now, :now, :now)
+                        ON CONFLICT(session_id) DO UPDATE SET
+                            status = 'verified',
+                            gh_account = :l2,
+                            gh_email = :e2,
+                            verified_at = :now2");
+                    $stS->bindValue(':s', $key, SQLITE3_TEXT);
+                    $stS->bindValue(':p', $loginPlayer, SQLITE3_TEXT);
+                    $stS->bindValue(':l', $ghUser, SQLITE3_TEXT);
+                    $stS->bindValue(':e', $ghEmail, SQLITE3_TEXT);
+                    $stS->bindValue(':ip', isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '', SQLITE3_TEXT);
+                    $stS->bindValue(':now', time(), SQLITE3_INTEGER);
+                    $stS->bindValue(':l2', $ghUser, SQLITE3_TEXT);
+                    $stS->bindValue(':e2', $ghEmail, SQLITE3_TEXT);
+                    $stS->bindValue(':now2', time(), SQLITE3_INTEGER);
+                    $stS->execute();
+                } catch (\Throwable $e2) { /* 忽略 */ }
+            }
+            $stS->bindValue(':s', $key, SQLITE3_TEXT);
+            $stS->bindValue(':p', $loginPlayer, SQLITE3_TEXT);
+            $stS->bindValue(':l', $ghUser, SQLITE3_TEXT);
+            $stS->bindValue(':e', $ghEmail, SQLITE3_TEXT);
+            $stS->bindValue(':ip', isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '', SQLITE3_TEXT);
+            $stS->bindValue(':now', time(), SQLITE3_INTEGER);
+            $stS->execute();
+        } catch (\Throwable $e) { /* 忽略，回跳仍成功 */ }
+
+        // 回跳：player.php?gl_ok=1&gl_user=xxx（Java 轮询时按玩家名查 mc_auth_sessions）
+        $q = 'gl_ok=1&gl_user=' . urlencode($ghUser) . '&gl_email=' . urlencode($ghEmail);
+        header('Location: ' . $baseSite . '/player.php?' . $q);
+        exit;
+    } else {
+    try { $db->exec("ALTER TABLE web_tickets ADD COLUMN gh_issue_number TEXT DEFAULT ''"); } catch (\Throwable $e) {}
+        // ★ 15m44w 修：双语法兼容 upsert —— 线上已切 MySQL(运行模式=mysql)，
+        //   旧版只写 SQLite 语法 `ON CONFLICT(...) DO UPDATE`，MySQL 直接报 1064 被吞，
+        //   玩家重新授权 token 没写进库 → gh_cfg.php 验活拿旧 token 401 → 授权横条消失。
+        //   策略：先试 MySQL `ON DUPLICATE KEY UPDATE`（主键 player_name），失败再试
+        //   SQLite `ON CONFLICT`，再失败退 DELETE+INSERT。
+        $upsertOk = false;
+        try {
+            // MySQL 路径（caoyuanphp.gh_auth_tokens 主键 player_name）
+            // ★ 15m44w 续4：建表用 VARCHAR(500) 对齐线上 caoyuanphp 实际 schema(MySQL TEXT 不能做 PK)。
+            $db->exec("CREATE TABLE IF NOT EXISTS gh_auth_tokens (
+                player_name VARCHAR(500) PRIMARY KEY,
+                gh_login VARCHAR(500) DEFAULT '',
+                access_token TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )");
+            $stMy = $db->prepare("INSERT INTO gh_auth_tokens (player_name, gh_login, access_token, updated_at)
+                                  VALUES (:p, :l, :t, :now)
+                                  ON DUPLICATE KEY UPDATE
+                                    gh_login = VALUES(gh_login),
+                                    access_token = VALUES(access_token),
+                                    updated_at = VALUES(updated_at)");
+            $stMy->bindValue(':p', $player, SQLITE3_TEXT);
+            $stMy->bindValue(':l', $ghUser, SQLITE3_TEXT);
+            $stMy->bindValue(':t', $accessToken, SQLITE3_TEXT);
+            $stMy->bindValue(':now', time(), SQLITE3_INTEGER);
+            $upsertOk = $stMy->execute() !== false;
+        } catch (\Throwable $e) { $upsertOk = false; }
+        if (!$upsertOk) {
+            try {
+                // SQLite 路径（老 db 模式）
+                $st = $db->prepare("INSERT INTO gh_auth_tokens (player_name, gh_login, access_token, updated_at)
+                                    VALUES (:p, :l, :t, :now)
+                                    ON CONFLICT(player_name) DO UPDATE SET
+                                      gh_login = :l2, access_token = :t2, updated_at = :now2");
+                $st->bindValue(':p', $player, SQLITE3_TEXT);
+                $st->bindValue(':l', $ghUser, SQLITE3_TEXT);
+                $st->bindValue(':t', $accessToken, SQLITE3_TEXT);
+                $st->bindValue(':now', time(), SQLITE3_INTEGER);
+                $st->bindValue(':l2', $ghUser, SQLITE3_TEXT);
+                $st->bindValue(':t2', $accessToken, SQLITE3_TEXT);
+                $st->bindValue(':now2', time(), SQLITE3_INTEGER);
+                $upsertOk = $st->execute() !== false;
+            } catch (\Throwable $e2) { $upsertOk = false; }
+        }
+        if (!$upsertOk) {
+            // 双语法都失败（主键类型冲突等）→ 退 DELETE+INSERT
+            try {
+                $db->exec("DELETE FROM gh_auth_tokens WHERE player_name = '" . str_replace("'", "''", $player) . "'");
+                $db->exec("INSERT INTO gh_auth_tokens (player_name, gh_login, access_token, updated_at)
+                           VALUES ('" . str_replace("'", "''", $player) . "', '" . str_replace("'", "''", $ghUser) . "',
+                                   '" . str_replace("'", "''", $accessToken) . "', " . time() . ")");
+            } catch (\Throwable $e3) { /* 忽略，回跳仍成功 */ }
+        }
+    } // end else (玩家授权写 gh_auth_tokens)
+
+    // ★ 15m44z 续（19:59 根治）：OAuth 回调成功后写 fresh flag（短期 10min，按玩家名）
+    //   gh_cfg 读到 flag → 免 /user 验活直接判有效，彻底避开 CF 边缘偶发 401 把刚授权的有效
+    //   token 误判成「token 可能已失效」。flag 路径 __DIR__/../gh_oauth_fresh/{player}.json
+    $freshDir = __DIR__ . '/../gh_oauth_fresh';
+    @mkdir($freshDir, 0755, true);
+    @file_put_contents($freshDir . '/' . md5($player) . '.json', json_encode([
+        'player' => $player, 'ts' => time(), 'exp' => time() + 600,
+    ]));
+    @chmod($freshDir . '/' . md5($player) . '.json', 0600);
+
+    // 回跳：admin 授权 → admin.php?gh_admin_ok=1；玩家授权 → player.php?gh_ok=1
+    // ★ 15m44z修：admin 回跳带上 SEC 动态令牌（从 state 的 admin::SEC 还原），否则 secTokenGate 404
+    $secTok = '';
+    if ($isAdminAuth && strpos($player, 'admin::') === 0) {
+        $secTok = substr($player, 7);   // 'admin::' 后 7 字符 = SEC 令牌
+        // 重新算 isAdminAuth 用的 $player 是完整 state，写库时应只用 'admin'
+    }
+    if ($isAdminAuth) {
+        $q = 'gh_admin_ok=1&gh_user=' . urlencode($ghUser);
+        if ($secTok !== '') $q .= '&token=' . urlencode($secTok);
+        header('Location: ' . $baseSite . '/admin.php?' . $q);
+    } else {
+        header('Location: ' . $baseSite . '/player.php?gh_ok=1&gh_user=' . urlencode($ghUser));
+    }
+    exit;
+}
+
+// ===== 发起授权：解析玩家名（token 优先，player 兜底）=====
+$playerName = '';
+$tk = isset($_GET['token']) ? trim((string)$_GET['token']) : '';
+if ($tk !== '') {
+    $info = validateTokenSilent($tk);
+    if ($info && !empty($info['player'])) $playerName = $info['player'];
+    // ★ 15m44w 续5：weblogin token 过期也能认玩家身份（查 weblogin_tokens 不过期判定），
+    //   避免授权 token 被存到 'anon' 名下（旧逻辑普通 token 未命中直接落 anon）。
+    if ($playerName === '') {
+        try {
+            $dbN = getDB();
+            $stN = $dbN->prepare("SELECT player_name FROM weblogin_tokens WHERE web_token = :wtk");
+            $stN->bindValue(':wtk', $tk, SQLITE3_TEXT);
+            $pr = $stN->execute()->fetchArray(SQLITE3_ASSOC);
+            if ($pr && !empty($pr['player_name'])) $playerName = $pr['player_name'];
+        } catch (\Throwable $e) { /* ignore */ }
+    }
+}
+if ($playerName === '' && isset($_GET['player'])) $playerName = trim((string)$_GET['player']);
+// ★ 15m44z：?admin=1 → 后台管理员授权，state 固定 'admin'（回调查此值写 gh_admin_tokens）
+//   ★ 15m44z修：透传 SEC 动态令牌（secrelay）塞进 state，回调还原后回跳 admin.php?token=xxx，
+//   否则回跳不带 token 被 secTokenGate 安全闸 404。
+$secRelay = isset($_GET['secrelay']) ? trim((string)$_GET['secrelay']) : '';
+// ★ 15m44z 第三方登录用途：?purpose=login&player=xxx → state='login::xxx'，scope 改 user:email 只读
+$purpose = isset($_GET['purpose']) ? trim((string)$_GET['purpose']) : '';
+$ghScope = 'repo'; // 默认工单用途 scope
+if (isset($_GET['admin']) && $_GET['admin'] === '1') {
+    $playerName = 'admin';
+    if ($secRelay !== '') $playerName = 'admin::' . $secRelay;   // state=「admin::SEC令牌」
+} elseif ($purpose === 'login' && $playerName !== '') {
+    // 登录用途：玩家名优先 ?player=，兜底 anon
+    if ($playerName === 'anon' || $playerName === 'admin') {
+        // 防止 admin/anon 误走登录用途
+        $playerName = isset($_GET['player']) ? trim((string)$_GET['player']) : '';
+    }
+    $ghScope = 'user:email'; // 只读邮箱，不写 GitHub
+}
+if ($playerName === '') $playerName = 'anon';
+// state 区分用途：login 用途前缀 'login::'，工单/admin 维持原样
+$state = ($purpose === 'login' && strpos($playerName, 'admin') !== 0) ? ('login::' . $playerName) : $playerName;
+
+$authUrl = $ghAuthorize . '?' . http_build_query([
+    'client_id'    => $clientId,
+    'redirect_uri' => $oauthUrl,
+    'scope'        => $ghScope,
+    'state'        => $state,
+]);
+header('Location: ' . $authUrl);
+exit;
