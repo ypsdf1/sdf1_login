@@ -50,8 +50,14 @@ if (!$cfg['gh_enabled'] && $_purposeEarly !== 'login') {
 
 $clientId    = $cfg['gh_client_id'];
 $clientSec   = $cfg['gh_client_secret'];
-$baseSite    = rtrim('https://caoyuan.ypshidifu.cn/plugin', '/');
-$oauthUrl    = $baseSite . '/api/gh_oauth.php';
+// ★ 11-30 修复：回调 URL 不能写死 /plugin——test12 站发起的 GitHub 授权若回调指向生产
+//   /plugin/api/gh_oauth.php，会命中 GitHub 控制台白名单里不存在的组合 → 报『无效的回调 url』。
+//   按当前请求 host + 脚本所在目录动态取，同一份文件部署到 test12 自动用 test12、生产自动用生产。
+$host       = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'caoyuan.ypshidifu.cn';
+$scheme     = 'https';
+$scriptDir  = rtrim(strtok(strtok($_SERVER['SCRIPT_NAME'] ?? '', '?'), '/') , '/');
+$baseSite   = $scheme . '://' . $host . $scriptDir;
+$oauthUrl   = $baseSite . '/api/gh_oauth.php';
 
 // ★ oauth.md 加签兜底（Java 侧 OauthFallback.buildOauthCiphertext 传 oauth=<密文>）：
 //   img.json 的 gh_client_id / gh_client_secret 缺失或占位（12345/example/000000/88888）时，
