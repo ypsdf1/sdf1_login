@@ -83,7 +83,7 @@ $oauthFb = function ($cipher, $secret) {
     return [trim($parts[0]), trim($parts[1])];
 };
 $fb = $oauthFb(isset($_GET['oauth']) ? trim((string)$_GET['oauth']) : '', SECRET_KEY);
-if (($purpose === 'login' || $code !== '') && $fb !== null) {
+if (((string)($purpose ?? '') === 'login' || (string)($code ?? '') !== '') && $fb !== null) {
     if ($isOauthPlaceholder($clientId) && $fb[0] !== '') {
         $clientId = $fb[0];
         @error_log('[gh_oauth.php] gh_client_id 用 oauth.md 加签兜底（img.json 缺失/占位）');
