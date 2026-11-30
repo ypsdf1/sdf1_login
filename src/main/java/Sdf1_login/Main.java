@@ -10801,9 +10801,12 @@ public class Main extends JavaPlugin
             } else {
                 provider = "github";
             }
-            // 带参数（实际要发起登录）时才拦截已登录
-            if (loggedIn.contains(p.getName())) {
-                p.sendMessage("§c您已登录，无需重复验证");
+            // 带参数（实际要发起登录）：未登录 → 提示先手动登录（三方登录须已绑定，未登录无凭证可查）
+            if (!loggedIn.contains(p.getName())) {
+                p.sendMessage(net.kyori.adventure.text.Component.empty());
+                p.sendMessage(net.kyori.adventure.text.Component.text("§c您尚未登录，无法使用第三方登录。请先手动登录，进管理面板绑定该账号后再用第三方登录。"));
+                p.sendMessage(loginSuggestAction("🔗", "手动登录", "/login ", "点击后在聊天框补全 /l <密码> 即可登录，再进管理面板绑定"));
+                p.sendMessage(net.kyori.adventure.text.Component.text("§6§l───────────────────────────────"));
                 return true;
             }
             if (!provider.equals("github") && !provider.equals("gitee") && !provider.equals("ms")) {
