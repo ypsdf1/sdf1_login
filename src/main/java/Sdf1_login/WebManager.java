@@ -8325,13 +8325,8 @@ public class WebManager {
                     cancelSafe(this);
                     return;
                 }
-                if (plugin.getLoggedIn().contains(playerName)) {
-                    plugin.getLogger().info("[GitHub登录] 玩家已登录，停止轮询: " + playerName);
-                    githubAuthSessions.remove(playerName);
-                    githubAuthPollers.remove(playerName);
-                    this.cancel();
-                    return;
-                }
+                // ★ 11-30 修复：OAuth 绑定本就是"已登录玩家去绑账号"，绝不能因玩家已登录/在线就停轮询，
+                //   否则轮询第一次 run 即命中 getLoggedIn → cancel，永远查不到 Gitee/GitHub verified → 账号永不写库。
                 webExecutor.submit(() -> {
                     try {
                         String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
@@ -8531,13 +8526,8 @@ public class WebManager {
                     cancelSafe(this);
                     return;
                 }
-                if (plugin.getLoggedIn().contains(playerName)) {
-                    plugin.getLogger().info("[Gitee登录] 玩家已登录，停止轮询: " + playerName);
-                    giteeAuthSessions.remove(playerName);
-                    giteeAuthPollers.remove(playerName);
-                    this.cancel();
-                    return;
-                }
+                // ★ 11-30 修复：同上——OAuth 绑定是已登录玩家发起的，轮询不能因已登录/在线而停，
+                //   必须跑到 gitee_oauth.php check_session 命中 verified 才停，否则 gitee_account 永不写库。
                 webExecutor.submit(() -> {
                     try {
                         String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
