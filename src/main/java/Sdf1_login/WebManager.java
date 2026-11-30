@@ -8147,9 +8147,10 @@ public class WebManager {
                                  if (player.isOnline()) {
                                      boolean alreadyLoggedIn = plugin.getLoggedIn().contains(playerName);
                                      if (_perm) {
-                                         if (alreadyLoggedIn) {
-                                             // ★ 玩家已登录 → 不 autoLogin(已登录无需再登), 但补永久标记(下次进服 0 号检查点免密)
-                                             player.sendMessage("§a§l正版验证成功！已补正版标记，下次进服免密登录");
+                                        if (alreadyLoggedIn) {
+                                            // ★ 玩家已登录 → 不 autoLogin(已登录无需再登), 但补永久标记(未来一小段时间内免密)
+                                            // ★ 11-30：候补成功文案模糊化——不说"下次/这次/具体时间"，只说"未来一小段时间内可享受免密登录"，避免玩家找麻烦
+                                            player.sendMessage("§a§l正版验证成功！已标记为正版玩家，未来一小段时间内可享受免密登录");
                                          } else {
                                              player.sendMessage("§a§l正版验证成功！欢迎 "+mcUsername+"！(已标记为正版玩家, 自动登录生效)");
                                          }

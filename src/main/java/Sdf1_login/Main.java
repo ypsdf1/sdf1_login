@@ -10801,14 +10801,10 @@ public class Main extends JavaPlugin
             } else {
                 provider = "github";
             }
-            // 带参数（实际要发起登录）：未登录 → 提示先手动登录（三方登录须已绑定，未登录无凭证可查）
-            if (!loggedIn.contains(p.getName())) {
-                p.sendMessage(net.kyori.adventure.text.Component.empty());
-                p.sendMessage(net.kyori.adventure.text.Component.text("§c您尚未登录，无法使用第三方登录。请先手动登录，进管理面板绑定该账号后再用第三方登录。"));
-                p.sendMessage(loginSuggestAction("🔗", "手动登录", "/login ", "点击后在聊天框补全 /l <密码> 即可登录，再进管理面板绑定"));
-                p.sendMessage(net.kyori.adventure.text.Component.text("§6§l───────────────────────────────"));
-                return true;
-            }
+            // ★ 11-30：第三方登录核心语义=用 OAuth 代替 MC 密码（浏览器验证第三方身份→自动放行）。
+            //   未登录玩家若已绑定该 provider，应放行走 OAuth（不要求 MC 密码）；
+            //   仅"未绑定"才拦（无凭证可查，需先手动登录绑定）。
+            //   故"未登录拦截"必须在凭证校验之后（见下方），不能在此处一律拦。
             if (!provider.equals("github") && !provider.equals("gitee") && !provider.equals("ms")) {
                 p.sendMessage("§c未知登录方式: " + provider + "，请选 github / gitee / ms");
                 return true;
@@ -10817,19 +10813,24 @@ public class Main extends JavaPlugin
                 p.sendMessage("§cWeb后端未启用");
                 return true;
             }
-            // ★ 11-30 凭证校验：未绑定该 provider 不可登录
+            // ★ 11-30 凭证校验：未绑定该 provider → 未登录玩家拦（先手动登录绑定），已登录玩家同样拦（提示换方式）
+            boolean credBound = false;
             if (getDb() != null) {
                 java.util.Map<String, String> cred = getDb().getPlayerCredentialInfo(p.getName());
-                if (provider.equals("github") && cred.getOrDefault("gh_account", "").isEmpty()) {
-                    p.sendMessage("§c您未绑定 GitHub，无法用此方式登录。请先 /mslogin bind-github，或手动 /l <密码> 登录");
-                    return true;
-                }
-                if (provider.equals("gitee") && cred.getOrDefault("gitee_account", "").isEmpty()) {
-                    p.sendMessage("§c您未绑定 Gitee，无法用此方式登录。请先 /mslogin bind-gitee，或手动 /l <密码> 登录");
-                    return true;
-                }
-                if (provider.equals("ms") && cred.getOrDefault("ms_account", "").isEmpty()) {
-                    p.sendMessage("§c您未绑定微软，无法用此方式登录。请先 /mslogin bind-ms，或手动 /l <密码> 登录");
+                if (provider.equals("github")) credBound = !cred.getOrDefault("gh_account", "").isEmpty();
+                else if (provider.equals("gitee")) credBound = !cred.getOrDefault("gitee_account", "").isEmpty();
+                else credBound = !cred.getOrDefault("ms_account", "").isEmpty();
+                if (!credBound) {
+                    String pname = provider.equals("github") ? "GitHub" : (provider.equals("gitee") ? "Gitee" : "微软");
+                    if (loggedIn.contains(p.getName())) {
+                        p.sendMessage("§c您未绑定 " + pname + "，无法用此方式登录。请先 /mslogin bind-" + provider + " 绑定，或手动 /l <密码> 登录");
+                    } else {
+                        // 未登录且未绑定 → 拦，提示先手动登录再绑定
+                        p.sendMessage(net.kyori.adventure.text.Component.empty());
+                        p.sendMessage(net.kyori.adventure.text.Component.text("§c您尚未登录且未绑定 " + pname + "，无法使用第三方登录。请先手动登录，进管理面板绑定该账号。"));
+                        p.sendMessage(loginSuggestAction("🔗", "手动登录", "/login ", "点击后在聊天框补全 /l <密码> 即可登录，再进管理面板绑定"));
+                        p.sendMessage(net.kyori.adventure.text.Component.text("§6§l───────────────────────────────"));
+                    }
                     return true;
                 }
             }

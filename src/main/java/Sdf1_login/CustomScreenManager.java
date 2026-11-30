@@ -996,7 +996,7 @@ public class CustomScreenManager implements Listener {
                                             //   把用户协议专属处置套到 JSON 块场景（用户铁证：JSON 块配置 deny:kick，但被按用户协议规则处置）。
                                             //   现改：提示乱写 + 立即执行当前 JSON 块 denyAction（kick/del/ban），两种处置彻底解耦。
                                             player.sendMessage(Component.text("§c签名「" + sigTrim + "」与您的游戏ID（" + player.getName() + "）不匹配，闲杂人员过不了门禁，将执行拒签动作。"));
-                                            executeDenyAction(player, cur.actions, cur.isJsonBlock);
+                                            executeDenyAction(player, cur.actions, cur.isJsonBlock, cur);
                                             cleanupUI(player);
                                             pendingSigs.remove(player.getUniqueId());
                                             draftSignatures.remove(player.getUniqueId());
@@ -1108,7 +1108,7 @@ public class CustomScreenManager implements Listener {
                                             // ★ 125 续15f 解耦：乱写签名=闲杂人员，走拒签路径（executeDenyAction）而非"用户协议送客"路径。
                                             //   提示乱写 + 立即执行当前 JSON 块 denyAction（kick/del/ban），两种处置彻底解耦。
                                             player.sendMessage(Component.text("§c签名「" + sigTrim + "」与您的游戏ID（" + player.getName() + "）不匹配，闲杂人员过不了门禁，将执行拒签动作。"));
-                                            executeDenyAction(player, cur.actions, cur.isJsonBlock);
+                                            executeDenyAction(player, cur.actions, cur.isJsonBlock, cur);
                                             cleanupUI(player);
                                             pendingSigs.remove(player.getUniqueId());
                                             draftSignatures.remove(player.getUniqueId());
@@ -1382,7 +1382,7 @@ public class CustomScreenManager implements Listener {
             return;
         }
         // 执行拒签动作
-        executeDenyAction(player, ps.actions, ps.isJsonBlock);
+        executeDenyAction(player, ps.actions, ps.isJsonBlock, ps);
         cleanupUI(player);
         pendingSigs.remove(player.getUniqueId());
         draftSignatures.remove(player.getUniqueId());
@@ -1435,7 +1435,7 @@ public class CustomScreenManager implements Listener {
         }
     }
 
-    private void executeDenyAction(Player p, ActionConfig actions, boolean jsonBlockSource) {
+    private void executeDenyAction(Player p, ActionConfig actions, boolean jsonBlockSource, PendingSign ps) {
         // ★ 125 续11：入口重新读 action.json（用当前时刻值覆盖弹窗时刻的旧值）
         //   根因：弹窗时刻 parseActionConfig 读 action.json 失败走默认 kick → PendingSign.actions.denyAction=kick；
         //   拒签执行时重新读 action.json 成功（del），但旧代码仍用旧对象的 kick 值（"动作挂错了"）。
@@ -1469,6 +1469,36 @@ public class CustomScreenManager implements Listener {
             plugin.getLogger().info("[自定义屏幕][诊断] JSON 块场景，沿用 markdown 内嵌 json 块的 deny 值: " + oldDeny + "（不重读 action.json）");
         }
         String action = normalizeAction(actions.denyAction);
+        // ★ 11-30：deny 动作空（JSON 块未配 deny/deny.action）→ 不执行任何处置动作，只落拒签回执单。
+        //   自定义通知不是用户协议，deny 空就"拒签且不动作"，玩家正常游戏；回执单写明"拒签"供管理员查。
+        if (action.isEmpty()) {
+            if (ps != null) {
+                try {
+                    boolean isGlobal = ps.pendingFile != null && ps.pendingFile.contains(AGREEMENT_DIR);
+                    File ackDir = new File(plugin.getDataFolder(), isGlobal ? ACK_DIR_AGREEMENT : ACK_DIR_NOTIFICATION);
+                    ensureDir(ackDir);
+                    String ackName = isGlobal ? p.getName() + ".md" : new File(ps.pendingFile).getName();
+                    File ackFile = new File(ackDir, ackName);
+                    String content = "deny " + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy年MM月dd日 HH点mm分")) + "\n";
+                    content += "签名：" + p.getName() + "\n";
+                    content += "来源：" + new File(ps.pendingFile).getName() + "\n";
+                    content += "拒签原因：该通知的 deny 动作为空，按配置不执行处置动作\n";
+                    Files.write(ackFile.toPath(), content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    plugin.getLogger().info("[自定义屏幕] " + p.getName() + " 拒签（deny 动作为空，不处置），已落回执单: " + ackName);
+                    p.sendMessage(Component.text("§e您已拒签该通知。因未配置拒签处置动作，本次不做任何处置，已记录您的拒签回执。"));
+                } catch (Exception ex) {
+                    plugin.getLogger().warning("[自定义屏幕] " + p.getName() + " 拒签（deny 空）落回执单失败: " + ex.getMessage());
+                    p.sendMessage(Component.text("§e您已拒签该通知（未配置处置动作），已记录拒签回执。"));
+                }
+            } else {
+                plugin.getLogger().warning("[自定义屏幕] " + p.getName() + " 拒签（deny 空）但无 PendingSign，无法落回执单");
+                p.sendMessage(Component.text("§e您已拒签该通知（未配置处置动作），已记录拒签回执。"));
+            }
+            cleanupUI(p);
+            pendingSigs.remove(p.getUniqueId());
+            draftSignatures.remove(p.getUniqueId());
+            return;
+        }
         plugin.getLogger().info("[自定义屏幕] 玩家 " + p.getName() + " 拒签，执行动作: " + action
                 + "（弹窗时刻旧 deny 值: " + oldDeny + "，最终执行值: " + actions.denyAction + "）");
         Main main = (Main) plugin;
@@ -1705,7 +1735,7 @@ public class CustomScreenManager implements Listener {
             if (!draft.equalsIgnoreCase(p.getName())) {
                 // ★ 125 续15f 解耦：聊天里乱写签名=闲杂人员，走拒签路径（executeDenyAction）而非"用户协议送客"路径。
                 p.sendMessage(Component.text("§c签名「" + draft + "」与您的游戏ID（" + p.getName() + "）不匹配，闲杂人员过不了门禁，将执行拒签动作。"));
-                executeDenyAction(p, ps.actions, ps.isJsonBlock);
+                executeDenyAction(p, ps.actions, ps.isJsonBlock, ps);
                 cleanupUI(p);
                 pendingSigs.remove(p.getUniqueId());
                 draftSignatures.remove(p.getUniqueId());
@@ -1765,7 +1795,7 @@ public class CustomScreenManager implements Listener {
             } else {
                 // ★ 125 续15f 解耦：乱写签名=闲杂人员，走拒签路径（executeDenyAction）而非"用户协议送客"路径。
                 p.sendMessage(Component.text("§c签名「" + signature + "」与您的游戏ID（" + p.getName() + "）不匹配，闲杂人员过不了门禁，将执行拒签动作。"));
-                executeDenyAction(p, ps.actions, ps.isJsonBlock);
+                executeDenyAction(p, ps.actions, ps.isJsonBlock, ps);
                 cleanupUI(p);
                 pendingSigs.remove(p.getUniqueId());
                 draftSignatures.remove(p.getUniqueId());
