@@ -675,6 +675,60 @@ if ($code !== '') {
     ]));
     @chmod($freshDir . '/' . md5($player) . '.json', 0600);
 
+    // ★ 对齐 Gitee: 玩家「绑定 GitHub」也写 mc_auth_sessions status=verified(provider=github_login),
+    //   让 Java 轮询 check_session 命中 verified 后自动 setGhAccount 入库, 不再卡 player.php 登录页。
+    //   (Gitee 回跳前 L413 即写 verified, 故 Gitee 授权后游戏内自动完成; GitHub 此前漏写→卡登录页。)
+    if (!$isAdminAuth) {
+        try {
+            $sessKey = 'ghbind_' . md5($player);
+            $upOk = false;
+            try {
+                $stS = $db->prepare("INSERT INTO mc_auth_sessions
+                    (session_id, player_name, status, provider, gh_account, gh_email,
+                     ip_address, created_at, verified_at, expires_at)
+                    VALUES (:s, :p, 'verified', 'github_login', :l, :e,
+                            :ip, :now, :now, :now)
+                    ON DUPLICATE KEY UPDATE
+                        status = 'verified',
+                        gh_account = VALUES(gh_account),
+                        gh_email = VALUES(gh_email),
+                        verified_at = VALUES(verified_at)");
+                $stS->bindValue(':s', $sessKey, SQLITE3_TEXT);
+                $stS->bindValue(':p', (string)($player ?? ''), SQLITE3_TEXT);
+                $stS->bindValue(':l', $ghUser, SQLITE3_TEXT);
+                $stS->bindValue(':e', isset($ghEmail) ? $ghEmail : '', SQLITE3_TEXT);
+                $stS->bindValue(':ip', isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '', SQLITE3_TEXT);
+                $stS->bindValue(':now', time(), SQLITE3_INTEGER);
+                $upOk = $stS->execute() !== false;
+            } catch (\Throwable $e) { $upOk = false; }
+            if (!$upOk) {
+                $stS = $db->prepare("INSERT INTO mc_auth_sessions
+                    (session_id, player_name, status, provider, gh_account, gh_email,
+                     ip_address, created_at, verified_at, expires_at)
+                    VALUES (:s, :p, 'verified', 'github_login', :l, :e,
+                            :ip, :now, :now, :now)
+                    ON CONFLICT(session_id) DO UPDATE SET
+                        status = 'verified',
+                        gh_account = :l2,
+                        gh_email = :e2,
+                        verified_at = :now2");
+                $stS->bindValue(':s', $sessKey, SQLITE3_TEXT);
+                $stS->bindValue(':p', (string)($player ?? ''), SQLITE3_TEXT);
+                $stS->bindValue(':l', $ghUser, SQLITE3_TEXT);
+                $stS->bindValue(':e', isset($ghEmail) ? $ghEmail : '', SQLITE3_TEXT);
+                $stS->bindValue(':ip', isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '', SQLITE3_TEXT);
+                $stS->bindValue(':now', time(), SQLITE3_INTEGER);
+                $stS->bindValue(':l2', $ghUser, SQLITE3_TEXT);
+                $stS->bindValue(':e2', isset($ghEmail) ? $ghEmail : '', SQLITE3_TEXT);
+                $stS->bindValue(':now2', time(), SQLITE3_INTEGER);
+                $stS->execute();
+            }
+            @error_log('[gh_oauth 玩家绑定] 写 mc_auth_sessions verified player=' . (string)($player ?? '') . ' ghUser=' . $ghUser);
+        } catch (\Throwable $e) {
+            @error_log('[gh_oauth 玩家绑定] 写 mc_auth_sessions 异常: ' . $e->getMessage());
+        }
+    }
+
     // 回跳：admin 授权 → admin.php?gh_admin_ok=1；玩家授权 → player.php?gh_ok=1
     // ★ 15m44z修：admin 回跳带上 SEC 动态令牌（从 state 的 admin::SEC 还原），否则 secTokenGate 404
     $secTok = '';
