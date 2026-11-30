@@ -407,6 +407,14 @@ public class Main extends JavaPlugin
                         .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand(command)));
     }
 
+    /** 置灰不可点菜单项（未绑定第三方凭证时禁用登录入口）：emoji+[标签]，hover 提示原因，无点击事件 */
+    static net.kyori.adventure.text.Component loginDisabledAction(String emoji, String label, String reason) {
+        return net.kyori.adventure.text.Component.empty()
+                .append(net.kyori.adventure.text.Component.text("§8" + emoji + " [§c" + label + "§8]")
+                        .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(
+                                net.kyori.adventure.text.Component.text("§c" + reason))));
+    }
+
     /** ★ 第30批：判断玩家是否被拉黑（未初始化时返回 false） */
     public boolean isBlacklisted(Player p) {
         if (blacklist == null || p == null) return false;
@@ -10596,20 +10604,44 @@ public class Main extends JavaPlugin
             }
             // 不带参数 → 菜单(此时 args.length<2 说明是裸 /mslogin)
             if (args.length < 2) {
-                p.sendMessage(net.kyori.adventure.text.Component.text("\n§6§l═══════ 第三方登录管理器 ═══════\n"));
-                p.sendMessage(net.kyori.adventure.text.Component.text("§7把游戏账号绑定到第三方平台，换设备也能一键还原装备。"));
-                p.sendMessage(net.kyori.adventure.text.Component.empty());
-                p.sendMessage(loginClickableAction("🔗", "绑定 微软", "/mslogin bind-ms"));
-                p.sendMessage(loginClickableAction("🐱", "绑定 GitHub", "/mslogin bind-github"));
-                p.sendMessage(loginClickableAction("🐧", "绑定 Gitee", "/mslogin bind-gitee"));
-                p.sendMessage(net.kyori.adventure.text.Component.empty());
-                p.sendMessage(loginClickableAction("✂", "解绑 微软", "/mslogin unbind-ms"));
-                p.sendMessage(loginClickableAction("✂", "解绑 GitHub", "/mslogin unbind-github"));
-                p.sendMessage(loginClickableAction("✂", "解绑 Gitee", "/mslogin unbind-gitee"));
-                p.sendMessage(net.kyori.adventure.text.Component.empty());
-                p.sendMessage(loginClickableAction("🔍", "查看当前绑定", "/mslogin status"));
-                p.sendMessage(net.kyori.adventure.text.Component.text("§7提示: 绑定后换设备，点下方「登录」即可一键还原装备。"));
-                p.sendMessage(net.kyori.adventure.text.Component.text("§6§l───────────────────────────────"));
+                // ★ 11-30 逻辑改造：已登录→管理面板(绑定/解绑/查看)；未登录→登录面板(GitHub/Gitee/微软，已绑定才可点)
+                if (loggedIn.contains(msPname)) {
+                    p.sendMessage(net.kyori.adventure.text.Component.text("\n§6§l═══════ 第三方登录管理器 ═══════\n"));
+                    p.sendMessage(net.kyori.adventure.text.Component.text("§7把游戏账号绑定到第三方平台，换设备也能一键还原装备。"));
+                    p.sendMessage(net.kyori.adventure.text.Component.empty());
+                    p.sendMessage(loginClickableAction("🔗", "绑定 微软", "/mslogin bind-ms"));
+                    p.sendMessage(loginClickableAction("🐱", "绑定 GitHub", "/mslogin bind-github"));
+                    p.sendMessage(loginClickableAction("🐧", "绑定 Gitee", "/mslogin bind-gitee"));
+                    p.sendMessage(net.kyori.adventure.text.Component.empty());
+                    p.sendMessage(loginClickableAction("✂", "解绑 微软", "/mslogin unbind-ms"));
+                    p.sendMessage(loginClickableAction("✂", "解绑 GitHub", "/mslogin unbind-github"));
+                    p.sendMessage(loginClickableAction("✂", "解绑 Gitee", "/mslogin unbind-gitee"));
+                    p.sendMessage(net.kyori.adventure.text.Component.empty());
+                    p.sendMessage(loginClickableAction("🔍", "查看当前绑定", "/mslogin status"));
+                    p.sendMessage(net.kyori.adventure.text.Component.text("§7提示: 绑定后换设备，点下方「登录」即可一键还原装备。"));
+                    p.sendMessage(net.kyori.adventure.text.Component.text("§6§l───────────────────────────────"));
+                } else {
+                    // 未登录 → 登录面板：先查当前昵称在 users 表的三凭证，已绑定的方式才可点
+                    java.util.Map<String, String> cred = (getDb() != null)
+                            ? getDb().getPlayerCredentialInfo(msPname)
+                            : java.util.Collections.emptyMap();
+                    boolean ghBound = cred.getOrDefault("gh_account", "").length() > 0;
+                    boolean giteeBound = cred.getOrDefault("gitee_account", "").length() > 0;
+                    boolean msBound = cred.getOrDefault("ms_account", "").length() > 0;
+                    p.sendMessage(net.kyori.adventure.text.Component.text("\n§6§l═══════ 第三方登录 ═══════\n"));
+                    p.sendMessage(net.kyori.adventure.text.Component.text("§7选一个已绑定的平台登录，授权后自动还原装备。"));
+                    p.sendMessage(net.kyori.adventure.text.Component.empty());
+                    if (ghBound) p.sendMessage(loginClickableAction("🐱", "GitHub 登录", "/gl github"));
+                    else p.sendMessage(loginDisabledAction("🐱", "GitHub 登录", "未绑定 GitHub，无法登录。请先 /mslogin bind-github 绑定"));
+                    if (giteeBound) p.sendMessage(loginClickableAction("🐧", "Gitee 登录", "/gl gitee"));
+                    else p.sendMessage(loginDisabledAction("🐧", "Gitee 登录", "未绑定 Gitee，无法登录。请先 /mslogin bind-gitee 绑定"));
+                    if (msBound) p.sendMessage(loginClickableAction("🔗", "微软 登录", "/gl ms"));
+                    else p.sendMessage(loginDisabledAction("🔗", "微软 登录", "未绑定微软，无法登录。请先 /mslogin bind-ms 绑定"));
+                    p.sendMessage(net.kyori.adventure.text.Component.empty());
+                    p.sendMessage(net.kyori.adventure.text.Component.text("§7都没有绑定？点下方「去绑定」，或手动 /l <密码> 登录。"));
+                    p.sendMessage(loginClickableAction("🔗", "去绑定账号", "/mslogin bind-ms"));
+                    p.sendMessage(net.kyori.adventure.text.Component.text("§6§l───────────────────────────────"));
+                }
                 return true;
             }
             // ★ 可点击菜单 runCommand 发的是连字符单 token（如 bind-github / unbind-ms / status）
@@ -10726,13 +10758,24 @@ public class Main extends JavaPlugin
                 if (args.length > 1) {
                     provider = args[1].toLowerCase();
                 } else {
-                    // 不带参数 → 菜单（已登录也能进菜单管理）
+                    // 不带参数 → 菜单：查凭证，已绑定的方式才可点，加 ms
+                    java.util.Map<String, String> cred = (getDb() != null)
+                            ? getDb().getPlayerCredentialInfo(p.getName())
+                            : java.util.Collections.emptyMap();
+                    boolean ghBound = cred.getOrDefault("gh_account", "").length() > 0;
+                    boolean giteeBound = cred.getOrDefault("gitee_account", "").length() > 0;
+                    boolean msBound = cred.getOrDefault("ms_account", "").length() > 0;
                     p.sendMessage(net.kyori.adventure.text.Component.text("\n§6§l═══════ 第三方登录 ═══════\n"));
-                    p.sendMessage(net.kyori.adventure.text.Component.text("§7选一个平台登录，授权后自动还原装备。"));
-                    p.sendMessage(loginClickableAction("🐱", "GitHub 登录", "/gl github"));
-                    p.sendMessage(loginClickableAction("🐧", "Gitee 登录", "/gl gitee"));
+                    p.sendMessage(net.kyori.adventure.text.Component.text("§7选一个已绑定的平台登录，授权后自动还原装备。"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
-                    p.sendMessage(net.kyori.adventure.text.Component.text("§7还没绑定？点下方「绑定」先到第三方登录管理器绑定账号。"));
+                    if (ghBound) p.sendMessage(loginClickableAction("🐱", "GitHub 登录", "/gl github"));
+                    else p.sendMessage(loginDisabledAction("🐱", "GitHub 登录", "未绑定 GitHub。请先 /mslogin bind-github"));
+                    if (giteeBound) p.sendMessage(loginClickableAction("🐧", "Gitee 登录", "/gl gitee"));
+                    else p.sendMessage(loginDisabledAction("🐧", "Gitee 登录", "未绑定 Gitee。请先 /mslogin bind-gitee"));
+                    if (msBound) p.sendMessage(loginClickableAction("🔗", "微软 登录", "/gl ms"));
+                    else p.sendMessage(loginDisabledAction("🔗", "微软 登录", "未绑定微软。请先 /mslogin bind-ms"));
+                    p.sendMessage(net.kyori.adventure.text.Component.empty());
+                    p.sendMessage(net.kyori.adventure.text.Component.text("§7都没有绑定？点下方「去绑定」，或手动 /l <密码> 登录。"));
                     p.sendMessage(loginClickableAction("🔗", "去绑定账号", "/mslogin"));
                     p.sendMessage(net.kyori.adventure.text.Component.text("§6§l───────────────────────────────"));
                     return true;
@@ -10747,13 +10790,29 @@ public class Main extends JavaPlugin
                 p.sendMessage("§c您已登录，无需重复验证");
                 return true;
             }
-            if (!provider.equals("github") && !provider.equals("gitee")) {
-                p.sendMessage("§c未知登录方式: " + provider + "，请选 github / gitee");
+            if (!provider.equals("github") && !provider.equals("gitee") && !provider.equals("ms")) {
+                p.sendMessage("§c未知登录方式: " + provider + "，请选 github / gitee / ms");
                 return true;
             }
             if (webManager == null) {
                 p.sendMessage("§cWeb后端未启用");
                 return true;
+            }
+            // ★ 11-30 凭证校验：未绑定该 provider 不可登录
+            if (getDb() != null) {
+                java.util.Map<String, String> cred = getDb().getPlayerCredentialInfo(p.getName());
+                if (provider.equals("github") && cred.getOrDefault("gh_account", "").isEmpty()) {
+                    p.sendMessage("§c您未绑定 GitHub，无法用此方式登录。请先 /mslogin bind-github，或手动 /l <密码> 登录");
+                    return true;
+                }
+                if (provider.equals("gitee") && cred.getOrDefault("gitee_account", "").isEmpty()) {
+                    p.sendMessage("§c您未绑定 Gitee，无法用此方式登录。请先 /mslogin bind-gitee，或手动 /l <密码> 登录");
+                    return true;
+                }
+                if (provider.equals("ms") && cred.getOrDefault("ms_account", "").isEmpty()) {
+                    p.sendMessage("§c您未绑定微软，无法用此方式登录。请先 /mslogin bind-ms，或手动 /l <密码> 登录");
+                    return true;
+                }
             }
             if (provider.equals("github") && webManager.isGitHubAuthPending(p.getName())) {
                 p.sendMessage("§e您已有一个 GitHub 验证会话进行中，请查看聊天中的链接");
@@ -10763,10 +10822,16 @@ public class Main extends JavaPlugin
                 p.sendMessage("§e您已有一个 Gitee 验证会话进行中，请查看聊天中的链接");
                 return true;
             }
+            if (provider.equals("ms") && webManager.isMinecraftAuthPending(p.getName())) {
+                p.sendMessage("§e您已有一个微软验证会话进行中，请查看聊天中的链接");
+                return true;
+            }
             if (provider.equals("github")) {
                 webManager.startGitHubAuth(p);
-            } else {
+            } else if (provider.equals("gitee")) {
                 webManager.startGiteeAuth(p);
+            } else {
+                webManager.startMinecraftAuth(p);
             }
             return true;
         }
