@@ -178,6 +178,27 @@ function giteePost($url, $data, $headers = []) {
     return ['body' => $response, 'http_code' => $httpCode, 'error' => $error];
 }
 
+// ★ Gitee v5 鉴权接口: GET + Authorization: Bearer <token> (官方文档标准, 非 POST body 传 access_token)
+function giteeGetAuth($url, $token) {
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => 12,
+        CURLOPT_CONNECTTIMEOUT => 8,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
+    ]);
+    curl_setopt($ch, CURLOPT_HTTPHEADER, [
+        'Accept: application/json',
+        'Authorization: Bearer ' . $token,
+        'User-Agent: Sdf1-login/1.0',
+    ]);
+    $response = curl_exec($ch);
+    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $error = curl_error($ch);
+    return ['body' => $response, 'http_code' => $httpCode, 'error' => $error];
+}
+
 // ===== 主逻辑 =====
 $action = getParam('action', 'create_session');
 $secret = getParam('secret', '');
@@ -315,7 +336,11 @@ switch ($action) {
                 echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;background:#1a1a2e;color:#fff;display:flex;justify-content:center;align-items:center;min-height:100vh;padding:20px;margin:0"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">服务端连接 Gitee 接口超时，请重新发起 Gitee 授权</p><p style="color:#888;font-size:13px">' . htmlspecialchars((string)$res['error']) . '</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
                 exit;
             }
-            error('Gitee token 交换失败: ' . mb_substr($rawBody, 0, 200), 502);
+            http_response_code(503);
+            header('Content-Type: text/html; charset=utf-8', true);
+            while (ob_get_level() > 0) { @ob_end_clean(); }
+            echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;background:#1a1a2e;color:#fff;display:flex;justify-content:center;align-items:center;min-height:100vh;padding:20px;margin:0"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">服务端交换 Gitee 授权码失败，请重新发起 Gitee 授权</p><p style="color:#888;font-size:13px">http=' . (int)$res['http_code'] . ' body=' . htmlspecialchars(mb_substr($rawBody,0,150)) . '</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
+            exit;
         }
         $tokenData = json_decode((string)$res['body'], true);
         // ★ 网络抖动保护: Gitee token 接口偶发空响应/半程中断 → 重试一次, 仍失败才 503 友好页(非 502)
@@ -339,12 +364,10 @@ switch ($action) {
         }
         $accessToken = $tokenData['access_token'];
         // 拉 user 信息
-        $userRes = giteePost('https://gitee.com/api/v5/user', [
-            'access_token' => $accessToken,
-        ]);
+        $userRes = giteeGetAuth('https://gitee.com/api/v5/user', $accessToken);
         // ★ user 拉取偶发网络异常也重试一次 + 失败走 503 友好页(非 502)
         if ($userRes['http_code'] !== 200) {
-            $userRes = giteePost('https://gitee.com/api/v5/user', ['access_token' => $accessToken]);
+            $userRes = giteeGetAuth('https://gitee.com/api/v5/user', $accessToken);
         }
         if ($userRes['http_code'] !== 200) {
             $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$state]);
@@ -357,15 +380,17 @@ switch ($action) {
         $user = json_decode((string)$userRes['body'], true);
         if (!is_array($user) || empty($user['login'])) {
             $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$state]);
-            error('user 信息异常', 502);
+            http_response_code(503);
+            header('Content-Type: text/html; charset=utf-8', true);
+            while (ob_get_level() > 0) { @ob_end_clean(); }
+            echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;background:#1a1a2e;color:#fff;display:flex;justify-content:center;align-items:center;min-height:100vh;padding:20px;margin:0"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">服务端获取 Gitee 用户信息异常，请重新发起 Gitee 授权</p><p style="color:#888;font-size:13px">http=' . (int)$userRes['http_code'] . ' body=' . htmlspecialchars(substr((string)$userRes['body'],0,120)) . '</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
+            exit;
         }
         $giteeLogin = $user['login'];
         $giteeEmail = $user['email'] ?? '';
         // Gitee 的 email 可能是 null，走 /user/emails 接口拿
         if ($giteeEmail === '' || $giteeEmail === null) {
-            $emailRes = giteePost('https://gitee.com/api/v5/user/emails', [
-                'access_token' => $accessToken,
-            ]);
+            $emailRes = giteeGetAuth('https://gitee.com/api/v5/user/emails', $accessToken);
             if ($emailRes['http_code'] === 200) {
                 $emails = json_decode((string)$emailRes['body'], true);
                 if (is_array($emails)) {
