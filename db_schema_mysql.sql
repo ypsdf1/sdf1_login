@@ -242,6 +242,12 @@ CREATE TABLE IF NOT EXISTS `users` (
   `last_login_ip` varchar(500) COLLATE utf8mb4_bin DEFAULT '',
   `frozen` bigint(20) DEFAULT '0',
   `freeze_token` varchar(500) COLLATE utf8mb4_bin DEFAULT '',
+  `ms_account` varchar(500) COLLATE utf8mb4_bin,
+  `ms_email` varchar(500) COLLATE utf8mb4_bin,
+  `gh_account` varchar(500) COLLATE utf8mb4_bin,
+  `gh_email` varchar(500) COLLATE utf8mb4_bin,
+  `gitee_account` varchar(500) COLLATE utf8mb4_bin,
+  `gitee_email` varchar(500) COLLATE utf8mb4_bin,
   PRIMARY KEY (`player_name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
