@@ -29,9 +29,14 @@ require_once __DIR__ . '/pay_config.php';
 // 彩虹易支付 下单网关
 define('PAY_GATEWAY', 'https://zf.ypshidifu.cn/api/pay/submit');
 // 异步通知地址（平台服务器回调，必须公网可达）
-define('PAY_NOTIFY_URL', 'https://caoyuan.ypshidifu.cn/plugin/api/pay.php?action=notify');
+// ★ 11-30 动态化：按 host+脚本目录拼，test12 自动用 test12、生产自动用生产
+//   （原来写死 /plugin，test12 站发起支付会命中白名单不存在的组合报错）
+$_host = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'caoyuan.ypshidifu.cn';
+$_sd = rtrim(strtok(strtok($_SERVER['SCRIPT_NAME'] ?? '', '?'), '/') , '/');
+$_scheme = 'https';
+define('PAY_NOTIFY_URL', $_scheme . '://' . $_host . $_sd . '/api/pay.php?action=notify');
 // 同步跳转地址（玩家付款后浏览器跳回）
-define('PAY_RETURN_URL', 'https://caoyuan.ypshidifu.cn/plugin/player.php?paid=1');
+define('PAY_RETURN_URL', $_scheme . '://' . $_host . $_sd . '/player.php?paid=1');
 define('PAY_SIGN_TYPE', 'MD5');   // 提交用 MD5（商户 MD5 密钥 pay_user.key，末尾无点）；用户新私钥数据损坏无法自验，暂用 MD5
 
 // ===== 0.01 元测试配置（先跑通全链路，后续替换为 recharge_tiers 档位） =====
@@ -621,7 +626,9 @@ function handlePayRedirect() {
 // ====================================================================
 function triggerPollerAsync() {
     // ★ 2026-07-15 改用 poller_online.php 补单（绕过 HTTP 回调，CF WAF 拦截 notify）
-    $url = 'https://caoyuan.ypshidifu.cn/plugin/api/poller_online.php';
+    $host2 = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'caoyuan.ypshidifu.cn';
+$sd2 = rtrim(strtok(strtok($_SERVER['SCRIPT_NAME'] ?? '', '?'), '/') , '/');
+$url = 'https://' . $host2 . $sd2 . '/api/poller_online.php';
     $ch = curl_init($url);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
     curl_setopt($ch, CURLOPT_TIMEOUT, 3);

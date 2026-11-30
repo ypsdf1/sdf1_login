@@ -12,7 +12,7 @@
  * 单独 FTP 上传到 /plugin/img.json，不经 git）。account.json 里的
  * "gitee oauth" 段是参考真值，部署时由运维同步到 img.json。
  *
- * 回调地址：https://caoyuan.ypshidifu.cn/plugin/api/gitee_oauth.php?action=callback
+ * 回调地址：动态（按 host+脚本目录，test12/生产 各自匹配 Gitee 控制台白名单）
  *   （需在 Gitee OAuth 应用配置中注册为「重定向 URL」）
  */
 
@@ -249,7 +249,12 @@ if ($action !== 'callback' && $creds === null) {
 
 $db = getDb();
 ensureTable($db);
-$callbackUrl = 'https://caoyuan.ypshidifu.cn/plugin/api/gitee_oauth.php';
+// ★ 11-30 修复：回调 URL 不能写死 /plugin——test12 站发起 Gitee 授权会命中 Gitee 控制台白名单
+//   里不存在的组合 → 报『无效的回调 url』。按当前 host + 脚本目录动态取。
+$host      = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'caoyuan.ypshidifu.cn';
+$scheme    = 'https';
+$scriptDir = rtrim(strtok(strtok($_SERVER['SCRIPT_NAME'] ?? '', '?'), '/') , '/');
+$callbackUrl = $scheme . '://' . $host . $scriptDir . '/api/gitee_oauth.php';
 
 switch ($action) {
     case 'create_session':
