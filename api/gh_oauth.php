@@ -621,6 +621,19 @@ if ($code !== '') {
         header('Location: ' . $baseSite . '/player.php?' . $q);
         exit;
     } else {
+    // ★ 1727 根治：gh_auth_tokens.player_name 此前用 $player(=sessionId gh_+24hex) 写库，
+    //   与 mc_auth_sessions 回查的真玩家名不一致 → Java 按玩家名查 gh_auth_tokens 拿不到 token。
+    //   回查真 player_name（gh_+24hex 是 create_session 的 sessionId），回查失败退旧逻辑。
+    $ghBindPlayer = trim((string)$player);
+    if (preg_match('/^gh_[0-9a-f]{24}$/', $ghBindPlayer)) {
+        try {
+            $stPf = $db->prepare("SELECT player_name FROM mc_auth_sessions WHERE session_id = ? LIMIT 1");
+            $stPf->bindValue(1, $ghBindPlayer, SQLITE3_TEXT);
+            $rsPf = $stPf->execute();
+            $rowPf = $rsPf ? $rsPf->fetchArray(SQLITE3_ASSOC) : null;
+            if ($rowPf && !empty($rowPf['player_name'])) { $ghBindPlayer = (string)$rowPf['player_name']; }
+        } catch (\Throwable $ePf) { /* 回查失败用原值 */ }
+    }
     try { $db->exec("ALTER TABLE web_tickets ADD COLUMN gh_issue_number TEXT DEFAULT ''"); } catch (\Throwable $e) {}
         // ★ 15m44w 修：双语法兼容 upsert —— 线上已切 MySQL(运行模式=mysql)，
         //   旧版只写 SQLite 语法 `ON CONFLICT(...) DO UPDATE`，MySQL 直接报 1064 被吞，
@@ -643,7 +656,7 @@ if ($code !== '') {
                                     gh_login = VALUES(gh_login),
                                     access_token = VALUES(access_token),
                                     updated_at = VALUES(updated_at)");
-            $stMy->bindValue(':p', $player, SQLITE3_TEXT);
+            $stMy->bindValue(':p', $ghBindPlayer, SQLITE3_TEXT);
             $stMy->bindValue(':l', $ghUser, SQLITE3_TEXT);
             $stMy->bindValue(':t', $accessToken, SQLITE3_TEXT);
             $stMy->bindValue(':now', time(), SQLITE3_INTEGER);
@@ -656,7 +669,7 @@ if ($code !== '') {
                                     VALUES (:p, :l, :t, :now)
                                     ON CONFLICT(player_name) DO UPDATE SET
                                       gh_login = :l2, access_token = :t2, updated_at = :now2");
-                $st->bindValue(':p', $player, SQLITE3_TEXT);
+                $st->bindValue(':p', $ghBindPlayer, SQLITE3_TEXT);
                 $st->bindValue(':l', $ghUser, SQLITE3_TEXT);
                 $st->bindValue(':t', $accessToken, SQLITE3_TEXT);
                 $st->bindValue(':now', time(), SQLITE3_INTEGER);
@@ -669,7 +682,7 @@ if ($code !== '') {
         if (!$upsertOk) {
             // 双语法都失败（主键类型冲突等）→ 退 DELETE+INSERT
             try {
-                $db->exec("DELETE FROM gh_auth_tokens WHERE player_name = '" . str_replace("'", "''", $player) . "'");
+                $db->exec("DELETE FROM gh_auth_tokens WHERE player_name = '" . str_replace("'", "''", $ghBindPlayer) . "'");
                 $db->exec("INSERT INTO gh_auth_tokens (player_name, gh_login, access_token, updated_at)
                            VALUES ('" . str_replace("'", "''", $player) . "', '" . str_replace("'", "''", $ghUser) . "',
                                    '" . str_replace("'", "''", $accessToken) . "', " . time() . ")");

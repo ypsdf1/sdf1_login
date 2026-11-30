@@ -166,7 +166,7 @@ function giteePost($url, $data, $headers = []) {
         CURLOPT_POST => true,
         CURLOPT_POSTFIELDS => is_array($data) ? http_build_query($data) : $data,
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 12,
+        CURLOPT_TIMEOUT => 20,   // 1727: 生产到 gitee.com 出站抖动 15s，12s 太短 → 超时报 Failed to connect
         CURLOPT_CONNECTTIMEOUT => 8,
         CURLOPT_SSL_VERIFYPEER => true,
         CURLOPT_HTTPHEADER => array_merge($defaultHeaders, $headers),
@@ -183,7 +183,7 @@ function giteeGetAuth($url, $token) {
     $ch = curl_init($url);
     curl_setopt_array($ch, [
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 12,
+        CURLOPT_TIMEOUT => 20,   // 1727: 生产到 gitee.com 出站抖动 15s，12s 太短 → 超时报 Failed to connect
         CURLOPT_CONNECTTIMEOUT => 8,
         CURLOPT_SSL_VERIFYPEER => true,
         CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
