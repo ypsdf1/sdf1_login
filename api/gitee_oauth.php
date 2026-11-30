@@ -312,7 +312,7 @@ switch ($action) {
                 http_response_code(503);
                 header('Content-Type: text/html; charset=utf-8', true);
                 while (ob_get_level() > 0) { @ob_end_clean(); }
-                echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1a2e;color:#fff"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">服务端连接 Gitee 接口超时，请重新发起 Gitee 授权</p><p style="color:#888;font-size:13px">' . htmlspecialchars((string)$res['error']) . '</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
+                echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;background:#1a1a2e;color:#fff;display:flex;justify-content:center;align-items:center;min-height:100vh;padding:20px;margin:0"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">服务端连接 Gitee 接口超时，请重新发起 Gitee 授权</p><p style="color:#888;font-size:13px">' . htmlspecialchars((string)$res['error']) . '</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
                 exit;
             }
             error('Gitee token 交换失败: ' . mb_substr($rawBody, 0, 200), 502);
@@ -334,7 +334,7 @@ switch ($action) {
             http_response_code(503);
             header('Content-Type: text/html; charset=utf-8', true);
             while (ob_get_level() > 0) { @ob_end_clean(); }
-            echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1a2e;color:#fff"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">服务端连接 Gitee 接口异常，请重新发起 Gitee 授权</p><p style="color:#888;font-size:13px">重试后 access_token 仍缺失，多为出网抖动，稍后再试一次即可</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
+            echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;background:#1a1a2e;color:#fff;display:flex;justify-content:center;align-items:center;min-height:100vh;padding:20px;margin:0"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">服务端连接 Gitee 接口异常，请重新发起 Gitee 授权</p><p style="color:#888;font-size:13px">重试后 access_token 仍缺失，多为出网抖动，稍后再试一次即可</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
             exit;
         }
         $accessToken = $tokenData['access_token'];
@@ -351,7 +351,7 @@ switch ($action) {
             http_response_code(503);
             header('Content-Type: text/html; charset=utf-8', true);
             while (ob_get_level() > 0) { @ob_end_clean(); }
-            echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1a2e;color:#fff"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">服务端拉取 Gitee 用户信息失败，请重新发起 Gitee 授权</p><p style="color:#888;font-size:13px">重试后仍异常，多为出网抖动，稍后再试一次即可</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
+            echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;background:#1a1a2e;color:#fff;display:flex;justify-content:center;align-items:center;min-height:100vh;padding:20px;margin:0"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">服务端拉取 Gitee 用户信息失败，请重新发起 Gitee 授权</p><p style="color:#888;font-size:13px">重试后仍异常，多为出网抖动，稍后再试一次即可</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
             exit;
         }
         $user = json_decode((string)$userRes['body'], true);
@@ -394,7 +394,7 @@ switch ($action) {
             http_response_code(500);
             header('Content-Type: text/html; charset=utf-8', true);
             while (ob_get_level() > 0) { @ob_end_clean(); }
-            echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1a2e;color:#fff"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">授权成功但写入凭证失败，请返回游戏重新授权</p><p style="color:#888;font-size:13px">' . htmlspecialchars($e->getMessage()) . '</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
+            echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;background:#1a1a2e;color:#fff;display:flex;justify-content:center;align-items:center;min-height:100vh;padding:20px;margin:0"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">授权成功但写入凭证失败，请返回游戏重新授权</p><p style="color:#888;font-size:13px">' . htmlspecialchars($e->getMessage()) . '</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
             exit;
         }
 

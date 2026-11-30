@@ -326,6 +326,8 @@ if ($code !== '') {
         curl_setopt($chU, CURLOPT_HTTPHEADER, [
             'Authorization: token ' . $accessToken,
             'Accept: application/vnd.github.v3+json',
+            'User-Agent: Sdf1-login-GitHub-OAuth/1.0 (caoyuan.ypshidifu.cn)',
+            'X-GitHub-Api-Version: 2022-11-28',
         ]);
         curl_setopt($chU, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($chU, CURLOPT_TIMEOUT, 15);
@@ -346,6 +348,8 @@ if ($code !== '') {
             curl_setopt($chU2, CURLOPT_HTTPHEADER, [
                 'Authorization: token ' . $accessToken,
                 'Accept: application/vnd.github.v3+json',
+                'User-Agent: Sdf1-login-GitHub-OAuth/1.0 (caoyuan.ypshidifu.cn)',
+                'X-GitHub-Api-Version: 2022-11-28',
             ]);
             curl_setopt($chU2, CURLOPT_RETURNTRANSFER, true);
             curl_setopt($chU2, CURLOPT_TIMEOUT, 15);
@@ -367,7 +371,7 @@ if ($code !== '') {
             http_response_code(503);
             while (ob_get_level() > 0) { @ob_end_clean(); }
             header('Content-Type: text/html; charset=utf-8', true);
-            echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>GitHub 授权异常</title></head><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1a2e;color:#fff"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>GitHub 授权异常</h2><p style="color:#facc15">服务端获取 GitHub 用户信息失败(http ' . $ghUserHttp . ')，请重新发起 GitHub 授权</p><p style="color:#888;font-size:13px">多为出网抖动或 API 限流，稍后再试一次即可</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
+            echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>GitHub 授权异常</title></head><body style="font-family:sans-serif;background:#1a1a2e;color:#fff;display:flex;justify-content:center;align-items:center;min-height:100vh;padding:20px;margin:0"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>GitHub 授权异常</h2><p style="color:#facc15">服务端获取 GitHub 用户信息失败(http ' . $ghUserHttp . ')，请重新发起 GitHub 授权</p><p style="color:#888;font-size:13px">多为出网抖动或 API 限流，稍后再试一次即可</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
             exit;
         }
     }
@@ -460,6 +464,8 @@ if ($code !== '') {
             curl_setopt($chU, CURLOPT_HTTPHEADER, [
                 'Authorization: token ' . $accessToken,
                 'Accept: application/vnd.github.v3+json',
+                'User-Agent: Sdf1-login-GitHub-OAuth/1.0 (caoyuan.ypshidifu.cn)',
+                'X-GitHub-Api-Version: 2022-11-28',
             ]);
             curl_setopt($chU, CURLOPT_RETURNTRANSFER, true);
             curl_setopt($chU, CURLOPT_TIMEOUT, 15);
@@ -479,6 +485,8 @@ if ($code !== '') {
         curl_setopt($chE, CURLOPT_HTTPHEADER, [
             'Authorization: token ' . $accessToken,
             'Accept: application/vnd.github.v3+json',
+            'User-Agent: Sdf1-login-GitHub-OAuth/1.0 (caoyuan.ypshidifu.cn)',
+            'X-GitHub-Api-Version: 2022-11-28',
         ]);
         curl_setopt($chE, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($chE, CURLOPT_TIMEOUT, 15);
