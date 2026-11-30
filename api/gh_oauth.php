@@ -166,13 +166,25 @@ if ($purpose === 'login' && $action !== '' && $action !== 'callback') {
             $rs = $st->execute();
             if ($rs) $row = $rs->fetchArray(SQLITE3_ASSOC);
         } elseif ($playerName !== '') {
-            // 兜底：按玩家名查最近一条 github_login 会话
-            $st = $db->prepare("SELECT * FROM mc_auth_sessions
-                WHERE player_name = ? AND provider = 'github_login'
-                ORDER BY created_at DESC LIMIT 1");
-            $st->bindValue(1, $playerName, SQLITE3_TEXT);
-            $rs = $st->execute();
-            if ($rs) $row = $rs->fetchArray(SQLITE3_ASSOC);
+            // ★ 1745 根治：兜底按玩家名查时优先取 verified（verified_at>0）最新一条。
+            //   此前 ORDER BY created_at DESC 会命中同玩家新创建的 pending 行（create_session
+            //   每次授权都建新 pending gh_+24hex），pending 的 created_at 比 verified 行新 →
+            //   取到 pending → Java 拿不到 verified → gh_account 不写库。
+            //   先查 verified，无 verified 再退最新任意行。
+            $stV = $db->prepare("SELECT * FROM mc_auth_sessions
+                WHERE player_name = ? AND provider = 'github_login' AND status = 'verified' AND verified_at > 0
+                ORDER BY verified_at DESC LIMIT 1");
+            $stV->bindValue(1, $playerName, SQLITE3_TEXT);
+            $rsV = $stV->execute();
+            if ($rsV) $row = $rsV->fetchArray(SQLITE3_ASSOC);
+            if ($row === null || $row === false) {
+                $st = $db->prepare("SELECT * FROM mc_auth_sessions
+                    WHERE player_name = ? AND provider = 'github_login'
+                    ORDER BY created_at DESC LIMIT 1");
+                $st->bindValue(1, $playerName, SQLITE3_TEXT);
+                $rs = $st->execute();
+                if ($rs) $row = $rs->fetchArray(SQLITE3_ASSOC);
+            }
         }
         if (!$row) {
             while (ob_get_level() > 0) { @ob_end_clean(); }
