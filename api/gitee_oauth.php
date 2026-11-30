@@ -263,6 +263,7 @@ switch ($action) {
         $err = getParam('error');
         if ($err !== '') {
             http_response_code(400);
+            header('Content-Type: text/html; charset=utf-8', true);
             while (ob_get_level() > 0) { @ob_end_clean(); }
             echo '<h2>Gitee 授权失败</h2><p>' . htmlspecialchars($err) . '</p><p><a href="javascript:history.back()">返回</a></p>';
             exit;
@@ -296,6 +297,7 @@ switch ($action) {
                      || stripos($rawBody,'access_denied')!==false || stripos($rawBody,'失效')!==false);
             if ($isBiz) {
                 http_response_code(400);
+                header('Content-Type: text/html; charset=utf-8', true);
                 while (ob_get_level() > 0) { @ob_end_clean(); }
                 echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权失败</title>';
                 echo '<style>body{font-family:sans-serif;display:flex;justify-content:center;align-items:center;height:100vh;background:#1a1a2e;color:#fff;margin:0}.card{background:#16213e;padding:40px;border-radius:12px;text-align:center;max-width:420px}.icon{font-size:44px}</style></head><body><div class="card">';
@@ -308,6 +310,7 @@ switch ($action) {
             // curl 网络失败(http_code=0) 或 Gitee 服务端异常 -> 友好页(非 502)
             if ($res['http_code'] === 0 || $res['http_code'] === 0) {
                 http_response_code(503);
+                header('Content-Type: text/html; charset=utf-8', true);
                 while (ob_get_level() > 0) { @ob_end_clean(); }
                 echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1a2e;color:#fff"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">服务端连接 Gitee 接口超时，请重新发起 Gitee 授权</p><p style="color:#888;font-size:13px">' . htmlspecialchars((string)$res['error']) . '</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
                 exit;
@@ -329,6 +332,7 @@ switch ($action) {
         if (!is_array($tokenData) || empty($tokenData['access_token'])) {
             $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$state]);
             http_response_code(503);
+            header('Content-Type: text/html; charset=utf-8', true);
             while (ob_get_level() > 0) { @ob_end_clean(); }
             echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1a2e;color:#fff"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">服务端连接 Gitee 接口异常，请重新发起 Gitee 授权</p><p style="color:#888;font-size:13px">重试后 access_token 仍缺失，多为出网抖动，稍后再试一次即可</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
             exit;
@@ -345,6 +349,7 @@ switch ($action) {
         if ($userRes['http_code'] !== 200) {
             $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$state]);
             http_response_code(503);
+            header('Content-Type: text/html; charset=utf-8', true);
             while (ob_get_level() > 0) { @ob_end_clean(); }
             echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1a2e;color:#fff"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">服务端拉取 Gitee 用户信息失败，请重新发起 Gitee 授权</p><p style="color:#888;font-size:13px">重试后仍异常，多为出网抖动，稍后再试一次即可</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
             exit;
@@ -387,6 +392,7 @@ switch ($action) {
         } catch (\Throwable $e) {
             @error_log('[gitee_oauth] 写库异常: ' . $e->getMessage());
             http_response_code(500);
+            header('Content-Type: text/html; charset=utf-8', true);
             while (ob_get_level() > 0) { @ob_end_clean(); }
             echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权异常</title></head><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1a2e;color:#fff"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>Gitee 授权异常</h2><p style="color:#facc15">授权成功但写入凭证失败，请返回游戏重新授权</p><p style="color:#888;font-size:13px">' . htmlspecialchars($e->getMessage()) . '</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
             exit;
@@ -394,6 +400,7 @@ switch ($action) {
 
         // 浏览器提示（玩家点完授权后看到）
         while (ob_get_level() > 0) { @ob_end_clean(); }
+        header('Content-Type: text/html; charset=utf-8', true);
         echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权成功</title></head><body style="font-family:monospace;text-align:center;padding:40px">';
         echo '<h2 style="color:#4d90fe">✓ Gitee 授权成功</h2>';
         echo '<p>账号：<b>' . htmlspecialchars($giteeLogin) . '</b></p>';
