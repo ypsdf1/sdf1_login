@@ -55,7 +55,10 @@ $clientSec   = $cfg['gh_client_secret'];
 //   按当前请求 host + 脚本所在目录动态取，同一份文件部署到 test12 自动用 test12、生产自动用生产。
 $host       = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'caoyuan.ypshidifu.cn';
 $scheme     = 'https';
-$scriptDir  = rtrim(strtok(strtok($_SERVER['SCRIPT_NAME'] ?? '', '?'), '/') , '/');
+// ★ 11-30 二次修复：strtok 取目录有 bug（开头 / 导致第一次返回空，缺斜杠）。
+//   改用 explode+trim 取 SCRIPT_NAME 第一段作站点目录（/test12 或 /plugin）。
+$snParts   = explode('/', trim($_SERVER['SCRIPT_NAME'] ?? '', '/'));
+$scriptDir = isset($snParts[0]) ? '/' . $snParts[0] : '';
 $baseSite   = $scheme . '://' . $host . $scriptDir;
 $oauthUrl   = $baseSite . '/api/gh_oauth.php';
 

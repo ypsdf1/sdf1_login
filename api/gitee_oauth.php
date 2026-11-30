@@ -253,7 +253,9 @@ ensureTable($db);
 //   里不存在的组合 → 报『无效的回调 url』。按当前 host + 脚本目录动态取。
 $host      = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'caoyuan.ypshidifu.cn';
 $scheme    = 'https';
-$scriptDir = rtrim(strtok(strtok($_SERVER['SCRIPT_NAME'] ?? '', '?'), '/') , '/');
+// ★ 11-30 二次修复：explode+trim 取 SCRIPT_NAME 第一段作站点目录
+$snParts   = explode('/', trim($_SERVER['SCRIPT_NAME'] ?? '', '/'));
+$scriptDir = isset($snParts[0]) ? '/' . $snParts[0] : '';
 $callbackUrl = $scheme . '://' . $host . $scriptDir . '/api/gitee_oauth.php';
 
 switch ($action) {

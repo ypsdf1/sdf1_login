@@ -32,7 +32,8 @@ define('PAY_GATEWAY', 'https://zf.ypshidifu.cn/api/pay/submit');
 // ★ 11-30 动态化：按 host+脚本目录拼，test12 自动用 test12、生产自动用生产
 //   （原来写死 /plugin，test12 站发起支付会命中白名单不存在的组合报错）
 $_host = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'caoyuan.ypshidifu.cn';
-$_sd = rtrim(strtok(strtok($_SERVER['SCRIPT_NAME'] ?? '', '?'), '/') , '/');
+$_snParts = explode('/', trim($_SERVER['SCRIPT_NAME'] ?? '', '/'));
+$_sd = isset($_snParts[0]) ? '/' . $_snParts[0] : '';
 $_scheme = 'https';
 define('PAY_NOTIFY_URL', $_scheme . '://' . $_host . $_sd . '/api/pay.php?action=notify');
 // 同步跳转地址（玩家付款后浏览器跳回）
@@ -627,7 +628,8 @@ function handlePayRedirect() {
 function triggerPollerAsync() {
     // ★ 2026-07-15 改用 poller_online.php 补单（绕过 HTTP 回调，CF WAF 拦截 notify）
     $host2 = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'caoyuan.ypshidifu.cn';
-$sd2 = rtrim(strtok(strtok($_SERVER['SCRIPT_NAME'] ?? '', '?'), '/') , '/');
+$snParts2 = explode('/', trim($_SERVER['SCRIPT_NAME'] ?? '', '/'));
+$sd2 = isset($snParts2[0]) ? '/' . $snParts2[0] : '';
 $url = 'https://' . $host2 . $sd2 . '/api/poller_online.php';
     $ch = curl_init($url);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
