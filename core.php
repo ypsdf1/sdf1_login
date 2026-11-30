@@ -1943,6 +1943,17 @@ function initTables($db, $side = null) {
             'frozen'               => "INTEGER DEFAULT 0",
             'freeze_token'         => "TEXT DEFAULT ''",
             'credit_score'         => "DOUBLE DEFAULT 100",   // ★ 第98批（#402）：原为 INTEGER —— MySQL 下整型列会把 Java 推送的小数积分（如 99.30）截断成 99，面板镜像与游戏内显示不符；MySQL DOUBLE / SQLite REAL 仿射均支持小数
+            // ★ 15m44z 治本：第三方登录凭证列（ms/gh/gitee）。此前漏建，
+            //   db_mode=mysql 下 caoyuanjava.users 缺列 → Java setGhAccount/setGiteeAccount 的
+            //   UPDATE users SET gitee_account=... 报 Unknown column → 绑定全丢失。
+            //   老 MySQL(5.7) TEXT 不能带 DEFAULT（ERROR 1101），故用 VARCHAR(500) 不写 DEFAULT
+            //   （SQLite 侧 VARCHAR 等价 TEXT，无 DEFAULT 不影响；MySQL 侧不带 DEFAULT 规避 1101）。
+            'ms_account'           => "VARCHAR(500)",
+            'ms_email'             => "VARCHAR(500)",
+            'gh_account'           => "VARCHAR(500)",
+            'gh_email'             => "VARCHAR(500)",
+            'gitee_account'        => "VARCHAR(500)",
+            'gitee_email'          => "VARCHAR(500)",
         ];
         foreach ($addCols as $col => $type) {
             if (!in_array($col, $userCols)) {
