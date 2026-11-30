@@ -415,6 +415,16 @@ public class Main extends JavaPlugin
                                 net.kyori.adventure.text.Component.text("§c" + reason))));
     }
 
+    /** 拉起聊天框预填命令的菜单项：点击后客户端聊天框自动打开并预填 suggestText（如 "/login "），
+     *  玩家只需补全密码即可发送。hover 提示 reason。 */
+    static net.kyori.adventure.text.Component loginSuggestAction(String emoji, String label, String suggestText, String reason) {
+        return net.kyori.adventure.text.Component.empty()
+                .append(net.kyori.adventure.text.Component.text("§a" + emoji + " [§f" + label + "§a]")
+                        .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(
+                                net.kyori.adventure.text.Component.text("§e" + reason)))
+                        .clickEvent(net.kyori.adventure.text.event.ClickEvent.suggestCommand(suggestText)));
+    }
+
     /** ★ 第30批：判断玩家是否被拉黑（未初始化时返回 false） */
     public boolean isBlacklisted(Player p) {
         if (blacklist == null || p == null) return false;
@@ -10638,8 +10648,8 @@ public class Main extends JavaPlugin
                     if (msBound) p.sendMessage(loginClickableAction("🔗", "微软 登录", "/gl ms"));
                     else p.sendMessage(loginDisabledAction("🔗", "微软 登录", "未绑定微软，无法登录。请先 /mslogin bind-ms 绑定"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
-                    p.sendMessage(net.kyori.adventure.text.Component.text("§7都没有绑定？点下方「去绑定」，或手动 /l <密码> 登录。"));
-                    p.sendMessage(loginClickableAction("🔗", "去绑定账号", "/mslogin bind-ms"));
+                    p.sendMessage(net.kyori.adventure.text.Component.text("§c您尚未登录，无法绑定。请先手动登录，进管理面板后才能真正绑定第三方账号。"));
+                    p.sendMessage(loginSuggestAction("🔗", "手动登录", "/login ", "点击后在聊天框补全 /l <密码> 即可登录，再进管理面板绑定"));
                     p.sendMessage(net.kyori.adventure.text.Component.text("§6§l───────────────────────────────"));
                 }
                 return true;
@@ -10753,10 +10763,16 @@ public class Main extends JavaPlugin
                 return true;
             }
             Player p = (Player) sender;
+            // ★ 11-30 探针：/gl 分支一进入就吱声，定位"点了登录按钮却显示菜单"的根因
+            //   （cmdName/args 实际值，看 github 参数是否被吞）
+            getLogger().info("[gl-探针] 进入 /gl 分支 cmdName=" + cmdName
+                    + " args=[" + String.join(",", args) + "]"
+                    + " loggedIn.contains=" + loggedIn.contains(p.getName()));
             String provider;
             if (cmdName.equals("gl")) {
                 if (args.length > 1) {
                     provider = args[1].toLowerCase();
+                    getLogger().info("[gl-探针] cmdName=gl args.length=" + args.length + " provider=" + provider);
                 } else {
                     // 不带参数 → 菜单：查凭证，已绑定的方式才可点，加 ms
                     java.util.Map<String, String> cred = (getDb() != null)
@@ -10775,8 +10791,8 @@ public class Main extends JavaPlugin
                     if (msBound) p.sendMessage(loginClickableAction("🔗", "微软 登录", "/gl ms"));
                     else p.sendMessage(loginDisabledAction("🔗", "微软 登录", "未绑定微软。请先 /mslogin bind-ms"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
-                    p.sendMessage(net.kyori.adventure.text.Component.text("§7都没有绑定？点下方「去绑定」，或手动 /l <密码> 登录。"));
-                    p.sendMessage(loginClickableAction("🔗", "去绑定账号", "/mslogin"));
+                    p.sendMessage(net.kyori.adventure.text.Component.text("§c您尚未登录，无法绑定。请先手动登录，进管理面板后才能真正绑定第三方账号。"));
+                    p.sendMessage(loginSuggestAction("🔗", "手动登录", "/login ", "点击后在聊天框补全 /l <密码> 即可登录，再进管理面板绑定"));
                     p.sendMessage(net.kyori.adventure.text.Component.text("§6§l───────────────────────────────"));
                     return true;
                 }
