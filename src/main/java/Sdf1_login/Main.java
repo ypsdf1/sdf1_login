@@ -10702,7 +10702,7 @@ public class Main extends JavaPlugin
                 p.sendMessage("§6§l===== 当前绑定状态 =====");
                 p.sendMessage("§7玩家: §f" + msPname);
                 p.sendMessage("§7微软: " + (info.getOrDefault("ms_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("ms_account")));
-                p.sendMessage("§7GitHub: " + (info.getOrDefault("gh_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("gh_account")));
+                p.sendMessage("§7GitHub/Gitee: " + (info.getOrDefault("gh_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("gh_account")));
                 p.sendMessage("§6§l======================");
                 return true;
             }

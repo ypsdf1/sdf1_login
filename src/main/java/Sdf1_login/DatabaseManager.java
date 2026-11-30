@@ -144,13 +144,13 @@ public class DatabaseManager {
             // 游戏昵称可改、UUID 可变，但微软账户 / GitHub 账号是第三方平台
             // 绑定的不可变凭据。装备还原时优先认这套凭证而非昵称。
             safeAdd(st, "ms_account",
-                    "TEXT DEFAULT ''");
+                    "TEXT");
             safeAdd(st, "ms_email",
-                    "TEXT DEFAULT ''");
+                    "TEXT");
             safeAdd(st, "gh_account",
-                    "TEXT DEFAULT ''");
+                    "TEXT");
             safeAdd(st, "gh_email",
-                    "TEXT DEFAULT ''");
+                    "TEXT");
 
             // ★ 一次性自愈：历史版本 setField(null) 曾把 temp_password
             //   写成字面量 'null'，会让 credentials 指纹永久不一致、
