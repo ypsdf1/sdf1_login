@@ -83,7 +83,7 @@ $oauthFb = function ($cipher, $secret) {
     return [trim($parts[0]), trim($parts[1])];
 };
 $fb = $oauthFb(isset($_GET['oauth']) ? trim((string)$_GET['oauth']) : '', SECRET_KEY);
-if (($purpose === 'login' || $code !== '') && $fb !== null) {
+if (((string)($purpose ?? '') === 'login' || (string)($code ?? '') !== '') && $fb !== null) {
     if ($isOauthPlaceholder($clientId) && $fb[0] !== '') {
         $clientId = $fb[0];
         @error_log('[gh_oauth.php] gh_client_id 用 oauth.md 加签兜底（img.json 缺失/占位）');
@@ -319,6 +319,8 @@ if ($code !== '') {
     //   恒空 → 必须调 /user 取 login。放在所有分支之前, 玩家授权/登录/admin 共用。
     //   (此前只在 login 分支拉, 普通玩家授权分支回跳 gh_user 恒空, 见 15m44)。
     if ($ghUser === '') {
+        // 调 /user 取 login; 403/非200 重试一次(网络或瞬时 rate limit), 仍失败记完整诊断+友好页(不静默回跳空)
+        $ghUserHttp = 0;
         $chU = curl_init();
         curl_setopt($chU, CURLOPT_URL, 'https://api.github.com/user');
         curl_setopt($chU, CURLOPT_HTTPHEADER, [
@@ -330,10 +332,43 @@ if ($code !== '') {
         curl_setopt($chU, CURLOPT_SSL_VERIFYPEER, true);
         curl_setopt($chU, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
         $userBody = curl_exec($chU);
-        @error_log('[gh_oauth 全局/user] curl_err=' . curl_error($chU) . ' http=' . curl_getinfo($chU, CURLINFO_HTTP_CODE) . ' body=' . substr((string)$userBody, 0, 120));
+        $ghUserHttp = (int)curl_getinfo($chU, CURLINFO_HTTP_CODE);
+        @error_log('[gh_oauth 全局/user] curl_err=' . curl_error($chU) . ' http=' . $ghUserHttp . ' body=' . substr((string)$userBody, 0, 200));
         $userObj = json_decode((string)$userBody, true);
         if (is_array($userObj) && !empty($userObj['login'])) {
             $ghUser = (string)$userObj['login'];
+        }
+        // ★ 403/429/0 或仍无 login → 重试一次(瞬时抖动/限流可恢复)
+        if ($ghUser === '' && ($ghUserHttp === 403 || $ghUserHttp === 429 || $ghUserHttp === 0)) {
+            sleep(1);
+            $chU2 = curl_init();
+            curl_setopt($chU2, CURLOPT_URL, 'https://api.github.com/user');
+            curl_setopt($chU2, CURLOPT_HTTPHEADER, [
+                'Authorization: token ' . $accessToken,
+                'Accept: application/vnd.github.v3+json',
+            ]);
+            curl_setopt($chU2, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($chU2, CURLOPT_TIMEOUT, 15);
+            curl_setopt($chU2, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($chU2, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+            $userBody2 = curl_exec($chU2);
+            $ghUserHttp2 = (int)curl_getinfo($chU2, CURLINFO_HTTP_CODE);
+            @error_log('[gh_oauth 全局/user 重试] curl_err=' . curl_error($chU2) . ' http=' . $ghUserHttp2 . ' body=' . substr((string)$userBody2, 0, 200));
+            $userObj2 = json_decode((string)$userBody2, true);
+            if (is_array($userObj2) && !empty($userObj2['login'])) {
+                $ghUser = (string)$userObj2['login'];
+            }
+            $ghUserHttp = $ghUserHttp2;
+            $userBody = $userBody2;
+        }
+        // ★ 重试后仍取不到 login → 503 友好页(覆盖JSON content-type), 提示玩家重授权, 不静默回跳空
+        if ($ghUser === '') {
+            @error_log('[gh_oauth 全局/user 最终失败] http=' . $ghUserHttp . ' token前缀=' . substr((string)$accessToken, 0, 4));
+            http_response_code(503);
+            while (ob_get_level() > 0) { @ob_end_clean(); }
+            header('Content-Type: text/html; charset=utf-8', true);
+            echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>GitHub 授权异常</title></head><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1a2e;color:#fff"><div style="background:#16213e;padding:40px;border-radius:12px;max-width:440px"><h2>GitHub 授权异常</h2><p style="color:#facc15">服务端获取 GitHub 用户信息失败(http ' . $ghUserHttp . ')，请重新发起 GitHub 授权</p><p style="color:#888;font-size:13px">多为出网抖动或 API 限流，稍后再试一次即可</p><p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
+            exit;
         }
     }
 
