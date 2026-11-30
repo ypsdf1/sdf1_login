@@ -418,8 +418,27 @@ if ($code !== '') {
         }
     } elseif ($isLoginAuth) {
         // ===== 第三方登录用途：写 users.gh_account / users.gh_email =====
-        // 玩家名从 state 还原：state='login::<玩家名>' → 玩家名=substr($player, 7)
-        $loginPlayer = substr($player, 7);
+        // 玩家名从 state 还原：
+        //   旧格式 state='login::<玩家名>' → 玩家名=substr($player, 7)
+        //   ★ 15m44z修：新 create_session 的 state='gh_'+24hex(sessionId)，substr($player,7) 会取到
+        //     sessionId 后段乱码 → 写 users/mc_auth_sessions 全用乱码玩家名 → Java 按真玩家名轮询查不到
+        //     verified 行 → 卡登录页。故：state 匹配 sessionId 时，从 create_session 落库的 pending 行
+        //     回查真 player_name（player_name 在 create_session 时已按真玩家名写入）。
+        $loginPlayer = '';
+        if (preg_match('/^gh_[0-9a-f]{24}$/', trim((string)$player))) {
+            try {
+                $stPf = $db->prepare("SELECT player_name FROM mc_auth_sessions WHERE session_id = ? LIMIT 1");
+                $stPf->bindValue(1, trim((string)$player), SQLITE3_TEXT);
+                $rsPf = $stPf->execute();
+                $rowPf = $rsPf ? $rsPf->fetchArray(SQLITE3_ASSOC) : null;
+                if ($rowPf && !empty($rowPf['player_name'])) {
+                    $loginPlayer = (string)$rowPf['player_name'];
+                }
+            } catch (\Throwable $ePf) { /* 回查失败退旧逻辑 */ }
+        }
+        if ($loginPlayer === '') {
+            $loginPlayer = substr($player, 7);
+        }
         if ($loginPlayer === '' || $loginPlayer === 'anon') {
             header('Content-Type: text/html; charset=utf-8');
             echo '<meta charset="utf-8"><p>登录用途缺少玩家名，无法绑定凭证。</p>'
@@ -595,13 +614,6 @@ if ($code !== '') {
                     $stS->execute();
                 } catch (\Throwable $e2) { /* 忽略 */ }
             }
-            $stS->bindValue(':s', $key, SQLITE3_TEXT);
-            $stS->bindValue(':p', $loginPlayer, SQLITE3_TEXT);
-            $stS->bindValue(':l', $ghUser, SQLITE3_TEXT);
-            $stS->bindValue(':e', $ghEmail, SQLITE3_TEXT);
-            $stS->bindValue(':ip', isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '', SQLITE3_TEXT);
-            $stS->bindValue(':now', time(), SQLITE3_INTEGER);
-            $stS->execute();
         } catch (\Throwable $e) { /* 忽略，回跳仍成功 */ }
 
         // 回跳：player.php?gl_ok=1&gl_user=xxx（Java 轮询时按玩家名查 mc_auth_sessions）
@@ -680,7 +692,19 @@ if ($code !== '') {
     //   (Gitee 回跳前 L413 即写 verified, 故 Gitee 授权后游戏内自动完成; GitHub 此前漏写→卡登录页。)
     if (!$isAdminAuth) {
         try {
-            $sessKey = 'ghbind_' . md5($player);
+            // ★ 15m44z修：$player 可能是 create_session 的 sessionId(gh_+24hex) 而非真玩家名，
+            //   写 mc_auth_sessions 前先回查真 player_name，否则 Java 按玩家名轮询查不到。
+            $bindPlayer = trim((string)$player);
+            if (preg_match('/^gh_[0-9a-f]{24}$/', $bindPlayer)) {
+                try {
+                    $stPf = $db->prepare("SELECT player_name FROM mc_auth_sessions WHERE session_id = ? LIMIT 1");
+                    $stPf->bindValue(1, $bindPlayer, SQLITE3_TEXT);
+                    $rsPf = $stPf->execute();
+                    $rowPf = $rsPf ? $rsPf->fetchArray(SQLITE3_ASSOC) : null;
+                    if ($rowPf && !empty($rowPf['player_name'])) { $bindPlayer = (string)$rowPf['player_name']; }
+                } catch (\Throwable $ePf) { /* 回查失败用原值 */ }
+            }
+            $sessKey = 'ghbind_' . md5($bindPlayer);
             $upOk = false;
             try {
                 $stS = $db->prepare("INSERT INTO mc_auth_sessions
@@ -694,7 +718,7 @@ if ($code !== '') {
                         gh_email = VALUES(gh_email),
                         verified_at = VALUES(verified_at)");
                 $stS->bindValue(':s', $sessKey, SQLITE3_TEXT);
-                $stS->bindValue(':p', (string)($player ?? ''), SQLITE3_TEXT);
+                $stS->bindValue(':p', $bindPlayer, SQLITE3_TEXT);
                 $stS->bindValue(':l', $ghUser, SQLITE3_TEXT);
                 $stS->bindValue(':e', isset($ghEmail) ? $ghEmail : '', SQLITE3_TEXT);
                 $stS->bindValue(':ip', isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '', SQLITE3_TEXT);
@@ -713,7 +737,7 @@ if ($code !== '') {
                         gh_email = :e2,
                         verified_at = :now2");
                 $stS->bindValue(':s', $sessKey, SQLITE3_TEXT);
-                $stS->bindValue(':p', (string)($player ?? ''), SQLITE3_TEXT);
+                $stS->bindValue(':p', $bindPlayer, SQLITE3_TEXT);
                 $stS->bindValue(':l', $ghUser, SQLITE3_TEXT);
                 $stS->bindValue(':e', isset($ghEmail) ? $ghEmail : '', SQLITE3_TEXT);
                 $stS->bindValue(':ip', isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '', SQLITE3_TEXT);
@@ -723,7 +747,7 @@ if ($code !== '') {
                 $stS->bindValue(':now2', time(), SQLITE3_INTEGER);
                 $stS->execute();
             }
-            @error_log('[gh_oauth 玩家绑定] 写 mc_auth_sessions verified player=' . (string)($player ?? '') . ' ghUser=' . $ghUser);
+            @error_log('[gh_oauth 玩家绑定] 写 mc_auth_sessions verified player=' . $bindPlayer . ' ghUser=' . $ghUser);
         } catch (\Throwable $e) {
             @error_log('[gh_oauth 玩家绑定] 写 mc_auth_sessions 异常: ' . $e->getMessage());
         }
