@@ -10822,6 +10822,9 @@ public class Main extends JavaPlugin
                 else credBound = !cred.getOrDefault("ms_account", "").isEmpty();
                 if (!credBound) {
                     String pname = provider.equals("github") ? "GitHub" : (provider.equals("gitee") ? "Gitee" : "微软");
+                    getLogger().info("[gl-拦截] player=" + p.getName() + " provider=" + provider
+                            + " credBound=" + credBound + " loggedIn=" + loggedIn.contains(p.getName())
+                            + " → 拦截（未绑定" + (loggedIn.contains(p.getName()) ? "但已登录" : "且未登录") + "）");
                     if (loggedIn.contains(p.getName())) {
                         p.sendMessage("§c您未绑定 " + pname + "，无法用此方式登录。请先 /mslogin bind-" + provider + " 绑定，或手动 /l <密码> 登录");
                     } else {
