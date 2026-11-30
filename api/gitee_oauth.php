@@ -259,10 +259,10 @@ $_sn   = $_SERVER['SCRIPT_NAME'] ?? '';
 $_tail = '/api/gitee_oauth.php';
 $_base = substr($_sn, 0, -strlen($_tail));   // /plugin/api/gitee_oauth.php -> /plugin
 $_base = ($_base === '') ? '' : rtrim($_base, '/');  // 兼容 SCRIPT_NAME=/index.php 等异常 -> 空
-// ★ 11-30 四次修复：Gitee 控制台白名单注册的是完整 URL（带 ?action=callback 查询串），
-//   OAuth 校验 redirect_uri 按完整字符串匹配，缺查询串就报「无效的登录回调地址」。
-//   旧写死版 L224 是 ...gitee_oauth.php?action=callback，substr 动态化必须补回查询串。
-$callbackUrl = $scheme . '://' . $host . $_base . '/api/gitee_oauth.php?action=callback';
+// ★ 11-30 四次修复：Gitee 白名单只注册纯 path（不带 ?action=callback），OAuth 校验只看 path 忽略 query。
+//   旧写死版带 ?action=callback → Gitee 把查询串当 path 一部分匹配 → 报「无效的登录回调地址」。
+//   动态化后必须去掉查询串，redirect_uri 只拼到 /api/gitee_oauth.php。
+$callbackUrl = $scheme . '://' . $host . $_base . '/api/gitee_oauth.php';
 
 switch ($action) {
     case 'create_session':
