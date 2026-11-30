@@ -55,12 +55,13 @@ $clientSec   = $cfg['gh_client_secret'];
 //   按当前请求 host + 脚本所在目录动态取，同一份文件部署到 test12 自动用 test12、生产自动用生产。
 $host       = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'caoyuan.ypshidifu.cn';
 $scheme     = 'https';
-// ★ 11-30 二次修复：strtok 取目录有 bug（开头 / 导致第一次返回空，缺斜杠）。
-//   改用 explode+trim 取 SCRIPT_NAME 第一段作站点目录（/test12 或 /plugin）。
-$snParts   = explode('/', trim($_SERVER['SCRIPT_NAME'] ?? '', '/'));
-$scriptDir = isset($snParts[0]) ? '/' . $snParts[0] : '';
-$baseSite   = $scheme . '://' . $host . $scriptDir;
-$oauthUrl   = $baseSite . '/api/gh_oauth.php';
+// ★ 11-30 三次修复：SCRIPT_NAME 去脚本自身尾巴取站点目录，不受 Nginx rewrite 影响
+$_sn      = $_SERVER['SCRIPT_NAME'] ?? '';
+$_tail    = '/api/gh_oauth.php';
+$_baseDir = substr($_sn, 0, -strlen($_tail));   // /plugin/api/gh_oauth.php -> /plugin
+$_baseDir = ($_baseDir === '') ? '' : rtrim($_baseDir, '/');
+$baseSite  = $scheme . '://' . $host . $_baseDir;
+$oauthUrl  = $baseSite . '/api/gh_oauth.php';
 
 // ★ oauth.md 加签兜底（Java 侧 OauthFallback.buildOauthCiphertext 传 oauth=<密文>）：
 //   img.json 的 gh_client_id / gh_client_secret 缺失或占位（12345/example/000000/88888）时，

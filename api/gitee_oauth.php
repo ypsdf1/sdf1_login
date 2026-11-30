@@ -253,10 +253,13 @@ ensureTable($db);
 //   里不存在的组合 → 报『无效的回调 url』。按当前 host + 脚本目录动态取。
 $host      = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'caoyuan.ypshidifu.cn';
 $scheme    = 'https';
-// ★ 11-30 二次修复：explode+trim 取 SCRIPT_NAME 第一段作站点目录
-$snParts   = explode('/', trim($_SERVER['SCRIPT_NAME'] ?? '', '/'));
-$scriptDir = isset($snParts[0]) ? '/' . $snParts[0] : '';
-$callbackUrl = $scheme . '://' . $host . $scriptDir . '/api/gitee_oauth.php';
+// ★ 11-30 三次修复：SCRIPT_NAME 去掉脚本自身尾巴，剩余即真实站点目录（/plugin 或 /test12）
+//   不受 Nginx fast-cgi 是否 rewrite index.php 影响（SCRIPT_NAME 恒为 PHP 脚本真实路径）。
+$_sn   = $_SERVER['SCRIPT_NAME'] ?? '';
+$_tail = '/api/gitee_oauth.php';
+$_base = substr($_sn, 0, -strlen($_tail));   // /plugin/api/gitee_oauth.php -> /plugin
+$_base = ($_base === '') ? '' : rtrim($_base, '/');  // 兼容 SCRIPT_NAME=/index.php 等异常 -> 空
+$callbackUrl = $scheme . '://' . $host . $_base . '/api/gitee_oauth.php';
 
 switch ($action) {
     case 'create_session':
