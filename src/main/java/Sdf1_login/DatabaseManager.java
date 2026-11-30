@@ -144,13 +144,17 @@ public class DatabaseManager {
             // 游戏昵称可改、UUID 可变，但微软账户 / GitHub 账号是第三方平台
             // 绑定的不可变凭据。装备还原时优先认这套凭证而非昵称。
             safeAdd(st, "ms_account",
-                    "TEXT");
+                    "VARCHAR(500)");
             safeAdd(st, "ms_email",
-                    "TEXT");
+                    "VARCHAR(500)");
             safeAdd(st, "gh_account",
-                    "TEXT");
+                    "VARCHAR(500)");
             safeAdd(st, "gh_email",
-                    "TEXT");
+                    "VARCHAR(500)");
+            safeAdd(st, "gitee_account",
+                    "VARCHAR(500)");
+            safeAdd(st, "gitee_email",
+                    "VARCHAR(500)");
 
             // ★ 一次性自愈：历史版本 setField(null) 曾把 temp_password
             //   写成字面量 'null'，会让 credentials 指纹永久不一致、
@@ -476,6 +480,13 @@ public class DatabaseManager {
             st.executeUpdate("ALTER TABLE users "
                     + "ADD COLUMN " + col + " " + def);
         } catch (SQLException ignored) {
+            // ★ 不再静默: 缺列会导致绑定/对账全失败, 必须可观测。
+            //   列已存在(1060/1061)属正常, 其它(1101/方言)打印 WARN 供诊断。
+            int code = ignored.getErrorCode();
+            if (code != 1060 && code != 1061) {
+                logger.warning("[safeAdd] users 加列失败 col=" + col + " def=" + def
+                        + " code=" + code + " msg=" + ignored.getMessage());
+            }
         }
     }
 
@@ -1556,31 +1567,77 @@ public class DatabaseManager {
         }
     }
 
+    /** 按 Gitee 账号（gitee_account）反查玩家名。 */
+    public String findByGiteeAccount(String giteeAccount) {
+        try {
+            PreparedStatement ps = db.prepareStatement(
+                    "SELECT player_name FROM users WHERE gitee_account=?");
+            ps.setString(1, giteeAccount);
+            ResultSet rs = ps.executeQuery();
+            String found = null;
+            if (rs.next()) {
+                found = rs.getString(1);
+            }
+            rs.close();
+            ps.close();
+            return found;
+        } catch (SQLException e) {
+            e.printStackTrace();
+            return null;
+        }
+    }
+
+    /** 按 Gitee 邮箱（gitee_email，小写）反查玩家名。 */
+    public String findByGiteeEmail(String giteeEmail) {
+        if (giteeEmail == null || giteeEmail.isEmpty()) return null;
+        try {
+            PreparedStatement ps = db.prepareStatement(
+                    "SELECT player_name FROM users WHERE LOWER(gitee_email)=?");
+            ps.setString(1, giteeEmail.toLowerCase());
+            ResultSet rs = ps.executeQuery();
+            String found = null;
+            if (rs.next()) {
+                found = rs.getString(1);
+            }
+            rs.close();
+            ps.close();
+            return found;
+        } catch (SQLException e) {
+            e.printStackTrace();
+            return null;
+        }
+    }
+
     /**
-     * ★ 第三方登录：按第三方凭证（ms_account 或 gh_account）匹配已有玩家。
+     * ★ 第三方登录：按第三方凭证（ms / gh / gitee 账号或邮箱）匹配已有玩家。
      * 优先账号精确匹配，其次邮箱小写匹配。
      * @return 命中则返回库里的真实玩家名，否则返回 null
      */
     public String findPlayerByThirdPartyCredential(String msAccount, String ghAccount,
-                                                     String msEmail, String ghEmail) {
-        // 1. ms_account 精确
+                                                     String msEmail, String ghEmail,
+                                                     String giteeAccount, String giteeEmail) {
         if (msAccount != null && !msAccount.isEmpty()) {
             String found = findByMsAccount(msAccount);
             if (found != null) return found;
         }
-        // 2. gh_account 精确
         if (ghAccount != null && !ghAccount.isEmpty()) {
             String found = findByGhAccount(ghAccount);
             if (found != null) return found;
         }
-        // 3. ms_email 小写
+        if (giteeAccount != null && !giteeAccount.isEmpty()) {
+            String found = findByGiteeAccount(giteeAccount);
+            if (found != null) return found;
+        }
         if (msEmail != null && !msEmail.isEmpty()) {
             String found = findByMsEmail(msEmail);
             if (found != null) return found;
         }
-        // 4. gh_email 小写
         if (ghEmail != null && !ghEmail.isEmpty()) {
             String found = findByGhEmail(ghEmail);
+            if (found != null) return found;
+        }
+        if (giteeEmail != null && !giteeEmail.isEmpty()) {
+            String found = findByGiteeEmail(giteeEmail);
             if (found != null) return found;
         }
         return null;
@@ -1645,19 +1702,61 @@ public class DatabaseManager {
         }
     }
 
-    /** 查询玩家当前绑定的第三方凭证（ms_account / gh_account），供 /mslogin status 展示 */
+    /**
+     * ★ 第三方登录：把 Gitee 账户凭证写入玩家记录（独立列 gitee_account/gitee_email, 不复用 gh_account）。
+     */
+    public void setGiteeAccount(String playerName, String giteeAccount, String giteeEmail) {
+        try {
+            PreparedStatement ps = db.prepareStatement(
+                    "UPDATE users SET gitee_account=?, gitee_email=? WHERE player_name=?");
+            ps.setString(1, giteeAccount == null ? "" : giteeAccount);
+            ps.setString(2, giteeEmail == null ? "" : giteeEmail);
+            ps.setString(3, playerName);
+            ps.executeUpdate();
+            ps.close();
+            if (giteeEmail != null && !giteeEmail.isEmpty()) {
+                try {
+                    PreparedStatement check = db.prepareStatement(
+                            "SELECT email FROM users WHERE player_name=?");
+                    check.setString(1, playerName);
+                    java.sql.ResultSet rs = check.executeQuery();
+                    String curEmail = "";
+                    if (rs.next()) {
+                        curEmail = rs.getString(1) == null ? "" : rs.getString(1);
+                    }
+                    rs.close();
+                    check.close();
+                    if (curEmail.isEmpty()) {
+                        PreparedStatement upd = db.prepareStatement(
+                                "UPDATE users SET email=? WHERE player_name=? AND (email='' OR email IS NULL)");
+                        upd.setString(1, giteeEmail);
+                        upd.setString(2, playerName);
+                        upd.executeUpdate();
+                        upd.close();
+                    }
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+    }
+
+    /** 查询玩家当前绑定的第三方凭证（ms_account / gh_account / gitee_account），供 /mslogin status 展示 */
     public java.util.Map<String, String> getPlayerCredentialInfo(String playerName) {
         java.util.Map<String, String> m = new java.util.HashMap<>();
         m.put("ms_account", "");
         m.put("gh_account", "");
+        m.put("gitee_account", "");
         try {
             PreparedStatement ps = db.prepareStatement(
-                    "SELECT ms_account, gh_account FROM users WHERE player_name=?");
+                    "SELECT ms_account, gh_account, gitee_account FROM users WHERE player_name=?");
             ps.setString(1, playerName);
             java.sql.ResultSet rs = ps.executeQuery();
             if (rs.next()) {
                 m.put("ms_account", rs.getString("ms_account") == null ? "" : rs.getString("ms_account"));
                 m.put("gh_account", rs.getString("gh_account") == null ? "" : rs.getString("gh_account"));
+                m.put("gitee_account", rs.getString("gitee_account") == null ? "" : rs.getString("gitee_account"));
             }
             rs.close();
             ps.close();

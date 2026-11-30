@@ -3471,8 +3471,10 @@ public class Main extends JavaPlugin
             String ghAccount = (String) db.getField(name, "gh_account");
             String msEmail = (String) db.getField(name, "ms_email");
             String ghEmail = (String) db.getField(name, "gh_email");
+            String giteeAccount = (String) db.getField(name, "gitee_account");
+            String giteeEmail = (String) db.getField(name, "gitee_email");
             matchedByCredential = db.findPlayerByThirdPartyCredential(
-                    msAccount, ghAccount, msEmail, ghEmail);
+                    msAccount, ghAccount, msEmail, ghEmail, giteeAccount, giteeEmail);
             if (matchedByCredential != null
                     && !matchedByCredential.equals(name)) {
                 getLogger().info("[第三方登录] 凭证匹配命中: 玩家 " + name
@@ -10702,7 +10704,8 @@ public class Main extends JavaPlugin
                 p.sendMessage("§6§l===== 当前绑定状态 =====");
                 p.sendMessage("§7玩家: §f" + msPname);
                 p.sendMessage("§7微软: " + (info.getOrDefault("ms_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("ms_account")));
-                p.sendMessage("§7GitHub/Gitee: " + (info.getOrDefault("gh_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("gh_account")));
+                p.sendMessage("§7GitHub: " + (info.getOrDefault("gh_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("gh_account")));
+                p.sendMessage("§7Gitee: " + (info.getOrDefault("gitee_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("gitee_account")));
                 p.sendMessage("§6§l======================");
                 return true;
             }

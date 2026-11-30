@@ -8588,9 +8588,9 @@ public class WebManager {
                                 return;
                             }
                             plugin.getLogger().info("[Gitee登录] 验证成功: " + playerName + " -> " + ghAccount + " (" + ghEmail + ")");
-                            // 写入玩家记录（绑定 Gitee 账户，复用 gh_account 字段）
+                            // 写入玩家记录（绑定 Gitee 账户，独立列 gitee_account/gitee_email, 不再复用 gh_account）
                             if (ghAccount != null && !ghAccount.isEmpty()) {
-                                plugin.getDb().setGhAccount(playerName, ghAccount, ghEmail);
+                                plugin.getDb().setGiteeAccount(playerName, ghAccount, ghEmail);
                             }
                             // ★ 非强制正版：Gitee 登录只走普通 autoLogin（5分钟临时标记），
                             //   不写 verifiedPremiumPlayers（那是正版专属的永久内存标记）。
