@@ -289,7 +289,22 @@ switch ($action) {
         ]);
         if ($res['http_code'] !== 200 && $res['http_code'] !== 201) {
             $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$state]);
-            error('token 交换失败: ' . mb_substr((string)$res['body'], 0, 200), 502);
+            $rawBody = (string)$res['body'];
+            // code 失效/拒绝类 Gitee 业务错误 -> 友好 HTML 页(非 502)
+            $isBiz = (stripos($rawBody,'invalid_grant')!==false || stripos($rawBody,'invalid_client')!==false
+                     || stripos($rawBody,'access_denied')!==false || stripos($rawBody,'失效')!==false);
+            if ($isBiz) {
+                http_response_code(400);
+                while (ob_get_level() > 0) { @ob_end_clean(); }
+                echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Gitee 授权失败</title>';
+                echo '<style>body{font-family:sans-serif;display:flex;justify-content:center;align-items:center;height:100vh;background:#1a1a2e;color:#fff;margin:0}.card{background:#16213e;padding:40px;border-radius:12px;text-align:center;max-width:420px}.icon{font-size:44px}</style></head><body><div class="card">';
+                echo '<div class="icon">' . '❌' . '</div><h2>Gitee 授权失败</h2>';
+                echo '<p style="color:#facc15">授权码已失效或授权被拒绝，请返回游戏重新发起 Gitee 授权</p>';
+                echo '<p style="color:#888;font-size:13px">' . htmlspecialchars(mb_substr($rawBody, 0, 150)) . '</p>';
+                echo '<p style="margin-top:18px"><a style="color:#4ade80" href="javascript:history.back()">返回</a></p></div></body></html>';
+                exit;
+            }
+            error('Gitee token 交换失败: ' . mb_substr($rawBody, 0, 200), 502);
         }
         $tokenData = json_decode((string)$res['body'], true);
         if (!is_array($tokenData) || empty($tokenData['access_token'])) {
