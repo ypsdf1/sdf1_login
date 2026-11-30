@@ -17,7 +17,8 @@
       "coarena",
       "七牛云",
       "优云胜算",
-      "zenmux"
+      "zenmux",
+      "altare"
     ],
     "混合类型": [
       "opencode",
@@ -244,7 +245,7 @@
       "url": "https://api.cline.bot/api/v1",
       "备注": [
         "分通用按量计费&订阅套餐",
-        "“网关通用(1个不带v1，一个带，但都兼容)”",
+        "网关通用(1个不带v1，一个带，但都兼容)",
         "订阅制则跟市面上所有一口价包月买断的一样",
         "5小时滚动限额",
         "模型ID填写格式也要区分",
@@ -260,7 +261,8 @@
         "3": "建议从meta官方获取"
       }
     },
-    "zenmux": "https://zenmux.ai/api/v1"
+    "zenmux": "https://zenmux.ai/api/v1",
+    "altare": "https://inference.altare.global/v1"
   },
   "芯片厂商": {
     "nvidia": "https://integrate.api.nvidia.com/v1",
