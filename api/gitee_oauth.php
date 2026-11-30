@@ -180,6 +180,12 @@ function giteePost($url, $data, $headers = []) {
 // ===== 主逻辑 =====
 $action = getParam('action', 'create_session');
 $secret = getParam('secret', '');
+
+// ★ 回调识别: Gitee 回跳时 redirect_uri 是纯路径(不带 ?action=callback), 靠 code 参数识别
+//   无 action 参数但带 code(且无 secret) → 视为 callback(浏览器回跳)
+if ($action !== 'callback' && getParam('code', '') !== '' && $secret === '') {
+    $action = 'callback';
+}
 if ($secret !== SECRET_KEY) {
     // callback 是浏览器回调，无需 secret；其它 action 必须带
     if ($action !== 'callback') {
@@ -221,7 +227,7 @@ if ($action !== 'callback' && $creds === null) {
 
 $db = getDb();
 ensureTable($db);
-$callbackUrl = 'https://caoyuan.ypshidifu.cn/plugin/api/gitee_oauth.php?action=callback';
+$callbackUrl = 'https://caoyuan.ypshidifu.cn/plugin/api/gitee_oauth.php';
 
 switch ($action) {
     case 'create_session':

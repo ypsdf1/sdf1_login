@@ -468,7 +468,7 @@ function getMinecraftProfile($mcAccessToken) {
         return ['error' => 'MC profile failed: ' . $result['error']];
     }
     if ($result['code'] === 404) {
-        return ['error' => 'No Minecraft profile found (account may not own the game)'];
+        return ['error' => '未检测到 Minecraft 玩家档案(该账号可能未购买/未创建 Java 版游戏)', 'soft_auth_fail' => true];
     }
     if ($result['code'] !== 200) {
         return ['error' => 'MC profile HTTP ' . $result['code'], 'response' => $result['body']];
@@ -627,7 +627,13 @@ function completeAuthFlow($code) {
 
     // 步骤6: Minecraft Profile
     $profileResult = getMinecraftProfile($mcResult['access_token']);
-    if (isset($profileResult['error'])) return $profileResult;
+    if (isset($profileResult['error'])) {
+        // ★ profile 404(该号没买MC/没建玩家) = 软失败: 走仅绑定通路(普通登录5分钟), 不弹英文 error
+        if (!empty($profileResult['soft_auth_fail'])) {
+            return buildBoundOnlyResult($tokenResult['access_token']);
+        }
+        return $profileResult;
+    }
 
     // 步骤7: 校验正版权益（entitlements）—— 2026-11-29 最终修复
     // ★ 不再用 entitlements 阻断:微软 /entitlements/self 接口对已购正版账号

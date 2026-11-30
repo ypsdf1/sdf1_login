@@ -315,6 +315,27 @@ if ($code !== '') {
         exit;
     }
 
+    // ★ 全局拉 GitHub 用户 login: token 接口(/login/oauth/access_token)不返回 user_login,
+    //   恒空 → 必须调 /user 取 login。放在所有分支之前, 玩家授权/登录/admin 共用。
+    //   (此前只在 login 分支拉, 普通玩家授权分支回跳 gh_user 恒空, 见 15m44)。
+    if ($ghUser === '') {
+        $chU = curl_init();
+        curl_setopt($chU, CURLOPT_URL, 'https://api.github.com/user');
+        curl_setopt($chU, CURLOPT_HTTPHEADER, [
+            'Authorization: token ' . $accessToken,
+            'Accept: application/vnd.github.v3+json',
+        ]);
+        curl_setopt($chU, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($chU, CURLOPT_TIMEOUT, 15);
+        curl_setopt($chU, CURLOPT_SSL_VERIFYPEER, true);
+        curl_setopt($chU, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+        $userBody = curl_exec($chU);
+        $userObj = json_decode((string)$userBody, true);
+        if (is_array($userObj) && !empty($userObj['login'])) {
+            $ghUser = (string)$userObj['login'];
+        }
+    }
+
     // 写库：独立表 gh_auth_tokens（玩家名→GitHub access_token），不污染 web_tickets。
     //   工单表只留 gh_issue_number 一列（记录已同步的 issue 号），授权 token 单独存。
     // ★ 15m44z：admin 分支 —— ?admin=1 发起的授权（state='admin'），token 写独立表 gh_admin_tokens，
