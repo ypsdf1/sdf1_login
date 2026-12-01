@@ -10820,6 +10820,12 @@ public class Main extends JavaPlugin
                 if (provider.equals("github")) credBound = !cred.getOrDefault("gh_account", "").isEmpty();
                 else if (provider.equals("gitee")) credBound = !cred.getOrDefault("gitee_account", "").isEmpty();
                 else credBound = !cred.getOrDefault("ms_account", "").isEmpty();
+                // ★ 12-01 凭证状态日志：无论绑定与否都打，定位"点了 /gl 到底走到哪一步"
+                getLogger().info("[gl-凭证] player=" + p.getName() + " provider=" + provider
+                        + " credBound=" + credBound
+                        + " gh=" + cred.getOrDefault("gh_account", "")
+                        + " gitee=" + cred.getOrDefault("gitee_account", "")
+                        + " ms=" + cred.getOrDefault("ms_account", ""));
                 if (!credBound) {
                     String pname = provider.equals("github") ? "GitHub" : (provider.equals("gitee") ? "Gitee" : "微软");
                     getLogger().info("[gl-拦截] player=" + p.getName() + " provider=" + provider
