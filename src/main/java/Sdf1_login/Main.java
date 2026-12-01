@@ -10777,8 +10777,11 @@ public class Main extends JavaPlugin
                     + " loggedIn.contains=" + loggedIn.contains(p.getName()));
             String provider;
             if (cmdName.equals("gl")) {
-                if (args.length > 1) {
-                    provider = args[1].toLowerCase();
+                // ★ 12-01 真因修复：Paper 的 args 不含命令名（/gl github → args=["github"]，length=1），
+                //   旧版 args.length>1 把带参命令误判为"不带参数"→ 出菜单→点按钮又出菜单，死循环"点了没反应"。
+                //   改 args.length>=1 取 args[0]，带参才走 provider，裸 /gl 才出菜单。
+                if (args.length >= 1) {
+                    provider = args[0].toLowerCase();
                     getLogger().info("[gl-探针] cmdName=gl args.length=" + args.length + " provider=" + provider);
                 } else {
                     // 不带参数 → 菜单：查凭证，已绑定的方式才可点，加 ms
