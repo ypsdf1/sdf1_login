@@ -2407,17 +2407,78 @@ public class Main extends JavaPlugin
             // 没有等待中的还原请求（普通第三方登录而非 restore 流程）→ 静默
             return;
         }
-        completeRestore(p, st.provider);
+        completeRestore(p, st.target, st.provider);
     }
 
-    /** ★ 12-01 四步验证：四步全部通过后的收口 —— 清状态 + 真正还原 + 回执。 */
-    private void completeRestore(Player p, String provider) {
-        RestoreState st = pendingRestore.remove(p.getName());
+    /** ★ 12-01 四步验证：四步全部通过后的收口 —— 清状态 + 真正还原 + 回执。
+     *  target = 第 1 步输入的目标旧账号名，备份存在该名下，需按此名查备份再还原到当前玩家。 */
+    private void completeRestore(Player p, String target, String provider) {
         getLogger().info("[mslogin-restore] 玩家 " + p.getName()
-                + " 四步身份验证全部通过（目标账号=" + (st != null ? st.target : "?")
-                + "，OAuth方式=" + provider + "），执行一键还原背包");
-        restoreInventory(p);
-        p.sendMessage("§a§l一键还原背包完成§r §f您的装备已从备份恢复。若背包为空说明没有备份记录。");
+                + " 四步身份验证全部通过（目标账号=" + target
+                + "，OAuth方式=" + provider + "），按目标账号备份还原背包");
+        restoreInventoryFromBackup(target, p);
+        p.sendMessage("§a§l一键还原背包完成§r §f已从 §e" + target + " §f的备份恢复装备。若背包为空说明没有备份记录。");
+    }
+
+    /** ★ 12-01：按指定账号名查 DB 备份，还原到当前在线玩家 p 的背包。
+     *  与 restoreInventory(Player) 的区别：备份名用 targetName（旧账号），
+     *  背包写回用 p（当前玩家）。用于换号还原场景。 */
+    public void restoreInventoryFromBackup(String targetName, Player p) {
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            String[] backup = null;
+            try {
+                backup = db.loadInventoryBackup(targetName);
+            } catch (Exception e) {
+                getLogger().severe("[Sdf1_login] 还原背包失败(目标=" + targetName + "): " + e.getMessage());
+                e.printStackTrace();
+            }
+            final String[] b = backup;
+            Bukkit.getScheduler().runTask(this, () -> {
+                try {
+                    if (b != null && isValidBackup(b)) {
+                        List<ItemStack> healExtras = new ArrayList<>();
+                        boolean healedAny = false;
+                        ItemStack[] contents = InventorySerializer.fromBase64(b[0]);
+                        if (contents != null && chestCarryManager != null)
+                            healedAny |= chestCarryManager.healOversizedArray(contents, healExtras);
+                        if (contents != null) p.getInventory().setContents(contents);
+                        if (b[1] != null && !b[1].isEmpty()) {
+                            ItemStack[] armor = InventorySerializer.fromBase64(b[1]);
+                            if (armor != null && chestCarryManager != null)
+                                healedAny |= chestCarryManager.healOversizedArray(armor, healExtras);
+                            if (armor != null) p.getInventory().setArmorContents(armor);
+                        }
+                        if (b[2] != null && !b[2].isEmpty()) {
+                            ItemStack[] extra = InventorySerializer.fromBase64(b[2]);
+                            if (extra != null && chestCarryManager != null)
+                                healedAny |= chestCarryManager.healOversizedArray(extra, healExtras);
+                            if (extra != null) p.getInventory().setExtraContents(extra);
+                        }
+                        for (ItemStack healAdd : healExtras) {
+                            HashMap<Integer, ItemStack> remH = p.getInventory().addItem(healAdd);
+                            if (!remH.isEmpty())
+                                remH.values().forEach(x -> p.getWorld().dropItemNaturally(p.getLocation(), x));
+                        }
+                        if (healedAny)
+                            getLogger().info("[Sdf1_login] " + targetName + " DB备份中的超大打包箱已拆分修复");
+                        int lv = Integer.parseInt(b[3]);
+                        if (lv > 0) p.setLevel(lv);
+                        double xp = Double.parseDouble(b[4]);
+                        if (xp > 0) p.setExp((float) xp);
+                        getLogger().info("[Sdf1_login] 已按目标账号 " + targetName + " 备份还原玩家 " + p.getName() + " 背包");
+                    } else {
+                        getLogger().warning("[Sdf1_login] 目标账号 " + targetName + " 无有效备份，无法还原");
+                        Bukkit.getScheduler().runTask(this, () -> {
+                            if (p.isOnline())
+                                p.sendMessage("§c[一键还原] 目标账号 §f" + targetName + " §c无有效备份记录，无法还原。");
+                        });
+                    }
+                } catch (Exception e) {
+                    getLogger().severe("[Sdf1_login] 还原背包失败(目标=" + targetName + "): " + e.getMessage());
+                    e.printStackTrace();
+                }
+            });
+        });
     }
 
     public void restoreInventory(Player p) {
