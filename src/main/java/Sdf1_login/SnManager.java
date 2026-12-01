@@ -1513,6 +1513,14 @@ public class SnManager implements Listener {
                 logSn(sn, rs.getString("item_type"), "lost_timeout",
                         rs.getString("owner"),
                         "脱离管控已超 12 小时，视为彻底丢失，可注销 / 补发");
+                // ★ 标记 lost_state='timeout'，PHP 端据此放行 trash 物品自助注销
+                try {
+                    PreparedStatement us = db.prepareStatement(
+                            "UPDATE item_sn SET lost_state = 'timeout' WHERE sn = ?");
+                    us.setString(1, sn);
+                    us.executeUpdate();
+                    us.close();
+                } catch (Throwable ignored) {}
             }
             rs.close();
             qs.close();
@@ -2179,6 +2187,10 @@ public class SnManager implements Listener {
             } else if ("issue_new".equalsIgnoreCase(cmd)) {
                 // 顶层「办理签发」：没有旧 SN，只凭 玩家ID + 设备类型 直发
                 result = doIssueNew(player, itemType, reason, force);
+            } else if ("migrate".equalsIgnoreCase(cmd)) {
+                // ★ 换号迁移：从 reason 解析目标玩家（"换号迁移: 从 TARGET (provider)"）
+                //   reason 格式: "换号迁移: 从 <target> (<provider> OAuth 验证)"
+                result = doMigrateInventory(player, reason);
             } else {
                 result = "未知命令: " + cmd;
             }
@@ -2534,6 +2546,82 @@ public class SnManager implements Listener {
         logSn(newSn, itemType, "issue_admin", name,
                 reason.isEmpty() ? "管理员顶层办理签发" : reason);
         return "办理成功，新SN=" + newSn;
+    }
+
+    /**
+     * ★ 换号迁移：从目标玩家的装备备份复制到当前玩家。
+     *
+     * <p>reason 格式: "换号迁移: 从 <target> (<provider> OAuth 验证)"
+     * 解析出 target 后，读 inventory_backups 表中 target 的最新备份，
+     * 写入 player 的 inventory_backups 表。如果 player 在线，立即还原背包。</p>
+     */
+    private String doMigrateInventory(String player, String reason) {
+        if (player == null || player.isEmpty()) {
+            plugin.getLogger().warning("[migrate] 拒绝: player 为空");
+            return "缺少玩家ID";
+        }
+        // 解析目标玩家名: "换号迁移: 从 <target> (<provider> OAuth 验证)"
+        String target = "";
+        int fromIdx = reason.indexOf("从 ");
+        if (fromIdx >= 0) {
+            int endIdx = reason.indexOf(' ', fromIdx + 2);
+            target = (endIdx > fromIdx + 2)
+                    ? reason.substring(fromIdx + 2, endIdx)
+                    : reason.substring(fromIdx + 2);
+        }
+        if (target.isEmpty()) {
+            plugin.getLogger().warning("[migrate] 拒绝: 无法从 reason 解析目标玩家, reason=" + reason);
+            return "迁移命令格式错误，无法解析目标玩家";
+        }
+
+        // 1. 读目标玩家的最新装备备份
+        String[] backup;
+        try {
+            backup = plugin.getDb().loadInventoryBackup(target);
+        } catch (Exception e) {
+            plugin.getLogger().warning("[migrate] 读取 " + target + " 备份失败: " + e.getMessage());
+            return "读取目标玩家装备备份失败";
+        }
+        if (backup == null || backup[0] == null || backup[0].isEmpty()) {
+            plugin.getLogger().warning("[migrate] 目标 " + target + " 无装备备份");
+            return "目标玩家 " + target + " 暂无装备备份";
+        }
+
+        // 2. 写入当前玩家的备份（覆盖最新一条）
+        try {
+            int level = 0;
+            double exp = 0;
+            if (backup.length >= 5) {
+                try { level = Integer.parseInt(backup[3]); } catch (Exception ignored) {}
+                try { exp = Double.parseDouble(backup[4]); } catch (Exception ignored) {}
+            }
+            plugin.getDb().saveInventoryBackup(
+                    player, backup[0],
+                    backup.length > 1 ? backup[1] : "",
+                    backup.length > 2 ? backup[2] : "",
+                    level, exp);
+            plugin.getLogger().info("[migrate] 装备备份已复制: " + target + " -> " + player);
+        } catch (Exception e) {
+            plugin.getLogger().warning("[migrate] 写入 " + player + " 备份失败: " + e.getMessage());
+            return "写入新账号装备备份失败";
+        }
+
+        // 3. 如果当前玩家在线，立即还原背包
+        Player online = Bukkit.getPlayerExact(player);
+        if (online != null) {
+            try {
+                plugin.restoreInventory(online);
+                online.sendMessage("§a[换号迁移] 装备已从 " + target + " 迁移到你的账号");
+                plugin.getLogger().info("[migrate] 已在线还原背包: " + player);
+            } catch (Exception e) {
+                plugin.getLogger().warning("[migrate] 在线还原失败（下次进服自动还原）: " + e.getMessage());
+            }
+        } else {
+            plugin.getLogger().info("[migrate] 玩家 " + player + " 不在线，备份已存入DB，下次进服自动还原");
+        }
+
+        return "装备迁移完成: " + target + " -> " + player
+                + (online != null ? "（已在线还原）" : "（待上线还原）");
     }
 
     /**
