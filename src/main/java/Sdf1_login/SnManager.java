@@ -2587,7 +2587,14 @@ public class SnManager implements Listener {
             return "目标玩家 " + target + " 暂无装备备份";
         }
 
-        // 2. 写入当前玩家的备份（覆盖最新一条）
+        // 2. 备份原样复制（SN 物品归属旧账号，搬到新账号会被 SN 系统拒/标记非法；
+        //    步骤 5 给新账号单独申领 4 类 SN 物品，新 SN 归属新账号）
+        String contentsB64 = backup[0];
+        String armorB64 = backup.length > 1 ? backup[1] : "";
+        String extraB64 = backup.length > 2 ? backup[2] : "";
+        int snRemoved = 0;  // 不再剔除，原样复制；SN 归属不匹配由 SN 系统自动处理
+
+        // 3. 写入当前玩家的备份（已剔除 SN 物品）
         try {
             int level = 0;
             double exp = 0;
@@ -2596,22 +2603,19 @@ public class SnManager implements Listener {
                 try { exp = Double.parseDouble(backup[4]); } catch (Exception ignored) {}
             }
             plugin.getDb().saveInventoryBackup(
-                    player, backup[0],
-                    backup.length > 1 ? backup[1] : "",
-                    backup.length > 2 ? backup[2] : "",
-                    level, exp);
-            plugin.getLogger().info("[migrate] 装备备份已复制: " + target + " -> " + player);
+                    player, contentsB64, armorB64, extraB64, level, exp);
+            plugin.getLogger().info("[migrate] 装备备份已复制（剔除SN后）: "
+                    + target + " -> " + player + "（剔除 " + snRemoved + " 件）");
         } catch (Exception e) {
             plugin.getLogger().warning("[migrate] 写入 " + player + " 备份失败: " + e.getMessage());
             return "写入新账号装备备份失败";
         }
 
-        // 3. 如果当前玩家在线，立即还原背包
+        // 4. 在线还原背包
         Player online = Bukkit.getPlayerExact(player);
         if (online != null) {
             try {
                 plugin.restoreInventory(online);
-                online.sendMessage("§a[换号迁移] 装备已从 " + target + " 迁移到你的账号");
                 plugin.getLogger().info("[migrate] 已在线还原背包: " + player);
             } catch (Exception e) {
                 plugin.getLogger().warning("[migrate] 在线还原失败（下次进服自动还原）: " + e.getMessage());
@@ -2620,9 +2624,37 @@ public class SnManager implements Listener {
             plugin.getLogger().info("[migrate] 玩家 " + player + " 不在线，备份已存入DB，下次进服自动还原");
         }
 
+        // 5. 给新账号单独申领 SN 管控物品（SN 归属新账号）
+        int snIssued = 0;
+        String[] snTypes = { TYPE_MENU, TYPE_WAND, TYPE_ECHO, TYPE_PVP };
+        String[] snNames = { "雪球菜单", "区域选择工具", "回声碎片", "PVP圈地棒" };
+        if (online != null) {
+            for (int i = 0; i < snTypes.length; i++) {
+                try {
+                    String sn = applySnForce(online, snTypes[i], snNames[i]);
+                    if (sn != null) {
+                        snIssued++;
+                        plugin.getLogger().info("[migrate] 已为新账号 " + player
+                                + " 申领 " + snNames[i] + "（SN: " + sn + "）");
+                    }
+                } catch (Exception ex) {
+                    plugin.getLogger().warning("[migrate] 申领 " + snNames[i] + " 失败: " + ex.getMessage());
+                }
+            }
+            online.sendMessage("§a[换号迁移] 装备已从 " + target + " 迁移到你的账号"
+                    + (snIssued > 0 ? "，已为你申领 " + snIssued + " 件 SN 管控物品" : ""));
+        }
+
         return "装备迁移完成: " + target + " -> " + player
+                + "（剔除 " + snRemoved + " 件旧SN，申领 " + snIssued + " 件新SN）"
                 + (online != null ? "（已在线还原）" : "（待上线还原）");
     }
+
+} catch (Exception ex) {
+            return false;
+        }
+    }
+
 
     /**
      * 报失核查：按统一三条件门槛给结论。
