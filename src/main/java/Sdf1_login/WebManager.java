@@ -8134,6 +8134,14 @@ public class WebManager {
                                 }
                                 plugin.getDb().setMsAccount(playerName, mcUsername, null);
                             }
+                            // ★ 12-01：OAuth 邮箱写入账号 email 字段（当前 email 为空时才写）
+                            try {
+                                Object existingEmail = plugin.getDb().getField(playerName, "email");
+                                if (existingEmail == null || String.valueOf(existingEmail).isEmpty()) {
+                                    plugin.getDb().setField(playerName, "email", mcUsername);
+                                    plugin.getLogger().info("[正版验证] 已将 OAuth 邮箱 " + mcUsername + " 写入玩家 " + playerName + " 账号");
+                                }
+                            } catch (Exception ignored) {}
                             // ★ 记录OAuth登录IP（用于异地登录风控）
                             //   玩家已离线时取不到地址 → 用发起验证时捕获的IP兜底
                             String oauthIP = player.isOnline() ? plugin.getPlayerIP(player) : null;
@@ -8151,6 +8159,7 @@ public class WebManager {
                                         if (alreadyLoggedIn) {
                                             // ★ 玩家已登录 → 不 autoLogin(已登录无需再登), 但补永久标记(未来一小段时间内免密)
                                             // ★ 11-30：候补成功文案模糊化——不说"下次/这次/具体时间"，只说"未来一小段时间内可享受免密登录"，避免玩家找麻烦
+                                            player.sendMessage("§a§l微软绑定成功！§f OAuth 账号: §b" + mcUsername);
                                             player.sendMessage("§a§l正版验证成功！已标记为正版玩家，未来一小段时间内可享受免密登录");
                                          } else {
                                              player.sendMessage("§a§l正版验证成功！欢迎 "+mcUsername+"！(已标记为正版玩家, 自动登录生效)");
