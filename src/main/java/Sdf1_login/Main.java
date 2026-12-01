@@ -10632,9 +10632,15 @@ public class Main extends JavaPlugin
                     p.sendMessage(net.kyori.adventure.text.Component.text("§6§l───────────────────────────────"));
                 } else {
                     // 未登录 → 登录面板：先查当前昵称在 users 表的三凭证，已绑定的方式才可点
-                    java.util.Map<String, String> cred = (getDb() != null)
-                            ? getDb().getPlayerCredentialInfo(msPname)
-                            : java.util.Collections.emptyMap();
+                    if (getDb() == null) {
+                        // ★ 12-01 启动时序兜底：数据库未就绪（刚进服第一秒开 /mslogin）时不出一堆"未绑定"灰按钮，
+                        //   明确提示"数据库初始化中，稍后再试"，避免玩家误以为全没绑定。
+                        getLogger().info("[mslogin菜单] getDb()=null（数据库未就绪）player=" + msPname + " → 提示稍后重试");
+                        p.sendMessage("§c数据库初始化中，请稍后再试（约 1-2 秒后自动就绪）");
+                        p.sendMessage(net.kyori.adventure.text.Component.text("§6§l───────────────────────────────"));
+                        return true;
+                    }
+                    java.util.Map<String, String> cred = getDb().getPlayerCredentialInfo(msPname);
                     boolean ghBound = cred.getOrDefault("gh_account", "").length() > 0;
                     boolean giteeBound = cred.getOrDefault("gitee_account", "").length() > 0;
                     boolean msBound = cred.getOrDefault("ms_account", "").length() > 0;
@@ -10739,7 +10745,8 @@ public class Main extends JavaPlugin
             }
             if (msSub.equals("status")) {
                 if (getDb() == null) {
-                    p.sendMessage("§c数据库未就绪");
+                    getLogger().info("[mslogin-status] getDb()=null（数据库未就绪）player=" + msPname + " → 提示稍后重试");
+                    p.sendMessage("§c数据库初始化中，请稍后再试（约 1-2 秒后自动就绪）");
                     return true;
                 }
                 java.util.Map<String, String> info = getDb().getPlayerCredentialInfo(msPname);
@@ -10775,9 +10782,15 @@ public class Main extends JavaPlugin
                     getLogger().info("[gl-探针] cmdName=gl args.length=" + args.length + " provider=" + provider);
                 } else {
                     // 不带参数 → 菜单：查凭证，已绑定的方式才可点，加 ms
-                    java.util.Map<String, String> cred = (getDb() != null)
-                            ? getDb().getPlayerCredentialInfo(p.getName())
-                            : java.util.Collections.emptyMap();
+                    if (getDb() == null) {
+                        // ★ 12-01 启动时序兜底：数据库未就绪（刚进服第一秒开 /gl）时不出一堆"未绑定"灰按钮，
+                        //   明确提示"数据库初始化中，稍后再试"。
+                        getLogger().info("[gl菜单] getDb()=null（数据库未就绪）player=" + p.getName() + " → 提示稍后重试");
+                        p.sendMessage("§c数据库初始化中，请稍后再试（约 1-2 秒后自动就绪）");
+                        p.sendMessage(net.kyori.adventure.text.Component.text("§6§l───────────────────────────────"));
+                        return true;
+                    }
+                    java.util.Map<String, String> cred = getDb().getPlayerCredentialInfo(p.getName());
                     boolean ghBound = cred.getOrDefault("gh_account", "").length() > 0;
                     boolean giteeBound = cred.getOrDefault("gitee_account", "").length() > 0;
                     boolean msBound = cred.getOrDefault("ms_account", "").length() > 0;
@@ -10815,7 +10828,14 @@ public class Main extends JavaPlugin
             }
             // ★ 11-30 凭证校验：未绑定该 provider → 未登录玩家拦（先手动登录绑定），已登录玩家同样拦（提示换方式）
             boolean credBound = false;
-            if (getDb() != null) {
+            if (getDb() == null) {
+                // ★ 12-01 启动时序兜底：数据库未就绪（刚进服第一秒点 /gl）时不静默，
+                //   提示"数据库初始化中，稍后再试"，避免"点了没反应"。
+                getLogger().info("[gl-拦截] getDb()=null（数据库未就绪）player=" + p.getName() + " provider=" + provider + " → 提示稍后重试");
+                p.sendMessage("§c数据库初始化中，请稍后再试（约 1-2 秒后自动就绪）");
+                return true;
+            }
+            if (true) {
                 java.util.Map<String, String> cred = getDb().getPlayerCredentialInfo(p.getName());
                 if (provider.equals("github")) credBound = !cred.getOrDefault("gh_account", "").isEmpty();
                 else if (provider.equals("gitee")) credBound = !cred.getOrDefault("gitee_account", "").isEmpty();

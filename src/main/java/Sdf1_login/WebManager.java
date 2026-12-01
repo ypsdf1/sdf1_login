@@ -8233,7 +8233,10 @@ public class WebManager {
 
     public void startGitHubAuth(Player player) {
         if (!enabled) {
-            player.sendMessage("§cWeb后端未启用");
+            // ★ 12-01 启动时序根治：enabled 未就绪（loadConfig 未完成）时不再静默，
+            //   明确提示玩家「Web 通信初始化中，请稍后再试」，避免"点了没反应"。
+            plugin.getLogger().info("[GitHub登录-拦截] enabled=false（Web通信未就绪）player=" + player.getName() + " → 提示稍后重试");
+            player.sendMessage("§cWeb 通信初始化中，请稍后再试（约 1-2 秒后自动就绪）");
             return;
         }
         String playerName = player.getName();
@@ -8436,7 +8439,8 @@ public class WebManager {
 
     public void startGiteeAuth(Player player) {
         if (!enabled) {
-            player.sendMessage("§cWeb后端未启用");
+            plugin.getLogger().info("[Gitee登录-拦截] enabled=false（Web通信未就绪）player=" + player.getName() + " → 提示稍后重试");
+            player.sendMessage("§cWeb 通信初始化中，请稍后再试（约 1-2 秒后自动就绪）");
             return;
         }
         String playerName = player.getName();
