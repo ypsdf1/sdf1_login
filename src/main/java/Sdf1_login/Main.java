@@ -9901,10 +9901,13 @@ public class Main extends JavaPlugin
                 return true;
             }
             if (args.length >= 1 && args[0].equalsIgnoreCase("cancel")) {
-                if (!(sender instanceof Player)) { sender.sendMessage("§c仅限玩家使用"); return true; }
-                Player p = (Player) sender;
-                customScreenManager.handleCancelDeny(p);
-                return true;
+                // ★ 控制台不拦截 cancel：落入主 CLI 分支处理删号冷静期取消
+                //   （控制台 /sdf1_login del 发起删号后必须能 /sdf1_login cancel 反悔）
+                if (sender instanceof Player) {
+                    Player p = (Player) sender;
+                    customScreenManager.handleCancelDeny(p);
+                    return true;
+                }
             }
         }
         // ★ 125 续15g：/rules 双通道（CLI + GUI，展示已签协议原文）
