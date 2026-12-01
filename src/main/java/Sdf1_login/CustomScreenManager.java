@@ -311,7 +311,7 @@ public class CustomScreenManager implements Listener {
      * 死循环弹窗：关闭即重弹，必须表态（签收或拒签）。
      */
     private void showBedrockSign(Player p, String pendingFile, String ackFileName, String content, ActionConfig actions) {
-        PendingSign ps = new PendingSign(pendingFile, ackFileName, content, actions, pendingFile.contains(NOTIFICATION_DIR));
+        PendingSign ps = new PendingSign(pendingFile, ackFileName, content, actions, actions.fromJsonBlock);
         pendingSigs.put(p.getUniqueId(), ps);
 
         // ══ 125 续15 修复 Bug1（基岩版按钮无效）：标题用纯 ASCII "AGREEMENT_SIGN" ══
@@ -916,7 +916,7 @@ public class CustomScreenManager implements Listener {
      * 死循环：未表态前每次上线都重新弹。
      */
     private void showCustomScreen(Player p, String pendingFile, String ackFileName, String content, ActionConfig actions) {
-        PendingSign ps = new PendingSign(pendingFile, ackFileName, content, actions, pendingFile.contains(NOTIFICATION_DIR));
+        PendingSign ps = new PendingSign(pendingFile, ackFileName, content, actions, actions.fromJsonBlock);
         pendingSigs.put(p.getUniqueId(), ps);
 
         try {
@@ -1629,6 +1629,10 @@ public class CustomScreenManager implements Listener {
         if (m.find()) {
             String json = m.group(1);
             parseJsonConfig(json, config);
+            // ★ 12-01 复发根治：命中内嵌 json 块（哪怕块为空 {} / deny 缺失 / deny 空），
+            //   就标记来源为 JSON 块——executeDenyAction 据此跳过 action.json 重读，
+            //   deny 为空时走"拒签落盘不处置"，绝不被 用户协议/action.json 的 del 覆盖。
+            config.fromJsonBlock = true;
         } else {
             // 用户协议场景：从 action.json 文件读取
             // ★ 125 续10：修复「action.json 读取失败静默吞异常 → deny 值始终是默认 kick（不删 DB）」
@@ -1895,5 +1899,10 @@ public class CustomScreenManager implements Listener {
     static class ActionConfig {
         String acceptAction = "";
         String denyAction = "kick";
+        // ★ 12-01 复发根治：标记 deny 动作是否来自「内容内嵌 ```json 动作块」。
+        //   true = 配置来自 markdown 内嵌 json 块（哪怕块为空 {} / deny 键缺失 / deny 值空），
+        //         executeDenyAction 必须信任此源，绝不重读 用户协议/action.json 覆盖。
+        //   false = 来自 用户协议/action.json 文件（或默认 kick），允许入口重读刷新。
+        boolean fromJsonBlock = false;
     }
 }
