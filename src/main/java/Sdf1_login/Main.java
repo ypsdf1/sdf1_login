@@ -10628,6 +10628,8 @@ public class Main extends JavaPlugin
                     p.sendMessage(loginClickableAction("✂", "解绑 Gitee", "/mslogin unbind-gitee"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
                     p.sendMessage(loginClickableAction("🔍", "查看当前绑定", "/mslogin status"));
+                    p.sendMessage(net.kyori.adventure.text.Component.empty());
+                    p.sendMessage(loginClickableAction("🎒", "一键还原背包", "/mslogin restore"));
                     p.sendMessage(net.kyori.adventure.text.Component.text("§7提示: 绑定后换设备，点下方「登录」即可一键还原装备。"));
                     p.sendMessage(net.kyori.adventure.text.Component.text("§6§l───────────────────────────────"));
                 } else {
@@ -10758,7 +10760,18 @@ public class Main extends JavaPlugin
                 p.sendMessage("§6§l======================");
                 return true;
             }
-            p.sendMessage("§c未知子命令: " + msSub + "，可用: bind / unbind / status");
+            if (msSub.equals("restore")) {
+                // ★ 12-01：一键还原背包——从 inventory_backups 表读当前玩家最新备份，立即还原到身上
+                if (!loggedIn.contains(msPname)) {
+                    p.sendMessage("§c请先登录，再还原背包");
+                    return true;
+                }
+                getLogger().info("[mslogin-restore] 玩家 " + msPname + " 发起一键还原背包");
+                restoreInventory(p);
+                p.sendMessage("§a§l一键还原背包完成§r §f您的装备已从备份恢复。若背包为空说明没有备份记录。");
+                return true;
+            }
+            p.sendMessage("§c未知子命令: " + msSub + "，可用: bind / unbind / status / restore");
             return true;
         }
 
