@@ -11123,8 +11123,8 @@ public class Main extends JavaPlugin
                     getDb().setGhAccount(msPname, "", "");
                     p.sendMessage("§a已解绑 GitHub 凭证（gh_account / gh_email 已清空）");
                 } else if (msTarget.equals("gitee")) {
-                    getDb().setGhAccount(msPname, "", "");
-                    p.sendMessage("§a已解绑 Gitee 凭证（gh_account / gh_email 已清空）");
+                    getDb().setGiteeAccount(msPname, "", "");
+                    p.sendMessage("§a已解绑 Gitee 凭证（gitee_account / gitee_email 已清空）");
                 } else {
                     p.sendMessage("§c未知解绑目标: " + msTarget + "，请选 ms / github / gitee");
                     return true;
