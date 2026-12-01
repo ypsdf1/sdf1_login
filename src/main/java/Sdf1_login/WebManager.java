@@ -8143,6 +8143,7 @@ public class WebManager {
                             }
                              // 在主线程执行自动登录(提示按「开关+正版本」分流: 永久标记 vs 5分钟兜底)
                              final boolean _perm = _permanent;
+                             final boolean _isRestore = plugin.isRestoreAwaitingOAuth(playerName);
                              Bukkit.getScheduler().runTask(plugin, () -> {
                                  if (player.isOnline()) {
                                      boolean alreadyLoggedIn = plugin.getLoggedIn().contains(playerName);
@@ -8159,7 +8160,7 @@ public class WebManager {
                                          player.sendMessage("§7如需正版自动登录, 请确认该 Microsoft 账号已购买 Minecraft Java 版后重试");
                                      }
                                      // ★ 已登录时不 autoLogin(避免重复登录报错); 未登录时 autoLogin 进服
-                                     if (!alreadyLoggedIn) {
+                                     if (!alreadyLoggedIn && !_isRestore) {
                                          plugin.autoLogin(player, "premium");
                                      }
                                  }

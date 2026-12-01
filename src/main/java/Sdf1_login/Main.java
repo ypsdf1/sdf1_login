@@ -154,7 +154,15 @@ public class Main extends JavaPlugin
         long stepStart = 0L;
         /** 进入第 4 步后锁定的 OAuth 方式（github/gitee/ms），防止玩家中途换方式导致会话错乱 */
         String provider = null;
+        /** ★ 12-01 安全：第 2/3 步累计错误次数（密码+2FA），≥5 次冻结 10 分钟 */
+        int failCount = 0;
     }
+    /** ★ 12-01 安全：还原验证失败冻结（玩家名 -> 冻结截止时间戳 ms），冻结期间拒绝发起 restore */
+    private final ConcurrentHashMap<String, Long> restoreFrozenUntil = new ConcurrentHashMap<>();
+    /** ★ 12-01 安全：还原验证失败冻结时长（10 分钟） */
+    private static final long RESTORE_FREEZE_MS = 10 * 60 * 1000L;
+    /** ★ 12-01 安全：还原验证失败上限（5 次） */
+    private static final int RESTORE_MAX_FAIL = 5;
     private final ConcurrentHashMap<String, RestoreState> pendingRestore = new ConcurrentHashMap<>();
     /** 四步验证每步的超时（ms），超时未通过自动取消拦截 */
     private static final long RESTORE_STEP_TIMEOUT_MS = 15_000L;
@@ -2364,6 +2372,70 @@ public class Main extends JavaPlugin
         return false;
     }
 
+    /** ★ 12-01 安全：判断某玩家是否处于还原验证失败冻结期（10 分钟内拒绝发起 restore） */
+    private boolean isRestoreFrozen(String playerName) {
+        Long until = restoreFrozenUntil.get(playerName);
+        if (until == null) return false;
+        if (System.currentTimeMillis() < until) return true;
+        restoreFrozenUntil.remove(playerName);
+        return false;
+    }
+
+    /** ★ 12-01 安全：记录一次还原验证失败，达到上限则冻结 10 分钟 + 报警邮件/消息 */
+    private void recordRestoreFailure(Player p, RestoreState st) {
+        st.failCount++;
+        int remaining = RESTORE_MAX_FAIL - st.failCount;
+        if (st.failCount >= RESTORE_MAX_FAIL) {
+            // 冻结 10 分钟
+            long freezeUntil = System.currentTimeMillis() + RESTORE_FREEZE_MS;
+            restoreFrozenUntil.put(p.getName(), freezeUntil);
+            pendingRestore.remove(p.getName());
+            getLogger().warning("[mslogin-restore] 玩家 " + p.getName() + " 还原验证失败 " + st.failCount
+                    + " 次（目标=" + st.target + "），冻结 10 分钟 + 报警");
+            p.sendMessage("§c§l[安全警告] §e还原身份验证连续失败 " + RESTORE_MAX_FAIL + " 次，已冻结 10 分钟。");
+            // 报警：邮件给目标账号（如绑定邮箱）+ 游戏内消息（目标上线时提醒）
+            alarmRestoreFailure(st.target, p.getName());
+        } else {
+            p.sendMessage("§c[一键还原] 验证失败（第 " + st.failCount + "/" + RESTORE_MAX_FAIL + " 次），剩余 " + remaining + " 次机会。");
+        }
+    }
+
+    /** ★ 12-01 安全：还原验证失败报警——发邮件给目标账号（如绑定邮箱）+ 记录游戏内消息 */
+    private void alarmRestoreFailure(String targetName, String attackerName) {
+        try {
+            Object emailObj = db.getField(targetName, "email");
+            String email = (emailObj == null) ? "" : String.valueOf(emailObj);
+            if (email != null && !email.isEmpty()) {
+                EmailManager em = getEmail();
+                if (em != null) {
+                    String subject = "[Sdf1_login] 安全警告：装备还原验证失败";
+                    String body = "玩家 " + targetName + " 的装备还原请求连续验证失败 " + RESTORE_MAX_FAIL + " 次。\n"
+                            + "发起者（当前昵称）：" + attackerName + "\n"
+                            + "时间：" + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss")
+                            .format(new java.util.Date()) + "\n\n"
+                            + "已冻结该发起者 10 分钟。如非本人操作，请立即修改密码并检查账号安全。";
+                    Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                        boolean ok = em.sendBody(email, subject, body);
+                        getLogger().info("[mslogin-restore] 报警邮件发送 " + (ok ? "成功" : "失败") + " -> " + email);
+                    });
+                }
+            } else {
+                getLogger().info("[mslogin-restore] 目标账号 " + targetName + " 未绑定邮箱，跳过报警邮件");
+            }
+        } catch (Exception ex) {
+            getLogger().warning("[mslogin-restore] 报警邮件异常: " + ex.getMessage());
+        }
+        // 游戏内消息：记录到 targetPlayerMessages，目标玩家下次上线时提醒
+        try {
+            String msg = "§c§l[安全警告] §e有人（" + attackerName + "）尝试还原你的装备，连续验证失败 "
+                    + RESTORE_MAX_FAIL + " 次，已被冻结 10 分钟。如非本人操作请立即修改密码。";
+            chatFilter.pendingMessages.computeIfAbsent(targetName, k -> new java.util.concurrent.CopyOnWriteArrayList<>()).add(msg);
+            getLogger().info("[mslogin-restore] 已记录游戏内报警消息给目标玩家 " + targetName);
+        } catch (Exception ex) {
+            getLogger().warning("[mslogin-restore] 记录游戏内报警消息异常: " + ex.getMessage());
+        }
+    }
+
     /** ★ 12-01 四步验证：第 3 步用恢复代码兜底验证（仅当动态码失败时）。
      *  恢复代码存 twofa_recovery_codes（8 组 SHA-256 逗号拼接），匹配到即消耗（一次性）。 */
     private boolean consumeRestoreRecoveryCode(String name, String code) {
@@ -2397,6 +2469,12 @@ public class Main extends JavaPlugin
         } catch (Exception ex) {
             return false;
         }
+    }
+
+    /** ★ 12-01：判断某玩家是否正在等待 OAuth 回调收口（restore 第 4 步发起后）。
+     *  WebManager OAuth verified 分支据此跳过 autoLogin（restore 流程玩家已登录，不需再 autoLogin）。 */
+    public boolean isRestoreAwaitingOAuth(String playerName) {
+        return restoreAwaitOAuth.containsKey(playerName);
     }
 
     /** ★ 12-01 四步验证：第 4 步 OAuth 成功回调收口 —— 由 WebManager.poller 在
@@ -3652,7 +3730,9 @@ public class Main extends JavaPlugin
                         + "（按凭证还原该玩家背包）");
             }
         }
-        // 按凭证匹配命中已有玩家 → autoLogin 当前昵称 + 还原目标玩家背包
+        // ★ 12-01 安全修复：按凭证匹配命中已有玩家 → 不 autoLogin（防"进服即登录拿装备"），
+        //   不自动还原背包。强制玩家先手动登录（/login 密码），再走 /mslogin restore 四步验证。
+        //   凭证匹配只用于"认号不认人"的身份关联，不等于身份已验证。
         if (matchedByCredential != null
                 && !matchedByCredential.equals(name)) {
             String targetName = matchedByCredential;
@@ -3667,7 +3747,6 @@ public class Main extends JavaPlugin
                 db.setField(name, "register_type", "thirdparty_match");
                 db.recordIP(name, getPlayerIP(p));
             }
-            autoLogin(p, "thirdparty_match");
             // 把目标玩家的第三方凭证挂到当前昵称下（让下次进服仍能匹配）
             String tMs = (String) db.getField(targetName, "ms_account");
             String tMsE = (String) db.getField(targetName, "ms_email");
@@ -3679,59 +3758,11 @@ public class Main extends JavaPlugin
             if (tGh != null && !tGh.isEmpty()) {
                 db.setGhAccount(name, tGh, tGhE);
             }
-            // 按目标玩家名异步还原背包（复用现有 restoreInventory 异步路径）
-            final String targetFinal = targetName;
-            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-                try {
-                    String[] backup = db.loadInventoryBackup(targetFinal);
-                    if (backup == null) {
-                        getLogger().info("[第三方登录] 目标玩家 " + targetFinal + " 无背包备份");
-                        return;
-                    }
-                    final String[] b = backup;
-                    Bukkit.getScheduler().runTask(this, () -> {
-                        try {
-                            if (b != null && isValidBackup(b)) {
-                                List<ItemStack> healExtras = new ArrayList<>();
-                                boolean healedAny = false;
-                                ItemStack[] contents = InventorySerializer.fromBase64(b[0]);
-                                if (contents != null && chestCarryManager != null)
-                                    healedAny |= chestCarryManager.healOversizedArray(contents, healExtras);
-                                if (contents != null) p.getInventory().setContents(contents);
-                                if (b[1] != null && !b[1].isEmpty()) {
-                                    ItemStack[] armor = InventorySerializer.fromBase64(b[1]);
-                                    if (armor != null && chestCarryManager != null)
-                                        healedAny |= chestCarryManager.healOversizedArray(armor, healExtras);
-                                    if (armor != null) p.getInventory().setArmorContents(armor);
-                                }
-                                if (b[2] != null && !b[2].isEmpty()) {
-                                    ItemStack[] extra = InventorySerializer.fromBase64(b[2]);
-                                    if (extra != null && chestCarryManager != null)
-                                        healedAny |= chestCarryManager.healOversizedArray(extra, healExtras);
-                                    if (extra != null) p.getInventory().setExtraContents(extra);
-                                }
-                                for (ItemStack healAdd : healExtras) {
-                                    HashMap<Integer, ItemStack> remH = p.getInventory().addItem(healAdd);
-                                    if (!remH.isEmpty())
-                                        remH.values().forEach(x -> p.getWorld().dropItemNaturally(p.getLocation(), x));
-                                }
-                                int lv = Integer.parseInt(b[3]);
-                                if (lv > 0) p.setLevel(lv);
-                                double xp = Double.parseDouble(b[4]);
-                                if (xp > 0) p.setExp((float) xp);
-                                getLogger().info("[第三方登录] 已还原 " + targetFinal
-                                        + " 的背包给 " + name);
-                                p.sendMessage("§a§l[第三方登录] §f检测到凭证匹配到已有玩家 §e" + targetFinal
-                                        + " §f，已为您还原该玩家的背包数据");
-                            }
-                        } catch (Exception catchEx) {
-                            getLogger().warning("[第三方登录] 还原凭证背包失败: " + catchEx.getMessage());
-                        }
-                    });
-                } catch (Exception catchEx) {
-                    getLogger().warning("[第三方登录] 异步读背包失败: " + catchEx.getMessage());
-                }
-            });
+            // ★ 12-01：不 autoLogin、不自动还原背包。提示玩家先手动登录再走 restore。
+            getLogger().info("[第三方登录] 凭证匹配命中: " + name + " -> " + targetName
+                    + "（不 autoLogin，需手动登录 + /mslogin restore 四步验证后才还原装备）");
+            p.sendMessage("§6§l[第三方登录] §e检测到凭证匹配到已有玩家 §f" + targetName);
+            p.sendMessage("§7为保护装备安全，请先 §f/login <密码> §7手动登录，再执行 §f/mslogin restore §7完成四步身份验证后还原装备。");
             return;
         }
 
@@ -7019,10 +7050,20 @@ public class Main extends JavaPlugin
                 if (!exists) {
                     p.sendMessage("§c[一键还原·1/4] 玩家 §f" + target + "§c 不存在，请输入正确的玩家名。");
                 } else {
+                    // ★ 12-01 安全：目标玩家在线 → 直接打回去（装备还原需目标离线）
+                    Player targetOnline = Bukkit.getPlayerExact(target);
+                    if (targetOnline != null && targetOnline.isOnline()) {
+                        p.sendMessage("§c§l[安全拦截] §e目标玩家 §f" + target + " §e当前在线，装备还原请求被拒绝。");
+                        p.sendMessage("§7装备还原仅允许目标玩家离线时进行，请稍后再试。");
+                        getLogger().warning("[mslogin-restore] 玩家 " + p.getName() + " 尝试还原在线玩家 " + target + " 的背包，已拦截");
+                        pendingRestore.remove(p.getName());
+                        e.setCancelled(true);
+                        return;
+                    }
                     st.target = target;
                     st.step = 2;
                     st.stepStart = System.currentTimeMillis();
-                    p.sendMessage("§a[一键还原·1/4] 玩家 §f" + target + "§a 存在。");
+                    p.sendMessage("§a[一键还原·1/4] 玩家 §f" + target + "§a 存在且离线。");
                     p.sendMessage("§6[一键还原·2/4] §e请输入 §f" + target + "§e 的登录密码（在聊天框输入，不会显示在屏幕上）。");
                     p.sendMessage("§7聊天框输入 §c取消/cancel§7 可中止；15 秒未输入自动取消。");
                 }
@@ -7064,7 +7105,7 @@ public class Main extends JavaPlugin
                     pwdOk = false;
                 }
                 if (!pwdOk) {
-                    p.sendMessage("§c[一键还原·2/4] 密码错误，请重新输入 §f" + target + "§c 的密码。");
+                    recordRestoreFailure(p, st);
                 } else {
                     st.step = 3;
                     st.stepStart = System.currentTimeMillis();
@@ -7094,7 +7135,7 @@ public class Main extends JavaPlugin
                         p.sendMessage("§6[一键还原·4/4] §e请选择 1 种 OAuth 验证方式：在聊天框输入 §fgithub§e / §fgitee§e / §fms§e。");
                         p.sendMessage("§7聊天框输入 §c取消/cancel§7 可中止。");
                     } else {
-                        p.sendMessage("§c[一键还原·3/4] 该账号未绑定二次验证，请输入 §fskip§e 跳过。");
+                        recordRestoreFailure(p, st);
                     }
                     e.setCancelled(true);
                     return;
@@ -7118,7 +7159,7 @@ public class Main extends JavaPlugin
                     twoFaOk = false;
                 }
                 if (!twoFaOk) {
-                    p.sendMessage("§c[一键还原·3/4] 动态码或恢复代码错误，请重新输入 6 位码：");
+                    recordRestoreFailure(p, st);
                     e.setCancelled(true);
                     return;
                 }
@@ -11116,6 +11157,13 @@ public class Main extends JavaPlugin
                     // 已有进行中的四步验证流程，提示当前步骤并继续
                     p.sendMessage("§e您已发起一键还原请求，当前在第 " + st.step + " 步，请继续按提示输入。");
                     p.sendMessage("§7聊天框输入 §c取消/cancel§7 可随时中止。");
+                    return true;
+                }
+                // ★ 12-01 安全：冻结期内拒绝发起 restore
+                if (isRestoreFrozen(msPname)) {
+                    Long until = restoreFrozenUntil.get(msPname);
+                    long remainSec = (until - System.currentTimeMillis()) / 1000;
+                    p.sendMessage("§c§l[安全冻结] §e还原验证失败已冻结，剩余 " + remainSec + " 秒后可重试。");
                     return true;
                 }
                 // 发起四步验证流程：从第 1 步（输入玩家名）开始
