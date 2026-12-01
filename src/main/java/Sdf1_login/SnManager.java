@@ -2555,6 +2555,20 @@ public class SnManager implements Listener {
      * 解析出 target 后，读 inventory_backups 表中 target 的最新备份，
      * 写入 player 的 inventory_backups 表。如果 player 在线，立即还原背包。</p>
      */
+    /** 判断 ItemStack 是否带 SN 管控 PDC（sdf1_sn） */
+    private boolean hasSnPdc(ItemStack is) {
+        if (is == null || !is.hasItemMeta()) return false;
+        try {
+            org.bukkit.inventory.meta.ItemMeta meta = is.getItemMeta();
+            org.bukkit.persistence.PersistentDataContainer pdc =
+                    meta.getPersistentDataContainer();
+            NamespacedKey snKey = new NamespacedKey(plugin, PDC_SN);
+            return pdc.has(snKey);
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
     private String doMigrateInventory(String player, String reason) {
         if (player == null || player.isEmpty()) {
             plugin.getLogger().warning("[migrate] 拒绝: player 为空");
@@ -2587,12 +2601,51 @@ public class SnManager implements Listener {
             return "目标玩家 " + target + " 暂无装备备份";
         }
 
-        // 2. 备份原样复制（SN 物品归属旧账号，搬到新账号会被 SN 系统拒/标记非法；
-        //    步骤 5 给新账号单独申领 4 类 SN 物品，新 SN 归属新账号）
+        // 2. 剔除旧账号的 SN 管控物品（雪球菜单/圈地棒/回声碎片/PVP工具）
+        //    SN 归属旧账号，搬到新账号会被 SN 系统拒/标记非法。剔除后步骤 5 给新账号单独申领。
         String contentsB64 = backup[0];
         String armorB64 = backup.length > 1 ? backup[1] : "";
         String extraB64 = backup.length > 2 ? backup[2] : "";
-        int snRemoved = 0;  // 不再剔除，原样复制；SN 归属不匹配由 SN 系统自动处理
+        int snRemoved = 0;
+        try {
+            ItemStack[] contents = InventorySerializer.fromBase64(backup[0]);
+            if (contents != null) {
+                for (int idx = 0; idx < contents.length; idx++) {
+                    if (contents[idx] != null && hasSnPdc(contents[idx])) {
+                        contents[idx] = null;
+                        snRemoved++;
+                    }
+                }
+                contentsB64 = InventorySerializer.toBase64(contents);
+            }
+            if (armorB64 != null && !armorB64.isEmpty()) {
+                ItemStack[] armor = InventorySerializer.fromBase64(armorB64);
+                if (armor != null) {
+                    for (int idx = 0; idx < armor.length; idx++) {
+                        if (armor[idx] != null && hasSnPdc(armor[idx])) { armor[idx] = null; snRemoved++; }
+                    }
+                    armorB64 = InventorySerializer.toBase64(armor);
+                }
+            }
+            if (extraB64 != null && !extraB64.isEmpty()) {
+                ItemStack[] extra = InventorySerializer.fromBase64(extraB64);
+                if (extra != null) {
+                    for (int idx = 0; idx < extra.length; idx++) {
+                        if (extra[idx] != null && hasSnPdc(extra[idx])) { extra[idx] = null; snRemoved++; }
+                    }
+                    extraB64 = InventorySerializer.toBase64(extra);
+                }
+            }
+            if (snRemoved > 0) {
+                plugin.getLogger().info("[migrate] 已剔除 " + snRemoved
+                        + " 件 SN 管控物品（归属旧账号 " + target + "，不能搬到 " + player + "）");
+            }
+        } catch (Exception ex) {
+            plugin.getLogger().warning("[migrate] SN 剔除解析备份失败，原样迁移: " + ex.getMessage());
+            contentsB64 = backup[0];
+            armorB64 = backup.length > 1 ? backup[1] : "";
+            extraB64 = backup.length > 2 ? backup[2] : "";
+        }
 
         // 3. 写入当前玩家的备份（已剔除 SN 物品）
         try {
@@ -2650,10 +2703,6 @@ public class SnManager implements Listener {
                 + (online != null ? "（已在线还原）" : "（待上线还原）");
     }
 
-} catch (Exception ex) {
-            return false;
-        }
-    }
 
 
     /**
