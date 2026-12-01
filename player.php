@@ -5813,7 +5813,40 @@ async function clearAllMemberPerms(landName, targetPlayer) {
                 html += '</table></div>';
             }
             html += '</div>';
+
+            // ★ 换号迁移面板
+            html += '<div class="card" style="margin-top:16px">' +
+                '<h2>🔄 换号迁移</h2>' +
+                '<p style="color:var(--dim);font-size:13px;margin-bottom:12px">' +
+                '认号(UUID)不认人。换了账号后服务器不认识你，装备不会自动给。' +
+                '通过旧账号密码 + OAuth 验证，可以把旧账号的装备迁移到新账号。' +
+                '</p>' +
+
+                // OAuth 绑定状态
+                '<div style="margin-bottom:16px">' +
+                '<h3 style="font-size:14px;margin-bottom:8px">🔗 我的 OAuth 绑定</h3>' +
+                '<div id="migBindings"><p style="color:var(--dim);font-size:13px">加载中...</p></div>' +
+                '</div>' +
+
+                // 迁移操作
+                '<h3 style="font-size:14px;margin-bottom:8px">⚡ 发起迁移</h3>' +
+                '<div style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;align-items:end">' +
+                '<div><label style="font-size:12px;color:var(--dim);display:block;margin-bottom:4px">原目标玩家名</label>' +
+                '<input id="migTarget" type="text" placeholder="如 Steve" maxlength="32" style="width:100%"></div>' +
+                '<div><label style="font-size:12px;color:var(--dim);display:block;margin-bottom:4px">该账号密码</label>' +
+                '<input id="migPwd" type="password" placeholder="该账号的密码" maxlength="128" style="width:100%"></div>' +
+                '<div><label style="font-size:12px;color:var(--dim);display:block;margin-bottom:4px">OAuth 类型</label>' +
+                '<select id="migProvider" style="width:100%">' +
+                '<option value="github">GitHub</option>' +
+                '<option value="gitee">Gitee</option>' +
+                '<option value="ms">Microsoft</option></select></div>' +
+                '<button class="btn btn-primary" onclick="migStart()">🔐 验证并迁移</button>' +
+                '</div>' +
+                '<div id="migStatus" style="margin-top:12px;display:none"></div>' +
+                '</div>';
+
             el.innerHTML = html;
+            loadMigBindings();
         } catch (e) {
             el.innerHTML = '<div class="card"><p style="color:var(--red)">加载失败: ' + escHtml(e.message) + '</p></div>';
         }
@@ -5861,6 +5894,131 @@ async function clearAllMemberPerms(landName, targetPlayer) {
         snState.view = 'list';
         snState.sn = '';
         renderSn(document.getElementById('content'));
+    }
+
+    // ============================================================
+    // ★ 换号迁移 + OAuth 绑定管理
+    // ============================================================
+    async function loadMigBindings() {
+        const el = document.getElementById('migBindings');
+        if (!el) return;
+        try {
+            const r = await api('migrate.php', { action: 'bindings' });
+            if (!r.success) { el.innerHTML = '<p style="color:var(--red)">查询失败</p>'; return; }
+            const d = r.data || {};
+            let html = '<table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:12px">';
+            const rows = [
+                ['GitHub', d.github, 'gh'],
+                ['Gitee', d.gitee, 'gitee'],
+                ['Microsoft', d.ms, 'ms'],
+            ];
+            for (const [label, info, key] of rows) {
+                const bound = info.bound;
+                html += '<tr style="border-top:1px solid var(--border)">' +
+                    '<td style="padding:6px;font-weight:600">' + label + '</td>' +
+                    '<td style="padding:6px">' +
+                    (bound
+                        ? '<span style="color:var(--green)">✅ ' + escHtml(info.account || '') + '</span>'
+                        : '<span style="color:var(--dim)">未绑定</span>') +
+                    '</td>' +
+                    '<td style="padding:6px;text-align:right;white-space:nowrap">' +
+                    (bound
+                        ? '<button class="btn btn-dim" style="font-size:11px;padding:2px 8px" onclick="migUnbind(\'' + key + '\')">解绑</button>'
+                        : '<button class="btn btn-primary" style="font-size:11px;padding:2px 8px" onclick="migRebind(\'' + key + '\')">绑定</button>') +
+                    '</td></tr>';
+            }
+            html += '</table>';
+            el.innerHTML = html;
+        } catch (e) {
+            el.innerHTML = '<p style="color:var(--red)">加载失败: ' + escHtml(e.message) + '</p>';
+        }
+    }
+
+    async function migRebind(provider) {
+        const pwd = prompt('请输入当前账号密码以验证身份：');
+        if (pwd === null || pwd === '') return;
+        try {
+            const r = await api('migrate.php', { action: 'rebind', provider, password: pwd });
+            if (!r.success) { showToast(r.message || '操作失败', 'error'); return; }
+            const d = r.data || {};
+            window.open(d.auth_url, '_blank');
+            showToast('已打开授权页，完成后刷新此页面查看绑定状态', 'success');
+        } catch (e) { showToast('操作失败: ' + e.message, 'error'); }
+    }
+
+    async function migUnbind(provider) {
+        const pwd = prompt('请输入当前账号密码以确认解绑：');
+        if (pwd === null || pwd === '') return;
+        if (!await glassConfirm('确认解除 ' + provider.toUpperCase() + ' 绑定？解绑后该账号将无法通过 ' + provider.toUpperCase() + ' 验证身份。')) return;
+        try {
+            const r = await api('migrate.php', { action: 'unbind', provider, password: pwd });
+            if (!r.success) { showToast(r.message || '解绑失败', 'error'); return; }
+            showToast(r.message || '已解绑', 'success');
+            loadMigBindings();
+        } catch (e) { showToast('操作失败: ' + e.message, 'error'); }
+    }
+
+    async function migStart() {
+        const target = (document.getElementById('migTarget') || {}).value || '';
+        const pwd = (document.getElementById('migPwd') || {}).value || '';
+        const provider = (document.getElementById('migProvider') || {}).value || 'github';
+        const statusEl = document.getElementById('migStatus');
+        if (!target.trim() || !pwd) {
+            if (statusEl) { statusEl.style.display = 'block'; statusEl.innerHTML = '<p style="color:var(--red)">请输入目标玩家名和密码</p>'; }
+            return;
+        }
+        if (statusEl) {
+            statusEl.style.display = 'block';
+            statusEl.innerHTML = '<p style="color:var(--dim)">⏳ 正在验证密码...</p>';
+        }
+        try {
+            const r = await api('migrate.php', {
+                action: 'start',
+                target_player: target.trim(),
+                target_password: pwd,
+                provider: provider
+            });
+            if (!r.success) {
+                statusEl.innerHTML = '<p style="color:var(--red)">❌ ' + escHtml(r.message || '验证失败') + '</p>' +
+                    '<button class="btn" style="margin-top:8px" onclick="document.getElementById(\'migStatus\').style.display=\'none\'">关闭</button>';
+                return;
+            }
+            const d = r.data || {};
+            statusEl.innerHTML =
+                '<p style="color:var(--yellow)">🔐 密码验证通过！请在新标签页完成 ' +
+                d.provider.toUpperCase() + ' 授权：</p>' +
+                '<a href="' + escHtml(d.auth_url) + '" target="_blank" class="btn btn-primary" style="display:inline-block;margin:8px 0">' +
+                '打开 ' + d.provider.toUpperCase() + ' 授权页 →</a>' +
+                '<p style="color:var(--dim);font-size:13px">授权完成后点击下方按钮检查迁移状态...</p>' +
+                '<button class="btn btn-dim" style="margin-top:8px" onclick="migPoll(\'' + d.session_id + '\')">✅ 检查授权状态</button>' +
+                '<div id="migPollStatus"></div>';
+        } catch (e) {
+            statusEl.innerHTML = '<p style="color:var(--red)">❌ 请求失败: ' + escHtml(e.message) + '</p>';
+        }
+    }
+
+    async function migPoll(sessionId) {
+        const pollEl = document.getElementById('migPollStatus');
+        if (!pollEl) return;
+        pollEl.innerHTML = '<p style="color:var(--dim);margin-top:8px">⏳ 检查中...</p>';
+        try {
+            const r = await api('migrate.php', { action: 'check', session_id: sessionId });
+            if (!r.success) {
+                pollEl.innerHTML = '<p style="color:var(--red)">❌ ' + escHtml(r.message || '检查失败') + '</p>';
+                return;
+            }
+            const d = r.data || {};
+            if (d.status === 'migrated') {
+                pollEl.innerHTML = '<p style="color:var(--green)">✅ 装备迁移完成！旧账号装备已复制到你账号下，在线时自动还原。</p>';
+            } else if (d.status === 'pending') {
+                pollEl.innerHTML = '<p style="color:var(--yellow)">⏳ ' + escHtml(r.message || '授权中...') + '</p>' +
+                    '<button class="btn btn-dim" style="margin-top:8px" onclick="migPoll(\'' + sessionId + '\')">🔄 再次检查</button>';
+            } else {
+                pollEl.innerHTML = '<p style="color:var(--red)">❌ ' + escHtml(r.message || '未知状态') + '</p>';
+            }
+        } catch (e) {
+            pollEl.innerHTML = '<p style="color:var(--red)">❌ 检查失败: ' + escHtml(e.message) + '</p>';
+        }
     }
 
     async function renderSnDetail(el, sn) {

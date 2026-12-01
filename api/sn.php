@@ -901,6 +901,16 @@ function snCustodyEval($db, $row, $player) {
     $since = ($inBody || $inOwnChest) ? 0 : $det;
     $held = $since > 0 ? max(0, snNow() - $since) : 0;
     $detachedOk = (!$inBody && !$inOwnChest) && $since > 0 && $held > 43200;
+
+    // ★ trash 特殊放行：Java 端 lost_timeout 已标记 lost_state='timeout'，
+    //   说明 12h 已超，PHP 端直接信任该标记（解决 detached_at 同步延迟导致 PHP 端卡住的问题）
+    $lostState = isset($row['lost_state']) ? (string)$row['lost_state'] : '';
+    if ($lt === 'trash' && $lostState === 'timeout' && !$inBody) {
+        $detachedOk = true;
+        $since = $since > 0 ? $since : (isset($row['last_seen']) ? (int)$row['last_seen'] : 0);
+        $held = $since > 0 ? max(0, snNow() - $since) : 43200; // 至少显示 12h
+    }
+
     $pass = (!$inBody && !$inOwnChest && $detachedOk);
 
     $heldText = ($inBody || $inOwnChest)
