@@ -2776,6 +2776,27 @@ if ($currentVersion !== $BUILD_VERSION) {
             <div style="font-size:14px;font-weight:600;margin-bottom:8px">🔗 第三方 OAuth 绑定</div>
             <div id="acctOauthBindings" style="font-size:13px;color:var(--dim)">加载中...</div>
         </div>`;
+        // ★ 换号迁移（跟账号身份相关，放账号安全 tab，不放 SN tab）
+        html += `<div style="margin-top:16px;border-top:1px solid var(--border);padding-top:16px">
+            <div style="font-size:14px;font-weight:600;margin-bottom:8px">🔄 换号迁移</div>
+            <p style="color:var(--dim);font-size:12px;margin-bottom:10px;line-height:1.6">
+                认号(UUID)不认人。换了账号后服务器不认识你，装备不会自动给。
+                通过旧账号密码 + OAuth 验证，可以把旧账号的装备迁移到新账号。
+            </p>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;align-items:end">
+                <div><label style="font-size:12px;color:var(--dim);display:block;margin-bottom:4px">原目标玩家名</label>
+                <input id="migTarget" type="text" placeholder="如 Steve" maxlength="32" style="width:100%"></div>
+                <div><label style="font-size:12px;color:var(--dim);display:block;margin-bottom:4px">该账号密码</label>
+                <input id="migPwd" type="password" placeholder="该账号的密码" maxlength="128" style="width:100%"></div>
+                <div><label style="font-size:12px;color:var(--dim);display:block;margin-bottom:4px">OAuth 类型</label>
+                <select id="migProvider" style="width:100%">
+                <option value="github">GitHub</option>
+                <option value="gitee">Gitee</option>
+                <option value="ms">Microsoft</option></select></div>
+                <button class="btn btn-primary" onclick="migStart()">🔐 验证并迁移</button>
+            </div>
+            <div id="migStatus" style="margin-top:12px;display:none"></div>
+        </div>`;
         // 异步加载 OAuth 绑定状态
         loadAcctOauthBindings();
         return html;
@@ -5821,40 +5842,7 @@ async function clearAllMemberPerms(landName, targetPlayer) {
                 html += '</table></div>';
             }
             html += '</div>';
-
-            // ★ 换号迁移面板
-            html += '<div class="card" style="margin-top:16px">' +
-                '<h2>🔄 换号迁移</h2>' +
-                '<p style="color:var(--dim);font-size:13px;margin-bottom:12px">' +
-                '认号(UUID)不认人。换了账号后服务器不认识你，装备不会自动给。' +
-                '通过旧账号密码 + OAuth 验证，可以把旧账号的装备迁移到新账号。' +
-                '</p>' +
-
-                // OAuth 绑定状态
-                '<div style="margin-bottom:16px">' +
-                '<h3 style="font-size:14px;margin-bottom:8px">🔗 我的 OAuth 绑定</h3>' +
-                '<div id="migBindings"><p style="color:var(--dim);font-size:13px">加载中...</p></div>' +
-                '</div>' +
-
-                // 迁移操作
-                '<h3 style="font-size:14px;margin-bottom:8px">⚡ 发起迁移</h3>' +
-                '<div style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;align-items:end">' +
-                '<div><label style="font-size:12px;color:var(--dim);display:block;margin-bottom:4px">原目标玩家名</label>' +
-                '<input id="migTarget" type="text" placeholder="如 Steve" maxlength="32" style="width:100%"></div>' +
-                '<div><label style="font-size:12px;color:var(--dim);display:block;margin-bottom:4px">该账号密码</label>' +
-                '<input id="migPwd" type="password" placeholder="该账号的密码" maxlength="128" style="width:100%"></div>' +
-                '<div><label style="font-size:12px;color:var(--dim);display:block;margin-bottom:4px">OAuth 类型</label>' +
-                '<select id="migProvider" style="width:100%">' +
-                '<option value="github">GitHub</option>' +
-                '<option value="gitee">Gitee</option>' +
-                '<option value="ms">Microsoft</option></select></div>' +
-                '<button class="btn btn-primary" onclick="migStart()">🔐 验证并迁移</button>' +
-                '</div>' +
-                '<div id="migStatus" style="margin-top:12px;display:none"></div>' +
-                '</div>';
-
             el.innerHTML = html;
-            loadMigBindings();
         } catch (e) {
             el.innerHTML = '<div class="card"><p style="color:var(--red)">加载失败: ' + escHtml(e.message) + '</p></div>';
         }
