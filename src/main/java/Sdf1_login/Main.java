@@ -141,6 +141,8 @@ public class Main extends JavaPlugin
     //   命中则拦截，强制走 /reg 重新注册 + /login 登录，绝不允许"自动登录"放行已删号玩家。
     //   值 = 标记时间戳(ms)；30 分钟过期自动失效（避免永久误拦合法重新注册后）。
     private final ConcurrentHashMap<String, Long> deletedByDeny = new ConcurrentHashMap<>();
+    /** ★ 12-01：一键还原背包待验证状态（玩家名 -> 待还原标记），输入密码验证通过后才真正执行 */
+    private final ConcurrentHashMap<String, Boolean> pendingRestore = new ConcurrentHashMap<>();
     private static final long DELETED_BY_DENY_TTL_MS = 30 * 60 * 1000L;
     // ★ 冻结态"请先登录"提示节流（玩家UUID -> 上次提示时间）
     private final ConcurrentHashMap<UUID, Long> lastFrozenHint = new ConcurrentHashMap<>();
@@ -6828,6 +6830,59 @@ public class Main extends JavaPlugin
             }
         }
 
+        // ★ 12-01：一键还原背包密码验证
+        if (pendingRestore.containsKey(p.getName()) && db != null) {
+            String playerMsg = msg.trim();
+            if (playerMsg.equalsIgnoreCase("cancel")) {
+                pendingRestore.remove(p.getName());
+                p.sendMessage("§e已取消一键还原背包请求。");
+                e.setCancelled(true);
+                return;
+            }
+            // 验证密码：取 salt → 算 hash → 比对
+            String salt;
+            try {
+                salt = (String) db.getField(p.getName(), "password_salt");
+            } catch (Exception ex) {
+                salt = null;
+            }
+            if (salt == null || salt.isEmpty()) {
+                pendingRestore.remove(p.getName());
+                p.sendMessage("§c[一键还原] 未找到密码记录，无法验证身份。请使用 /login 登录后再试。");
+                e.setCancelled(true);
+                return;
+            }
+            String inputHash;
+            try {
+                inputHash = PasswordUtils.hash(playerMsg, salt);
+            } catch (Exception ex) {
+                p.sendMessage("§c[一键还原] 密码校验异常，请重试。");
+                e.setCancelled(true);
+                return;
+            }
+            boolean pwdOk;
+            try {
+                pwdOk = db.checkPassword(p.getName(), inputHash);
+                if (!pwdOk) {
+                    String fb = db.checkPasswordWithFallback(p.getName(), inputHash);
+                    pwdOk = (fb != null);
+                }
+            } catch (Exception ex) {
+                pwdOk = false;
+            }
+            if (pwdOk) {
+                // 验证通过，执行还原
+                pendingRestore.remove(p.getName());
+                getLogger().info("[mslogin-restore] 玩家 " + p.getName() + " 密码验证通过，执行一键还原背包");
+                restoreInventory(p);
+                p.sendMessage("§a§l一键还原背包完成§r §f您的装备已从备份恢复。若背包为空说明没有备份记录。");
+            } else {
+                p.sendMessage("§c[一键还原] 密码验证失败，请重试或输入 /mslogin restore 重新发起。");
+            }
+            e.setCancelled(true);
+            return;
+        }
+
         // ★ 标记玩家活跃（用于挂机检测）
         if (chatFilter != null) {
             chatFilter.markPlayerActive(p.getName());
@@ -10761,14 +10816,22 @@ public class Main extends JavaPlugin
                 return true;
             }
             if (msSub.equals("restore")) {
-                // ★ 12-01：一键还原背包——从 inventory_backups 表读当前玩家最新备份，立即还原到身上
+                // ★ 12-01：一键还原背包——需验证身份（密码/2FA）后才执行
                 if (!loggedIn.contains(msPname)) {
                     p.sendMessage("§c请先登录，再还原背包");
                     return true;
                 }
-                getLogger().info("[mslogin-restore] 玩家 " + msPname + " 发起一键还原背包");
-                restoreInventory(p);
-                p.sendMessage("§a§l一键还原背包完成§r §f您的装备已从备份恢复。若背包为空说明没有备份记录。");
+                if (pendingRestore.containsKey(msPname)) {
+                    // 已有待验证请求，看玩家是否已在聊天里输入了密码
+                    p.sendMessage("§e您已发起一键还原请求，请在聊天框输入密码完成验证。");
+                    return true;
+                }
+                // 发起验证流程：提示玩家输入密码
+                pendingRestore.put(msPname, true);
+                getLogger().info("[mslogin-restore] 玩家 " + msPname + " 发起一键还原背包，等待密码验证");
+                p.sendMessage("§6§l[一键还原背包] §e请输入您的登录密码完成身份验证：");
+                p.sendMessage("§7在聊天框输入密码（不会显示在屏幕上），验证通过后自动还原装备。");
+                p.sendMessage("§7输入 §c/cancel §7可取消。");
                 return true;
             }
             p.sendMessage("§c未知子命令: " + msSub + "，可用: bind / unbind / status / restore");
