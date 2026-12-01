@@ -2770,6 +2770,14 @@ if ($currentVersion !== $BUILD_VERSION) {
         }
         html += acctRow('恢复代码', recVal, recBtns);
         html += `<p style="color:var(--dim);font-size:12px;margin-top:12px;line-height:1.6">💡 恢复代码是认证器丢失时的备用第二层验证方式（每组一次性使用）。修改密码、绑定/解绑认证器、查看/重生成恢复代码，均需先完成两层验证。</p>`;
+
+        // ★ OAuth 第三方绑定管理（GitHub/Gitee/微软）
+        html += `<div style="margin-top:16px;border-top:1px solid var(--border);padding-top:16px">
+            <div style="font-size:14px;font-weight:600;margin-bottom:8px">🔗 第三方 OAuth 绑定</div>
+            <div id="acctOauthBindings" style="font-size:13px;color:var(--dim)">加载中...</div>
+        </div>`;
+        // 异步加载 OAuth 绑定状态
+        loadAcctOauthBindings();
         return html;
     }
 
@@ -5897,6 +5905,59 @@ async function clearAllMemberPerms(landName, targetPlayer) {
     }
 
     // ============================================================
+    // ★ 账号安全 tab 的 OAuth 绑定管理（复用 migrate.php bindings 端点）
+    async function loadAcctOauthBindings() {
+        const el = document.getElementById('acctOauthBindings');
+        if (!el) return;
+        try {
+            const r = await api('migrate.php', { action: 'bindings' });
+            if (!r.success) { el.innerHTML = '<span style="color:var(--red)">查询失败</span>'; return; }
+            const d = r.data || {};
+            const rows = [
+                ['GitHub', d.github, 'gh'],
+                ['Gitee', d.gitee, 'gitee'],
+                ['Microsoft', d.ms, 'ms'],
+            ];
+            let html = '';
+            for (const [label, info, key] of rows) {
+                const bound = info.bound;
+                html += `<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)">
+                    <div><strong>${label}</strong> ${bound ? '<span style="color:var(--green)">✅ ' + escapeHtml(info.account || '') + '</span>' : '<span style="color:var(--dim)">未绑定</span>'}</div>
+                    <div style="display:flex;gap:6px">
+                        ${bound
+                            ? `<button class="btn btn-dim" style="font-size:11px;padding:2px 10px" onclick="acctOauthUnbind('${key}')">解绑</button>`
+                            : `<button class="btn btn-primary" style="font-size:11px;padding:2px 10px" onclick="acctOauthRebind('${key}')">绑定</button>`}
+                    </div>
+                </div>`;
+            }
+            el.innerHTML = html;
+        } catch (e) {
+            el.innerHTML = '<span style="color:var(--red)">加载失败: ' + escapeHtml(e.message) + '</span>';
+        }
+    }
+    async function acctOauthRebind(provider) {
+        const pwd = prompt('请输入当前账号密码以验证身份：');
+        if (pwd === null || pwd === '') return;
+        try {
+            const r = await api('migrate.php', { action: 'rebind', provider, password: pwd });
+            if (!r.success) { showToast(r.message || '操作失败', 'error'); return; }
+            const d = r.data || {};
+            window.open(d.auth_url, '_blank');
+            showToast('已打开授权页，完成后刷新此页面查看绑定状态', 'success');
+        } catch (e) { showToast('操作失败: ' + e.message, 'error'); }
+    }
+    async function acctOauthUnbind(provider) {
+        const pwd = prompt('请输入当前账号密码以确认解绑：');
+        if (pwd === null || pwd === '') return;
+        if (!await glassConfirm('确认解除 ' + provider.toUpperCase() + ' 绑定？')) return;
+        try {
+            const r = await api('migrate.php', { action: 'unbind', provider, password: pwd });
+            if (!r.success) { showToast(r.message || '解绑失败', 'error'); return; }
+            showToast('已解绑', 'success');
+            loadAcctOauthBindings();
+        } catch (e) { showToast('操作失败: ' + e.message, 'error'); }
+    }
+
     // ★ 换号迁移 + OAuth 绑定管理
     // ============================================================
     async function loadMigBindings() {

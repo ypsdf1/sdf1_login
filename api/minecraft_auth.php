@@ -686,7 +686,7 @@ switch ($action) {
         $secret = getParam('secret');
         $ip = $_SERVER['REMOTE_ADDR'] ?? '';
 
-        if (empty($player)) error('缺少player参数');
+        if ($player === '') error('缺少player参数');  // ★ 不能用 empty()，玩家名"0"会被 empty 误判为 falsy
         if ($secret !== SECRET_KEY) error('密钥错误', 403);
 
         // 检查MS_CLIENT_ID是否配置（公共客户端不需要secret）
@@ -1049,7 +1049,7 @@ switch ($action) {
         $player = getParam('player');
         $secret = getParam('secret');
 
-        if (empty($player)) error('缺少player参数');
+        if ($player === '') error('缺少player参数');  // ★ 不能用 empty()，玩家名"0"会被 empty 误判为 falsy
         if ($secret !== SECRET_KEY) error('密钥错误', 403);
 
         // 通过Mojang API验证用户名是否对应正版账号
