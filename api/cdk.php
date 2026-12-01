@@ -55,7 +55,7 @@ function cdkExchange($token) {
     $ipAddress = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
 
     if (!$code) error('缺少code');
-    if (!$player) error('缺少player');
+    if ($player === '' || $player === null) error('缺少player');
 
     // ★ 双保险验证：CDK兑换需要密码确认
     $isPreview = true;

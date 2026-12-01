@@ -120,7 +120,7 @@ function cashierSession() {
 function cashierPlayerCheck() {
     requireCashierOrAdminSession();
     $player = trim(getParam('player'));
-    if (!$player) exit(json_encode(['success' => false, 'message' => '请输入玩家名'], JSON_UNESCAPED_UNICODE));
+    if ($player === '' || $player === null) exit(json_encode(['success' => false, 'message' => '请输入玩家名'], JSON_UNESCAPED_UNICODE));
     if (!preg_match('/^[a-zA-Z0-9_]{3,16}$/', $player)) {
         exit(json_encode(['success' => false, 'message' => '玩家名格式不正确（3-16位英文/数字/下划线）'], JSON_UNESCAPED_UNICODE));
     }

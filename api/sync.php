@@ -66,7 +66,7 @@ function checkPlayerRegistered() {
     if (!$secret || $secret !== SECRET_KEY) {
         error('密钥验证失败', 403);
     }
-    if (!$player) {
+    if ($player === '' || $player === null) {
         error('缺少玩家名称');
     }
     try {
@@ -854,7 +854,7 @@ function syncPermissions() {
         $stmt->bindValue(':synced', $now, SQLITE3_INTEGER);
         $stmt->execute();
         $count++;
-        if ($lid > 0 && !empty($player)) {
+        if ($lid > 0 && ($player !== '' && $player !== null)) {
             $incomingKeys[$lid][] = $player;
         }
     }
@@ -2101,7 +2101,7 @@ function deleteUser() {
     }
 
     $playerName = getParam('player_name');
-    if (!$playerName) error('缺少player_name');
+    if ($playerName === '' || $playerName === null) error('缺少player_name');
 
     $db = getDB();
 
@@ -2948,7 +2948,7 @@ function syncWebloginToken() {
     $webToken = getParam('web_token');
     $expireSeconds = (int)(getParam('expire_seconds') ?: 600);
 
-    if (!$player || !$webToken) {
+    if (($player === '' || $player === null) || !$webToken) {
         error('缺少player或web_token参数');
     }
 
@@ -3109,7 +3109,7 @@ function pushPlayerLoginStatus() {
     $cfgUpd->bindValue(':time', time(), SQLITE3_INTEGER);
     $cfgUpd->execute();
 
-    if (!$player || !$webToken) {
+    if (($player === '' || $player === null) || !$webToken) {
         @error_log("[pushPlayerLoginStatus] FAIL: missing player or web_token. player=" . var_export($player, true) . ", web_token=" . var_export($webToken, true));
         error('缺少player或web_token参数');
     }
@@ -3406,7 +3406,7 @@ function webLoginRequest() {
     $player = getParam('player');
     $password = getParam('password');
 
-    if (!$player || !$password) {
+    if (($player === '' || $player === null) || !$password) {
         error('缺少player或password参数');
     }
 
@@ -3498,7 +3498,7 @@ function webLoginRequest() {
 // ===== 取消/清理待处理的登录请求 =====
 function cancelWebLogin() {
     $player = getParam('player');
-    if (!$player) error('缺少player参数');
+    if ($player === '' || $player === null) error('缺少player参数');
 
     $db = getDB();
     $db->exec("CREATE TABLE IF NOT EXISTS web_login_requests (
@@ -3526,7 +3526,7 @@ function checkWebLoginResult() {
     $player = getParam('player');
     $requestId = getParam('request_id');
 
-    if (!$player || !$requestId) {
+    if (($player === '' || $player === null) || !$requestId) {
         error('缺少player或request_id参数');
     }
 
@@ -4352,7 +4352,7 @@ function writeShopRefund() {
     $reason = $data['reason'] ?? '';
     $payMode = $data['pay_mode'] ?? 'bond';
 
-    if (!$playerName || $amount <= 0) error('退款参数缺失');
+    if (($playerName === '' || $playerName === null) || $amount <= 0) error('退款参数缺失');
     if ($payMode !== 'cash') {
         // 非现金模式：退还债券
         $db = getDB();
@@ -4481,7 +4481,7 @@ function notifySync() {
 function requestImmediateSync() {
     // ★ 不需要secret验证，前端玩家直接调用
     $player = getParam('player');
-    if (!$player) error('缺少player参数');
+    if ($player === '' || $player === null) error('缺少player参数');
 
     $db = getDB();
     // 记录同步请求（Java插件会轮询这个表）
@@ -4581,7 +4581,7 @@ function acctCompleteEmailBind($requestId, $player, $email) {
 function sendEmailCode() {
     $player = getParam('player');
 
-    if (!$player) error('缺少player参数');
+    if ($player === '' || $player === null) error('缺少player参数');
 
     // ★ 安全检查：玩家必须已注册
     if (!isPlayerRegistered($player)) {
@@ -4692,7 +4692,7 @@ function verifyEmailCode() {
     $code = getParam('code');
     $webToken = getParam('web_token');
 
-    if (!$player) error('缺少player参数');
+    if ($player === '' || $player === null) error('缺少player参数');
     if (!$code) error('缺少验证码');
     if (!$webToken) error('缺少web_token');
 
@@ -4779,7 +4779,7 @@ function verifyEmailCode() {
 // ===== 获取玩家绑定的邮箱（脱敏） =====
 function getPlayerEmail() {
     $player = getParam('player');
-    if (!$player) error('缺少player参数');
+    if ($player === '' || $player === null) error('缺少player参数');
 
     // 检查玩家是否注册
     if (!isPlayerRegistered($player)) {
@@ -4825,7 +4825,7 @@ function fixStock() {
 function sendResetPasswordLink() {
     $player = getParam('player');
 
-    if (!$player) error('缺少player参数');
+    if ($player === '' || $player === null) error('缺少player参数');
 
     $db = getDB();
 
@@ -4976,7 +4976,7 @@ function adminSendResetLink() {
     $player = getParam('player');
     $email = getParam('email');
 
-    if (!$player) error('缺少player参数');
+    if ($player === '' || $player === null) error('缺少player参数');
     if (!$email) error('缺少email参数');
 
     // 支持两种认证方式：token认证 或 管理员会话认证
@@ -5066,7 +5066,7 @@ function changePassword() {
     $oldPwd = getParam('old_password');
     $newPwd = getParam('new_password');
 
-    if (!$player || !$oldPwd || !$newPwd) {
+    if (($player === '' || $player === null) || !$oldPwd || !$newPwd) {
         error('缺少必要参数');
     }
 
@@ -5331,7 +5331,7 @@ function webEmailBindResult() {
 
     if (!$requestId) error('缺少request_id');
     if (!in_array($action, array('approve', 'reject', 'offline', 'failed'), true)) error('非法action');
-    if (!$player) error('缺少player');
+    if ($player === '' || $player === null) error('缺少player');
 
     $db = getDB();
     $stmt = $db->prepare("SELECT id, player_name, email, status, expire_at FROM web_email_bind_requests WHERE id = :id");
@@ -5430,7 +5430,7 @@ function validateCdk() {
     $player = getParam('player', ''); // ★ 必须传player，否则无法加债券
     if (!$secret || $secret !== SECRET_KEY) error('认证失败');
     if (empty($code)) error('缺少CDK码');
-    if (empty($player)) error('缺少player参数');
+    if ($player === '' || $player === null) error('缺少player参数');
 
     $db = getDB();
     $db->exec("CREATE TABLE IF NOT EXISTS cdk (code TEXT PRIMARY KEY, amount INTEGER DEFAULT 0, used INTEGER DEFAULT 0, used_by TEXT DEFAULT '', created_at INTEGER DEFAULT 0, used_at INTEGER DEFAULT 0)");
@@ -5584,7 +5584,7 @@ function cdkRedeemRemote() {
     $player = getParam('player', '');
     if (!$secret || $secret !== SECRET_KEY) error('认证失败');
     if (empty($code)) error('缺少CDK码');
-    if (empty($player)) error('缺少player参数');
+    if ($player === '' || $player === null) error('缺少player参数');
 
     $db = getDB();
     $db->exec("CREATE TABLE IF NOT EXISTS cdk (code TEXT PRIMARY KEY, amount INTEGER DEFAULT 0, used INTEGER DEFAULT 0, used_by TEXT DEFAULT '', created_at INTEGER DEFAULT 0, used_at INTEGER DEFAULT 0)");

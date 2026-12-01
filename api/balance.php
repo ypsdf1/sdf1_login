@@ -43,7 +43,7 @@ function balanceQuery($token) {
     $player = getParam('player');
     $password = getParam('password');
     $ipAddress = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
-    if (!$player) error('缺少player');
+    if ($player === '' || $player === null) error('缺少player');
 
     // ★ 安全验证：必须验证token且token对应的玩家必须与查询的玩家匹配
     $tokenInfo = null;
@@ -145,7 +145,7 @@ function balanceRecharge($token) {
     $amount = (int)getParam('amount', 0);
     $operator = getParam('operator', 'web_admin');
 
-    if (!$player) error('缺少player');
+    if ($player === '' || $player === null) error('缺少player');
     if ($amount <= 0) error('充值金额必须大于0');
 
     // 需要token

@@ -102,7 +102,7 @@ function shopBuy($token) {
     $ipAddress = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
 
     if (!$itemId) error('缺少item_id');
-    if (!$player) error('缺少player');
+    if ($player === '' || $player === null) error('缺少player');
     if ($amount < 1) error('数量无效');
 
     // ★ 双保险验证：购买操作需要密码确认
@@ -329,7 +329,7 @@ function shopBuyCart($token) {
         if ($amt < 1) error('数量无效: ' . $pid);
         $parsed[] = ['item_id' => $pid, 'amount' => $amt];
     }
-    if (!$player) error('缺少player');
+    if ($player === '' || $player === null) error('缺少player');
 
     // ★ 双保险验证（与单件购买一致）
     $isPreview = true;
@@ -636,7 +636,7 @@ function shopBuyCart($token) {
 
     // ★ 推送小票书给在线玩家（写入 web_admin_changes → Java pollAdminChanges 拾取并发放 Written Book）
     //   注意：小票推送失败绝不影响已成功的购买主流程与订单记录，单独容错。
-    if (!empty($orderNo) && !empty($player)) {
+    if (!empty($orderNo) && ($player !== '' && $player !== null)) {
         try {
             pushReceiptBookToPlayer($player, [
                 'order_no' => $orderNo,

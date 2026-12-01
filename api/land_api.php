@@ -853,7 +853,7 @@ function initLandTables($db) {
  * 查询 web_plugin_admins 表（Java端同步）
  */
 function isPluginAdmin($db, $playerName) {
-    if (empty($playerName)) return false;
+    if (($playerName === '' || $playerName === null)) return false;
     try {
         $stmt = $db->prepare("SELECT 1 FROM web_plugin_admins WHERE player_name = :name");
         $stmt->bindValue(':name', $playerName, SQLITE3_TEXT);
@@ -2879,7 +2879,7 @@ function handleRemoveGroupMember($db, $data) {
 }
 
 function handleGetPlayerGroups($db, $player) {
-    if (empty($player)) { echo json_encode(['success' => false, 'error' => 'missing player']); return; }
+    if ($player === '' || $player === null) { echo json_encode(['success' => false, 'error' => 'missing player']); return; }
     // ★ 先确保 web_user_groups 存在（Java同步可能还没推送）
     $db->exec("CREATE TABLE IF NOT EXISTS web_user_groups (
         group_name TEXT PRIMARY KEY,

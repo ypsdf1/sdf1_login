@@ -239,7 +239,7 @@ function creditNormalizeTimestamps($records) {
  *   写入 sync_requests 标记，Java 的 doActiveSyncBatch 检测到后会执行 pullCreditFromPhp
  */
 function creditNotifyJavaSync($db, $playerName) {
-    if (!$playerName) return;
+    if ($playerName === '' || $playerName === null) return;
     try {
         $db->exec("CREATE TABLE IF NOT EXISTS sync_requests (player_name TEXT PRIMARY KEY, created_at INTEGER NOT NULL)");
         $stmt = $db->prepare("INSERT OR REPLACE INTO sync_requests (player_name, created_at) VALUES (:player, :time)");

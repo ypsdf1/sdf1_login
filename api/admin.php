@@ -153,7 +153,7 @@ function adminDeduct() {
     $player = getParam('player');
     $amount = (int)getParam('amount', 0);
     $reason = getParam('reason', '管理员扣减');
-    if (!$player) jsonResponse(['success' => false, 'message' => 'Missing player']);
+    if ($player === '' || $player === null) jsonResponse(['success' => false, 'message' => 'Missing player']);
     if ($amount <= 0) jsonResponse(['success' => false, 'message' => 'Invalid amount']);
     $db = getDB();
     $db->exec("CREATE TABLE IF NOT EXISTS bond_cache (player_name TEXT PRIMARY KEY, amount INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)");
@@ -197,7 +197,7 @@ function adminAddBonds() {
     $player = getParam('player');
     $amount = (int)getParam('amount', 0);
     $reason = getParam('reason', '管理员充值');
-    if (!$player) jsonResponse(['success' => false, 'message' => 'Missing player']);
+    if ($player === '' || $player === null) jsonResponse(['success' => false, 'message' => 'Missing player']);
     if ($amount <= 0) jsonResponse(['success' => false, 'message' => 'Invalid amount']);
     $db = getDB();
     $db->exec("CREATE TABLE IF NOT EXISTS bond_cache (player_name TEXT PRIMARY KEY, amount INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)");
@@ -477,7 +477,7 @@ function adminAllTx() {
 function adminPlayerTx() {
     requireAdminSession();
     $player = getParam('player');
-    if (!$player) exit(json_encode(['success' => false, 'message' => 'Missing player'], JSON_UNESCAPED_UNICODE));
+    if ($player === '' || $player === null) exit(json_encode(['success' => false, 'message' => 'Missing player'], JSON_UNESCAPED_UNICODE));
     $db = getDB();
     try {
         $txs = [];
@@ -530,7 +530,7 @@ function adminPlayerTx() {
 function adminGenToken() {
     requireAdminSession();
     $player = getParam('player');
-    if (!$player) exit(json_encode(['success' => false, 'message' => 'Missing player'], JSON_UNESCAPED_UNICODE));
+    if ($player === '' || $player === null) exit(json_encode(['success' => false, 'message' => 'Missing player'], JSON_UNESCAPED_UNICODE));
     $db = getDB();
     try {
         $token = bin2hex(random_bytes(32));
@@ -553,7 +553,7 @@ function adminGenToken() {
 function adminCashierPlayerCheck() {
     requireAdminSession();
     $player = trim(getParam('player'));
-    if (!$player) exit(json_encode(['success' => false, 'message' => '请输入玩家名'], JSON_UNESCAPED_UNICODE));
+    if ($player === '' || $player === null) exit(json_encode(['success' => false, 'message' => '请输入玩家名'], JSON_UNESCAPED_UNICODE));
     if (!preg_match('/^[a-zA-Z0-9_]{3,16}$/', $player)) {
         exit(json_encode(['success' => false, 'message' => '玩家名格式不正确（3-16位英文/数字/下划线）'], JSON_UNESCAPED_UNICODE));
     }
@@ -652,7 +652,7 @@ function adminGenCDK() {
 function adminNotifySync() {
     requireAdminSession();
     $player = getParam('player');
-    if (!$player) exit(json_encode(['success' => false, 'message' => 'Missing player'], JSON_UNESCAPED_UNICODE));
+    if ($player === '' || $player === null) exit(json_encode(['success' => false, 'message' => 'Missing player'], JSON_UNESCAPED_UNICODE));
     exit(json_encode(['success' => true, 'message' => 'OK'], JSON_UNESCAPED_UNICODE));
 }
 

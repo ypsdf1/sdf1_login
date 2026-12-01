@@ -42,7 +42,7 @@ try { walCheckpoint(); } catch (\Throwable $ignored) {}
 // ===== 检查用户名 =====
 function registerCheck() {
     $player = getParam('player');
-    if (!$player) error('缺少player参数');
+    if ($player === '' || $player === null) error('缺少player参数');
 
     $db = getDB();
     // 只查询users表实际存在的列
@@ -66,7 +66,7 @@ function registerAccount($token) {
     $email = getParam('email', '');
     $ip = getParam('ip', '');
 
-    if (!$player) error('缺少player');
+    if ($player === '' || $player === null) error('缺少player');
     if (!$passwordHash) error('缺少password_hash');
     if (!$salt) error('缺少salt');
 
@@ -208,7 +208,7 @@ function webRegister() {
 // ===== 查询账号信息 =====
 function registerQuery($token) {
     $player = getParam('player');
-    if (!$player) error('缺少player');
+    if ($player === '' || $player === null) error('缺少player');
 
     $db = getDB();
     // 只查询users表实际存在的列
