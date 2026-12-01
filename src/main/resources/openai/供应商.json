@@ -147,9 +147,31 @@
       "TokenHub(广州)": "https://tokenhub.tencentmaas.com",
       "TokenHub(新加坡)": "https://tokenhub-intl.tencentmaas.com"
     },
-    "硅基流动": "https://api.siliconflow.cn/v1",
-    "书生端砚": "https://discovery-api.intern-ai.org.cn/v1",
-    "商汤": "https://token.sensenova.cn/v1",
+    "硅基流动": {
+      "国内站": "https://api.siliconflow.cn/v1",
+      "国际站": "https://api.siliconflow.com/v1",
+      "说明": [
+        "com面向海外群体",
+        "cn面向国内群体",
+        "key不通用计费规则不同",
+        "国内站使用￥人民币计费",
+        "国际站使用$美元计费"
+      ]
+    },
+    "上海人工智能实验室": {
+      "书生端砚(国内站)": "https://discovery-api.intern-ai.org.cn/v1",
+      "Atria": "https://api.atria-asi.ai/v1"
+    },
+    "商汤": {
+      "国内站": "https://token.sensenova.cn/v1",
+      "国际站": "https://token.sensenova.ai/v1",
+      "备注": [
+        "cn是面向国内群体用户的",
+        "ai是面向国际群体用户的",
+        "国际站不强制手机号，国内站强制+86",
+        "key也不互通，会403"
+      ]
+    },
     "国家超算互联网": {
       "Coding-Plan": "https://api.scnet.cn/api/llm/v1",
       "Token-Plan": "https://api.scnet.cn/tokenplan/v1",
@@ -209,6 +231,7 @@
     },
     "opencode": {
       "go": "https://opencode.ai/inference/go/openai/v1",
+      "zen": null,
       "说明": [
         "opencode已经放弃了售卖zen",
         "现在官方主推opencode go订阅",
@@ -262,11 +285,38 @@
       }
     },
     "zenmux": "https://zenmux.ai/api/v1",
-    "altare": "https://inference.altare.global/v1"
+    "altare": "https://inference.altare.global/v1",
+    "bai": "https://api.b.ai/v1",
+    "黑盒AI": "https://enterprise.blackbox.ai/v1",
+    "Chutes-AI": "https://llm.chutes.ai/v1",
+    "Command-code": "https://api.commandcode.ai/provider/v1",
+    "Dahl-Inference": "https://inference.dahl.global/v1",
+    "DeepRelay": "https://deeprelayapi.cloud/v1",
+    "Featherless": "https://api.featherless.ai/v1",
+    "Fireworks": "https://api.fireworks.ai/inference/v1",
+    "Groq": " https://api.groq.com/openai/v1",
+    "Hyperbolic": "https://api.hyperbolic.ai/inference/v1",
+    "LLM7": "https://api.llm7.io/v1",
+    "Nebius-ai": {
+      "1": "https://api.studio.nebius.com/v1",
+      "2": "https://api.tokenfactory.nebius.com/v1"
+    },
+    "Runcrate": "https://api.runcrate.ai/v1",
+    "Together-ai": {
+      "1": "https://api.together.ai/v1",
+      "2": "https://us-api.together.ai/v1"
+    },
+    "Venice-ai": "https://api.venice.ai/api/v1",
+    "Morph": "https://api.morphllm.com/v1",
+    "TokenRouter": "https://connect-gateway.tokrouter.dev/v1",
+    "Vercel-AI-Gateway": "https://ai-gateway.vercel.sh/v1",
+    "Token-Harbor": "https://tokenharbor.ai/v1",
+    "Synthetic": "https://api.synthetic.new/openai/v1"
   },
   "芯片厂商": {
     "nvidia": "https://integrate.api.nvidia.com/v1",
-    "amd": "https://developer.amd.com.cn/radeon/api/v1"
+    "amd": "https://developer.amd.com.cn/radeon/api/v1",
+    "Cerebras": "https://api.cerebras.ai/v1"
   },
   "中国台湾": {
     "BazaarLink": "https://api.bazaarlink.ai/v1"
