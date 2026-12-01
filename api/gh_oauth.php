@@ -404,8 +404,9 @@ if ($code !== '') {
     //   供「后台管理员后台回复同步 GitHub」使用（与玩家 token 表隔离，后台不复用玩家身份）。
     // ★ 15m44z修：state 可能是 'admin' 或 'admin::SEC令牌'（secrelay 透传），前缀匹配即 admin 授权
     $isAdminAuth = (strpos($player, 'admin') === 0);
-    // ★ 15m44z 第三方登录：state='login::<玩家名>' → 用户登录用途（读 users.gh_account/gh_email）
-    $isLoginAuth = (strpos($player, 'login::') === 0);
+    // ★ 15m44z 第三方登录：state='login::<玩家名>' 或 state='gh_'+24hex(sessionId) → 用户登录用途
+    //   旧格式 state='login::玩家名'；新 create_session 的 state=sessionId(gh_+24hex) 也走登录分支
+    $isLoginAuth = (strpos($player, 'login::') === 0 || preg_match('/^gh_[0-9a-f]{24}$/', trim((string)$player)));
     $db = getDB();
     if ($isAdminAuth) {
         // 管理员 GitHub 授权表：存 admin 的 token（gh_login 记授权账号），按 admin 唯一键 upsert
@@ -711,6 +712,38 @@ if ($code !== '') {
             } catch (\Throwable $e3) { /* 忽略，回跳仍成功 */ }
         }
     } // end else (玩家授权写 gh_auth_tokens)
+
+    // ★ 12-01 根治：绑定分支此前不拉邮箱 → mc_auth_sessions.gh_email 恒空
+    //   → Java 按玩家名兜底查到本行时拿到空邮箱。此处补拉 /user/emails（与 login 分支一致）。
+    if (!isset($ghEmail) || $ghEmail === '') {
+        $chEB = curl_init();
+        curl_setopt($chEB, CURLOPT_URL, 'https://api.github.com/user/emails');
+        curl_setopt($chEB, CURLOPT_HTTPHEADER, [
+            'Authorization: token ' . $accessToken,
+            'Accept: application/vnd.github.v3+json',
+            'User-Agent: Sdf1-login-GitHub-OAuth/1.0 (caoyuan.ypshidifu.cn)',
+            'X-GitHub-Api-Version: 2022-11-28',
+        ]);
+        curl_setopt($chEB, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($chEB, CURLOPT_TIMEOUT, 15);
+        curl_setopt($chEB, CURLOPT_SSL_VERIFYPEER, true);
+        curl_setopt($chEB, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+        $emailBodyB = curl_exec($chEB);
+        $emailsB = json_decode((string)$emailBodyB, true);
+        if (is_array($emailsB)) {
+            foreach ($emailsB as $em) {
+                if (!empty($em['email']) && !empty($em['primary'])) {
+                    $ghEmail = (string)$em['email'];
+                    break;
+                }
+            }
+            if (!isset($ghEmail) || $ghEmail === '') {
+                foreach ($emailsB as $em) {
+                    if (!empty($em['email'])) { $ghEmail = (string)$em['email']; break; }
+                }
+            }
+        }
+    }
 
     // ★ 15m44z 续（19:59 根治）：OAuth 回调成功后写 fresh flag（短期 10min，按玩家名）
     //   gh_cfg 读到 flag → 免 /user 验活直接判有效，彻底避开 CF 边缘偶发 401 把刚授权的有效
