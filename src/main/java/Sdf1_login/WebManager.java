@@ -8399,15 +8399,27 @@ public class WebManager {
                             if (ghAccount != null && !ghAccount.isEmpty()) {
                                 plugin.getDb().setGhAccount(playerName, ghAccount, ghEmail);
                             }
-                            // ★ 非强制正版：GitHub 登录只走普通 autoLogin（5分钟临时标记），
-                            //   不写 verifiedPremiumPlayers（那是正版专属的永久内存标记）。
-                            //   如果玩家同时买了正版，走 /mslogin 正版 OAuth 验证后会写入
-                            //   verifiedPremiumPlayers，下次进服检查点0直接 autoLogin("premium")。
+                            // ★ 12-01：OAuth 邮箱写入账号 email 字段（当前 email 为空时才写，不覆盖）
+                            if (ghEmail != null && !ghEmail.isEmpty()) {
+                                try {
+                                    Object existingEmail = plugin.getDb().getField(playerName, "email");
+                                    if (existingEmail == null || String.valueOf(existingEmail).isEmpty()) {
+                                        plugin.getDb().setField(playerName, "email", ghEmail);
+                                        plugin.getLogger().info("[GitHub登录] 已将 OAuth 邮箱 " + ghEmail + " 写入玩家 " + playerName + " 账号");
+                                    }
+                                } catch (Exception ignored) {}
+                            }
+                            // ★ 非强制正版：GitHub 登录只走普通 autoLogin（5分钟临时标记）
+                            final boolean _isRestore = plugin.isRestoreAwaitingOAuth(playerName);
                             Bukkit.getScheduler().runTask(plugin, () -> {
-                                if (player.isOnline() && !plugin.getLoggedIn().contains(playerName)) {
-                                    player.sendMessage("§a§lGitHub 登录成功！");
-                                    player.sendMessage("§7已绑定你的 GitHub 账号 " + ghAccount + "，下次进服可直接 /gl github 登录");
-                                    plugin.autoLogin(player, "github");
+                                if (player.isOnline()) {
+                                    if (!plugin.getLoggedIn().contains(playerName) && !_isRestore) {
+                                        player.sendMessage("§a§lGitHub 登录成功！");
+                                        player.sendMessage("§7已绑定你的 GitHub 账号 §f" + ghAccount + "§7，下次进服可直接 /gl github 登录");
+                                        plugin.autoLogin(player, "github");
+                                    } else {
+                                        player.sendMessage("§a§lGitHub 绑定成功！§f OAuth 账号: §b" + ghAccount);
+                                    }
                                 }
                                 // ★ 12-01 四步验证：若本次 OAuth 是 /mslogin restore 第 4 步触发，收口真正还原背包
                                 plugin.finishRestoreOAuth(player);
@@ -8601,13 +8613,27 @@ public class WebManager {
                             if (ghAccount != null && !ghAccount.isEmpty()) {
                                 plugin.getDb().setGiteeAccount(playerName, ghAccount, ghEmail);
                             }
-                            // ★ 非强制正版：Gitee 登录只走普通 autoLogin（5分钟临时标记），
-                            //   不写 verifiedPremiumPlayers（那是正版专属的永久内存标记）。
+                            // ★ 12-01：OAuth 邮箱写入账号 email 字段（当前 email 为空时才写，不覆盖）
+                            if (ghEmail != null && !ghEmail.isEmpty()) {
+                                try {
+                                    Object existingEmail = plugin.getDb().getField(playerName, "email");
+                                    if (existingEmail == null || String.valueOf(existingEmail).isEmpty()) {
+                                        plugin.getDb().setField(playerName, "email", ghEmail);
+                                        plugin.getLogger().info("[Gitee登录] 已将 OAuth 邮箱 " + ghEmail + " 写入玩家 " + playerName + " 账号");
+                                    }
+                                } catch (Exception ignored) {}
+                            }
+                            // ★ 非强制正版：Gitee 登录只走普通 autoLogin（5分钟临时标记）
+                            final boolean _isRestore = plugin.isRestoreAwaitingOAuth(playerName);
                             Bukkit.getScheduler().runTask(plugin, () -> {
-                                if (player.isOnline() && !plugin.getLoggedIn().contains(playerName)) {
-                                    player.sendMessage("§a§lGitee 登录成功！");
-                                    player.sendMessage("§7已绑定你的 Gitee 账号 " + ghAccount + "，下次进服可直接 /gl gitee 登录");
-                                    plugin.autoLogin(player, "gitee");
+                                if (player.isOnline()) {
+                                    if (!plugin.getLoggedIn().contains(playerName) && !_isRestore) {
+                                        player.sendMessage("§a§lGitee 登录成功！");
+                                        player.sendMessage("§7已绑定你的 Gitee 账号 §f" + ghAccount + "§7，下次进服可直接 /gl gitee 登录");
+                                        plugin.autoLogin(player, "gitee");
+                                    } else {
+                                        player.sendMessage("§a§lGitee 绑定成功！§f OAuth 账号: §b" + ghAccount);
+                                    }
                                 }
                                 // ★ 12-01 四步验证：若本次 OAuth 是 /mslogin restore 第 4 步触发，收口真正还原背包
                                 plugin.finishRestoreOAuth(player);
