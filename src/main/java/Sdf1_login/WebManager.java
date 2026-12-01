@@ -8348,8 +8348,12 @@ public class WebManager {
                         String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
                         // ★ 15m44z：gh_oauth.php 登录用途按玩家名查持久会话
                         //   （gh_oauth.php 写 mc_auth_sessions 时 session_id='ghlogin_'+md5(playerName)）
+                        // ★ 12-01 根治：必须带 session_id 精确查本会话行！
+                        //   此前只按玩家名查 → 命中旧的 ghbind_ verified 行（邮箱空）→ 误当本次授权成功
+                        //   → 写空邮箱 + 停轮询；本次会话行 3 秒后才 verified 带邮箱到达，无人再查。
                         String url = webBaseUrl + "/api/gh_oauth.php?purpose=login&action=check_session&player="
                                 + java.net.URLEncoder.encode(playerName, StandardCharsets.UTF_8)
+                                + "&session_id=" + java.net.URLEncoder.encode(pollData[0], StandardCharsets.UTF_8)
                                 + "&secret=" + secret;
                         String response = doGet(url);
                         if (response == null) return;
