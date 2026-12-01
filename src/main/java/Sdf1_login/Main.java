@@ -141,8 +141,27 @@ public class Main extends JavaPlugin
     //   命中则拦截，强制走 /reg 重新注册 + /login 登录，绝不允许"自动登录"放行已删号玩家。
     //   值 = 标记时间戳(ms)；30 分钟过期自动失效（避免永久误拦合法重新注册后）。
     private final ConcurrentHashMap<String, Long> deletedByDeny = new ConcurrentHashMap<>();
-    /** ★ 12-01：一键还原背包待验证状态（玩家名 -> 待还原标记），输入密码验证通过后才真正执行 */
-    private final ConcurrentHashMap<String, Boolean> pendingRestore = new ConcurrentHashMap<>();
+    /** ★ 12-01（四步验证重写）：一键还原背包四步身份验证状态机（玩家名 -> 状态机记录）。
+     *  步骤：1 玩家名（迁移目标旧账号，需已存在）→ 2 旧账号密码 → 3 旧账号 2FA（绑定则强制，未绑 skip）→ 4 OAuth。
+     *  四步全过才真正调用 restoreInventory；任一步失败即取消并复位。
+     *  每步 15 秒超时未通过则自动清除拦截状态（超时定时器在 /mslogin restore 里挂）。 */
+    private static final class RestoreState {
+        /** 当前步骤：1=输玩家名 2=输密码 3=输2FA码/skip 4=输OAuth选择(github/gitee/ms) */
+        int step = 1;
+        /** 第 1 步锁定下来的迁移目标玩家名（旧账号），后续第 2/3 步都针对该账号校验 */
+        String target = null;
+        /** 进入当前步骤的时间戳(ms)，用于 15 秒超时判定 */
+        long stepStart = 0L;
+        /** 进入第 4 步后锁定的 OAuth 方式（github/gitee/ms），防止玩家中途换方式导致会话错乱 */
+        String provider = null;
+    }
+    private final ConcurrentHashMap<String, RestoreState> pendingRestore = new ConcurrentHashMap<>();
+    /** 四步验证每步的超时（ms），超时未通过自动取消拦截 */
+    private static final long RESTORE_STEP_TIMEOUT_MS = 15_000L;
+    /** ★ 12-01 四步验证：第 4 步 OAuth 发起后，把"待还原"状态移交到此 map，
+     *  等 OAuth 成功回调（WebManager poller）时调 finishRestoreOAuth 收口真正还原。
+     *  key=当前玩家名，value=已完成的 RestoreState（含 target 与 provider）。 */
+    private final ConcurrentHashMap<String, RestoreState> restoreAwaitOAuth = new ConcurrentHashMap<>();
     private static final long DELETED_BY_DENY_TTL_MS = 30 * 60 * 1000L;
     // ★ 冻结态"请先登录"提示节流（玩家UUID -> 上次提示时间）
     private final ConcurrentHashMap<UUID, Long> lastFrozenHint = new ConcurrentHashMap<>();
@@ -2329,6 +2348,76 @@ public class Main extends JavaPlugin
                 new ItemStack[1]);
         p.setLevel(0);
         p.setExp(0f);
+    }
+
+    /** ★ 12-01 四步验证：判断某玩家当前 restore 状态机是否已超时（15 秒未通过）。
+     *  调用方在每次 onChat 进入 pendingRestore 分支前先调本方法；超时则清状态并回执。 */
+    private boolean isRestoreTimedOut(Player p) {
+        RestoreState st = pendingRestore.get(p.getName());
+        if (st == null) return false;
+        if (System.currentTimeMillis() - st.stepStart > RESTORE_STEP_TIMEOUT_MS) {
+            pendingRestore.remove(p.getName());
+            p.sendMessage("§c[一键还原] §e身份验证超时（15 秒未通过），已自动取消。如需继续请重新执行 §f/mslogin restore§f。");
+            getLogger().info("[mslogin-restore] 玩家 " + p.getName() + " 第 " + st.step + " 步 15 秒超时，自动取消拦截");
+            return true;
+        }
+        return false;
+    }
+
+    /** ★ 12-01 四步验证：第 3 步用恢复代码兜底验证（仅当动态码失败时）。
+     *  恢复代码存 twofa_recovery_codes（8 组 SHA-256 逗号拼接），匹配到即消耗（一次性）。 */
+    private boolean consumeRestoreRecoveryCode(String name, String code) {
+        try {
+            Object rc = db.getField(name, "twofa_recovery_codes");
+            String joined = (rc == null) ? "" : String.valueOf(rc);
+            if (joined.isEmpty()) return false;
+            String want = TwoFactorManager.sha256Hex(code);
+            if (want.isEmpty()) return false;
+            String[] hashes = joined.split(",");
+            List<String> kept = new ArrayList<>();
+            boolean hit = false;
+            for (String h : hashes) {
+                String t = h.trim();
+                if (t.isEmpty()) continue;
+                if (!hit && t.equalsIgnoreCase(want)) {
+                    hit = true;
+                    continue;
+                }
+                kept.add(t);
+            }
+            if (!hit) return false;
+            StringBuilder sb = new StringBuilder();
+            for (String k : kept) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(k);
+            }
+            db.setField(name, "twofa_recovery_codes", sb.toString());
+            getLogger().info("[mslogin-restore] 玩家 " + name + " 使用恢复代码通过第 3 步验证");
+            return true;
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    /** ★ 12-01 四步验证：第 4 步 OAuth 成功回调收口 —— 由 WebManager.poller 在
+     *  检测到 OAuth verified 后调用本方法，真正执行还原。 */
+    public void finishRestoreOAuth(Player p) {
+        RestoreState st = restoreAwaitOAuth.remove(p.getName());
+        if (st == null) {
+            // 没有等待中的还原请求（普通第三方登录而非 restore 流程）→ 静默
+            return;
+        }
+        completeRestore(p, st.provider);
+    }
+
+    /** ★ 12-01 四步验证：四步全部通过后的收口 —— 清状态 + 真正还原 + 回执。 */
+    private void completeRestore(Player p, String provider) {
+        RestoreState st = pendingRestore.remove(p.getName());
+        getLogger().info("[mslogin-restore] 玩家 " + p.getName()
+                + " 四步身份验证全部通过（目标账号=" + (st != null ? st.target : "?")
+                + "，OAuth方式=" + provider + "），执行一键还原背包");
+        restoreInventory(p);
+        p.sendMessage("§a§l一键还原背包完成§r §f您的装备已从备份恢复。若背包为空说明没有备份记录。");
     }
 
     public void restoreInventory(Player p) {
@@ -6814,8 +6903,16 @@ public class Main extends JavaPlugin
             }
         }
 
-        // ★ 安全防线：检测公屏泄露的登录密码并立即强制改密
-        if (db != null && msg.length() >= 6) {
+        // ★ 12-01 四步验证：一键还原流程中玩家会在公屏输入旧账号密码（第 2 步），
+        //   必须加白，否则 detectLeakedPassword 会把密码原文判成泄露并强制改密，
+        //   既污染又误拦。restore 进行中跳过该玩家的全局密码泄露检测。
+        boolean inRestore = pendingRestore.containsKey(p.getName());
+        if (inRestore && isRestoreTimedOut(p)) {
+            inRestore = false;  // 超时已清状态并回执，本轮消息恢复正常检测
+        }
+
+        // ★ 安全防线：检测公屏泄露的登录密码并立即强制改密（restore 流程中跳过）
+        if (db != null && msg.length() >= 6 && !inRestore) {
             String leaked = detectLeakedPassword(p.getName(), msg);
             if (leaked != null) {
                 e.setCancelled(true);
@@ -6830,54 +6927,186 @@ public class Main extends JavaPlugin
             }
         }
 
-        // ★ 12-01：一键还原背包密码验证
+        // ★ 12-01（四步验证重写）：一键还原背包四步身份验证。
+        //   第1步 玩家名（迁移目标旧账号，需已存在）→ 第2步 旧账号密码 →
+        //   第3步 旧账号2FA（绑定则强制输6位码，未绑输 skip 跳过）→ 第4步 选1种OAuth方式。
+        //   四步全过才真正还原；任一步失败/超时即取消。cancel（聊天输入）随时取消。
         if (pendingRestore.containsKey(p.getName()) && db != null) {
+            RestoreState st = pendingRestore.get(p.getName());
+            if (st == null || isRestoreTimedOut(p)) {
+                e.setCancelled(true);
+                return;
+            }
             String playerMsg = msg.trim();
             if (playerMsg.equalsIgnoreCase("cancel")) {
                 pendingRestore.remove(p.getName());
                 p.sendMessage("§e已取消一键还原背包请求。");
+                getLogger().info("[mslogin-restore] 玩家 " + p.getName() + " 在第 " + st.step + " 步输入 cancel，取消还原");
                 e.setCancelled(true);
                 return;
             }
-            // 验证密码：取 salt → 算 hash → 比对
-            String salt;
-            try {
-                salt = (String) db.getField(p.getName(), "password_salt");
-            } catch (Exception ex) {
-                salt = null;
-            }
-            if (salt == null || salt.isEmpty()) {
-                pendingRestore.remove(p.getName());
-                p.sendMessage("§c[一键还原] 未找到密码记录，无法验证身份。请使用 /login 登录后再试。");
-                e.setCancelled(true);
-                return;
-            }
-            String inputHash;
-            try {
-                inputHash = PasswordUtils.hash(playerMsg, salt);
-            } catch (Exception ex) {
-                p.sendMessage("§c[一键还原] 密码校验异常，请重试。");
-                e.setCancelled(true);
-                return;
-            }
-            boolean pwdOk;
-            try {
-                pwdOk = db.checkPassword(p.getName(), inputHash);
-                if (!pwdOk) {
-                    String fb = db.checkPasswordWithFallback(p.getName(), inputHash);
-                    pwdOk = (fb != null);
+
+            // ============ 第 1 步：输入玩家名（迁移目标旧账号，需已存在）============
+            if (st.step == 1) {
+                String target = playerMsg;
+                boolean exists = false;
+                try {
+                    exists = db.userExists(target);
+                } catch (Exception ex) {
+                    exists = false;
                 }
-            } catch (Exception ex) {
-                pwdOk = false;
+                if (!exists) {
+                    p.sendMessage("§c[一键还原·1/4] 玩家 §f" + target + "§c 不存在，请输入正确的玩家名。");
+                } else {
+                    st.target = target;
+                    st.step = 2;
+                    st.stepStart = System.currentTimeMillis();
+                    p.sendMessage("§a[一键还原·1/4] 玩家 §f" + target + "§a 存在。");
+                    p.sendMessage("§6[一键还原·2/4] §e请输入 §f" + target + "§e 的登录密码（在聊天框输入，不会显示在屏幕上）。");
+                    p.sendMessage("§7聊天框输入 §c取消/cancel§7 可中止；15 秒未输入自动取消。");
+                }
+                e.setCancelled(true);
+                return;
             }
-            if (pwdOk) {
-                // 验证通过，执行还原
+
+            // ============ 第 2 步：输入旧账号密码 ============
+            if (st.step == 2) {
+                String target = st.target;
+                String salt;
+                try {
+                    salt = (String) db.getField(target, "password_salt");
+                } catch (Exception ex) {
+                    salt = null;
+                }
+                if (salt == null || salt.isEmpty()) {
+                    pendingRestore.remove(p.getName());
+                    p.sendMessage("§c[一键还原·2/4] 玩家 §f" + target + "§c 未找到密码记录，无法验证。请重新执行 §f/mslogin restore§c。");
+                    e.setCancelled(true);
+                    return;
+                }
+                String inputHash;
+                try {
+                    inputHash = PasswordUtils.hash(playerMsg, salt);
+                } catch (Exception ex) {
+                    p.sendMessage("§c[一键还原] 密码校验异常，请重试。");
+                    e.setCancelled(true);
+                    return;
+                }
+                boolean pwdOk = false;
+                try {
+                    pwdOk = db.checkPassword(target, inputHash);
+                    if (!pwdOk) {
+                        String fb = db.checkPasswordWithFallback(target, inputHash);
+                        pwdOk = (fb != null);
+                    }
+                } catch (Exception ex) {
+                    pwdOk = false;
+                }
+                if (!pwdOk) {
+                    p.sendMessage("§c[一键还原·2/4] 密码错误，请重新输入 §f" + target + "§c 的密码。");
+                } else {
+                    st.step = 3;
+                    st.stepStart = System.currentTimeMillis();
+                    p.sendMessage("§a[一键还原·2/4] 密码验证通过。");
+                    boolean twoFaBound = twofa != null && twofa.isEnabled(target);
+                    if (twoFaBound) {
+                        p.sendMessage("§6[一键还原·3/4] §e" + target + "§e 已绑定二次验证，请输入 §f6 位动态码§e（或恢复代码）：");
+                    } else {
+                        p.sendMessage("§e[一键还原·3/4] " + target + "§e 未绑定二次验证，在聊天框输入 §fskip§e 跳过本步：");
+                    }
+                    p.sendMessage("§7聊天框输入 §c取消/cancel§7 可中止；15 秒未输入自动取消。");
+                }
+                e.setCancelled(true);
+                return;
+            }
+
+            // ============ 第 3 步：输入 2FA 动态码 或 skip ============
+            if (st.step == 3) {
+                String target = st.target;
+                boolean twoFaBound = twofa != null && twofa.isEnabled(target);
+                if (!twoFaBound) {
+                    // 未绑定 → 只能 skip 跳过
+                    if (playerMsg.equalsIgnoreCase("skip")) {
+                        st.step = 4;
+                        st.stepStart = System.currentTimeMillis();
+                        p.sendMessage("§a[一键还原·3/4] 未绑定二次验证，已跳过本步。");
+                        p.sendMessage("§6[一键还原·4/4] §e请选择 1 种 OAuth 验证方式：在聊天框输入 §fgithub§e / §fgitee§e / §fms§e。");
+                        p.sendMessage("§7聊天框输入 §c取消/cancel§7 可中止。");
+                    } else {
+                        p.sendMessage("§c[一键还原·3/4] 该账号未绑定二次验证，请输入 §fskip§e 跳过。");
+                    }
+                    e.setCancelled(true);
+                    return;
+                }
+                // 已绑定 → 强制验证 6 位码（动态码或恢复代码）
+                if (!playerMsg.matches("\\d{6}")) {
+                    p.sendMessage("§c[一键还原·3/4] 动态码 / 恢复代码均为 6 位数字，请重新输入。");
+                    e.setCancelled(true);
+                    return;
+                }
+                boolean twoFaOk = false;
+                try {
+                    String secret = String.valueOf(db.getField(target, "twofa_secret"));
+                    if (secret != null && !secret.equals("null") && !secret.isEmpty()) {
+                        twoFaOk = TwoFactorManager.verifyCode(secret, playerMsg);
+                    }
+                    if (!twoFaOk) {
+                        twoFaOk = consumeRestoreRecoveryCode(target, playerMsg);
+                    }
+                } catch (Exception ex) {
+                    twoFaOk = false;
+                }
+                if (!twoFaOk) {
+                    p.sendMessage("§c[一键还原·3/4] 动态码或恢复代码错误，请重新输入 6 位码：");
+                    e.setCancelled(true);
+                    return;
+                }
+                st.step = 4;
+                st.stepStart = System.currentTimeMillis();
+                p.sendMessage("§a[一键还原·3/4] 二次验证通过。");
+                p.sendMessage("§6[一键还原·4/4] §e请选择 1 种 OAuth 验证方式：在聊天框输入 §fgithub§e / §fgitee§e / §fms§e。");
+                p.sendMessage("§7聊天框输入 §c取消/cancel§7 可中止。");
+                e.setCancelled(true);
+                return;
+            }
+
+            // ============ 第 4 步：选择 1 种 OAuth 方式并发起验证 ============
+            if (st.step == 4) {
+                String lower = playerMsg.toLowerCase();
+                String prov = null;
+                if (lower.equals("github")) prov = "github";
+                else if (lower.equals("gitee")) prov = "gitee";
+                else if (lower.equals("ms") || lower.equals("microsoft") || lower.equals("微软")) prov = "ms";
+                if (prov == null) {
+                    p.sendMessage("§c[一键还原·4/4] 请输入合法的 OAuth 方式：§fgithub§c / §fgitee§c / §fms§c。");
+                    e.setCancelled(true);
+                    return;
+                }
+                st.provider = prov;
+                st.stepStart = System.currentTimeMillis();
+                if (webManager == null) {
+                    pendingRestore.remove(p.getName());
+                    p.sendMessage("§c[一键还原·4/4] Web 后端未启用，无法发起 OAuth。请稍后重试。");
+                    e.setCancelled(true);
+                    return;
+                }
+                p.sendMessage("§e[一键还原·4/4] 正在发起 §f" + prov + "§e 验证，请查收下方链接并完成授权…");
+                try {
+                    if ("github".equals(prov)) webManager.startGitHubAuth(p);
+                    else if ("gitee".equals(prov)) webManager.startGiteeAuth(p);
+                    else webManager.startMinecraftAuth(p);
+                } catch (Exception ex) {
+                    pendingRestore.remove(p.getName());
+                    p.sendMessage("§c[一键还原·4/4] OAuth 发起异常，已取消。请重新执行 §f/mslogin restore§c。");
+                    e.setCancelled(true);
+                    return;
+                }
+                // ★ 关键：发起后清掉本地聊天拦截（玩家去点浏览器链接），把"待还原"状态
+                //   移交到 restoreAwaitOAuth，等 OAuth 成功回调时调 finishRestoreOAuth 收口。
                 pendingRestore.remove(p.getName());
-                getLogger().info("[mslogin-restore] 玩家 " + p.getName() + " 密码验证通过，执行一键还原背包");
-                restoreInventory(p);
-                p.sendMessage("§a§l一键还原背包完成§r §f您的装备已从备份恢复。若背包为空说明没有备份记录。");
-            } else {
-                p.sendMessage("§c[一键还原] 密码验证失败，请重试或输入 /mslogin restore 重新发起。");
+                restoreAwaitOAuth.put(p.getName(), st);
+                e.setCancelled(true);
+                return;
             }
             e.setCancelled(true);
             return;
@@ -10816,22 +11045,41 @@ public class Main extends JavaPlugin
                 return true;
             }
             if (msSub.equals("restore")) {
-                // ★ 12-01：一键还原背包——需验证身份（密码/2FA）后才执行
+                // ★ 12-01（四步验证重写）：一键还原背包——需通过「玩家名→密码→2FA→OAuth」四步身份验证后才执行
                 if (!loggedIn.contains(msPname)) {
                     p.sendMessage("§c请先登录，再还原背包");
                     return true;
                 }
-                if (pendingRestore.containsKey(msPname)) {
-                    // 已有待验证请求，看玩家是否已在聊天里输入了密码
-                    p.sendMessage("§e您已发起一键还原请求，请在聊天框输入密码完成验证。");
+                RestoreState st = pendingRestore.get(msPname);
+                if (st != null) {
+                    // 已有进行中的四步验证流程，提示当前步骤并继续
+                    p.sendMessage("§e您已发起一键还原请求，当前在第 " + st.step + " 步，请继续按提示输入。");
+                    p.sendMessage("§7聊天框输入 §c取消/cancel§7 可随时中止。");
                     return true;
                 }
-                // 发起验证流程：提示玩家输入密码
-                pendingRestore.put(msPname, true);
-                getLogger().info("[mslogin-restore] 玩家 " + msPname + " 发起一键还原背包，等待密码验证");
-                p.sendMessage("§6§l[一键还原背包] §e请输入您的登录密码完成身份验证：");
-                p.sendMessage("§7在聊天框输入密码（不会显示在屏幕上），验证通过后自动还原装备。");
-                p.sendMessage("§7输入 §c/cancel §7可取消。");
+                // 发起四步验证流程：从第 1 步（输入玩家名）开始
+                RestoreState fresh = new RestoreState();
+                fresh.step = 1;
+                fresh.stepStart = System.currentTimeMillis();
+                pendingRestore.put(msPname, fresh);
+                getLogger().info("[mslogin-restore] 玩家 " + msPname + " 发起一键还原背包，进入四步身份验证第 1 步");
+                p.sendMessage("§6§l[一键还原背包] §e四步身份验证，全部通过才还原装备：");
+                p.sendMessage("§6[1/4]§e 请在聊天框输入您要还原装备的§f 目标玩家名§e（旧账号，需已存在）。");
+                p.sendMessage("§7后续依次：密码 → 二次验证(绑定才需) → 选1种OAuth方式。");
+                p.sendMessage("§7每步 15 秒未输入自动取消；聊天框输入 §c取消/cancel§7 可随时中止。");
+                // 15 秒超时定时器：到点若仍停在本步（聊天里没输入）则自动清拦截
+                long targetMs = System.currentTimeMillis() + RESTORE_STEP_TIMEOUT_MS;
+                Bukkit.getScheduler().runTaskLater(this, () -> {
+                    RestoreState cur = pendingRestore.get(msPname);
+                    if (cur != null && cur == fresh && System.currentTimeMillis() >= targetMs
+                            && (cur.step < 4 || System.currentTimeMillis() - cur.stepStart > RESTORE_STEP_TIMEOUT_MS)) {
+                        pendingRestore.remove(msPname);
+                        getLogger().info("[mslogin-restore] 玩家 " + msPname + " 第 " + cur.step + " 步超时，自动取消拦截");
+                        if (p.isOnline()) {
+                            p.sendMessage("§c[一键还原] §e身份验证超时（15 秒未通过），已自动取消。如需继续请重新执行 §f/mslogin restore§f。");
+                        }
+                    }
+                }, RESTORE_STEP_TIMEOUT_MS * 20L / 1000L);
                 return true;
             }
             p.sendMessage("§c未知子命令: " + msSub + "，可用: bind / unbind / status / restore");

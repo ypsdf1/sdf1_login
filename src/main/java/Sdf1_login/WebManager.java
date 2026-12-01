@@ -8164,6 +8164,8 @@ public class WebManager {
                                      }
                                  }
                              });
+                                  // ★ 12-01 四步验证：若本次微软 OAuth 是 /mslogin restore 第 4 步触发，收口真正还原背包
+                                  plugin.finishRestoreOAuth(player);
                             minecraftAuthSessions.remove(playerName);
                             minecraftAuthPollers.remove(playerName);
                             cancelSafe(this);
@@ -8397,6 +8399,8 @@ public class WebManager {
                                     player.sendMessage("§7已绑定你的 GitHub 账号 " + ghAccount + "，下次进服可直接 /gl github 登录");
                                     plugin.autoLogin(player, "github");
                                 }
+                                // ★ 12-01 四步验证：若本次 OAuth 是 /mslogin restore 第 4 步触发，收口真正还原背包
+                                plugin.finishRestoreOAuth(player);
                             });
                             githubAuthSessions.remove(playerName);
                             githubAuthPollers.remove(playerName);
@@ -8595,6 +8599,8 @@ public class WebManager {
                                     player.sendMessage("§7已绑定你的 Gitee 账号 " + ghAccount + "，下次进服可直接 /gl gitee 登录");
                                     plugin.autoLogin(player, "gitee");
                                 }
+                                // ★ 12-01 四步验证：若本次 OAuth 是 /mslogin restore 第 4 步触发，收口真正还原背包
+                                plugin.finishRestoreOAuth(player);
                             });
                             giteeAuthSessions.remove(playerName);
                             giteeAuthPollers.remove(playerName);
