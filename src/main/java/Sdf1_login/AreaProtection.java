@@ -184,6 +184,8 @@ public class AreaProtection implements Listener {
             = new ConcurrentHashMap<>();
     // ★ denyMove 豁免诊断日志节流（每玩家10秒）
     private final Map<UUID, Long> denyExemptLogTs = new ConcurrentHashMap<>();
+    // ★ 2026-12-02 续3：违禁品通配日志去重（"uuid|模式" → 上次命中集合，命中不变不打日志）
+    private final Map<String, Set<Material>> wildcardLogCache = new ConcurrentHashMap<>();
     // 防止传送时重复处理
     private final Set<UUID> teleporting
             = ConcurrentHashMap.newKeySet();
@@ -528,6 +530,8 @@ public class AreaProtection implements Listener {
         // 清标记
         playerMarkedEffects.remove(uid);
         playerCurrentArea.remove(uid);
+        // ★ 2026-12-02 续3：通配日志去重缓存随退出清理（防内存泄漏）
+        wildcardLogCache.keySet().removeIf(k -> k.startsWith(uid + "|"));
         // ★ 2026-12-02 续2：退出即离开领地（成就防作弊三条件门卫清「当前身处领地」）
         plugin.achievementEffectGuard.onLandLeave(uid);
     }
@@ -13241,7 +13245,8 @@ public class AreaProtection implements Listener {
                     rx.append(java.util.regex.Pattern.quote(parts[pi]));
                     if (pi < parts.length - 1) rx.append(".*");
                 }
-                java.util.regex.Pattern pat = java.util.regex.Pattern.compile(rx.toString());
+                java.util.regex.Pattern pat = java.util.regex.Pattern.compile(rx.toString(),
+                        java.util.regex.Pattern.CASE_INSENSITIVE);
                 Set<Material> bagMats = new HashSet<>();
                 for (ItemStack it : p.getInventory().getStorageContents()) {
                     if (it != null) bagMats.add(it.getType());
@@ -13255,6 +13260,9 @@ public class AreaProtection implements Listener {
                 // ★ 2026-12-02 续：通配模式同时命中「去掉通配符的字面名」——
                 //   *_bucket 也要拦字面的 bucket（用户要求："bucket 也是一个被拦截的目标"）。
                 //   候选：去 * → "_bucket"；去 "*_" → "bucket"；去 "_*" → 前缀字面。
+                //   ★ 续3（用户实锤）：Material.name() 是大写枚举名（WATER_BUCKET），
+                //   配置模式是小写（*_bucket）——equals/正则都必须忽略大小写，
+                //   否则 *_bucket 对 water_bucket 永远命中失败（生产日志 21:36 实锤）。
                 String[] literalCandidates = {
                         itemId.replace("*", ""),
                         itemId.replace("*_", ""),
@@ -13262,12 +13270,20 @@ public class AreaProtection implements Listener {
                 };
                 for (Material m : bagMats) {
                     for (String cand : literalCandidates) {
-                        if (m.name().equals(cand)) { matched.add(m); break; }
+                        if (m.name().equalsIgnoreCase(cand)) { matched.add(m); break; }
                     }
                 }
                 wildcardMatches.put(itemId, matched);
-                plugin.getLogger().info("[违禁品-通配] 玩家=" + p.getName() + " 领地=" + ac.name
-                        + " 模式=" + itemId + " 命中=" + matched);
+                // ★ 续3：命中集合与上次一致则不再打日志（玩家站领地里没收检查
+                //   高频触发，同模式同命中每几秒刷一条实锤）
+                String wlogKey = p.getUniqueId() + "|" + itemId;
+                Set<Material> lastHit = wildcardLogCache.get(wlogKey);
+                boolean changed = lastHit == null || !lastHit.equals(matched);
+                wildcardLogCache.put(wlogKey, matched);
+                if (changed) {
+                    plugin.getLogger().info("[违禁品-通配] 玩家=" + p.getName() + " 领地=" + ac.name
+                            + " 模式=" + itemId + " 命中=" + matched);
+                }
             } catch (Throwable t) {
                 plugin.getLogger().warning("[违禁品-通配] 模式解析失败: " + itemId + " 异常=" + t);
             }

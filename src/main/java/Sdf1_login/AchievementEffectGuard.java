@@ -206,6 +206,44 @@ public class AchievementEffectGuard implements Listener {
         return null;
     }
 
+    /** 三条件门卫日志节流（同玩家 30 秒最多一条——玩家站领地里效果高频变动，
+     *  每次效果变化都复核一次，不节流会每几秒刷一条日志实锤） */
+    private final Map<UUID, Long> gateLogTs = new HashMap<>();
+
+    /** 节流版门卫日志（msg 完整拼装好；30 秒内同玩家只打一条） */
+    private void logGateThrottled(Player p, String msg) {
+        if (p == null) return;
+        UUID uid = p.getUniqueId();
+        long now = System.currentTimeMillis();
+        Long last = gateLogTs.get(uid);
+        if (last != null && now - last < 30000L) return;
+        gateLogTs.put(uid, now);
+        plugin.getLogger().info(msg);
+    }
+
+    /**
+     * ★ 2026-12-02 续3：两分支验证——玩家身上带了效果时：
+     *   分支A：效果不带插件标记 = 玩家自己喝的药水/信标给的 → 放行，
+     *         绝不参与成就撤销判定（取交集时天然排除）；
+     *   分支B：效果带插件标记且实际生效 = 插件给的 → 拦截，唯一可触发成就撤销的来源。
+     *   依据（用户原话）：玩家自己喝药或者用信标绝对不可能拿到插件给的标记
+     *   ——标记只由插件贴出，是插件来源的可靠判据。
+     *
+     * @return 分支B 全集（插件给且实际生效的效果 ID）；玩家无任何插件给的效果 → 空集（分支A 放行）
+     */
+    private Set<String> branchPluginGivenLive(Player p, Set<String> marked) {
+        Set<String> active = new HashSet<>();
+        for (PotionEffect eff : p.getActivePotionEffects()) {
+            active.add(normalizeEffectId(eff.getType()));
+        }
+        // 已被自然到期/喝牛奶清掉的标记不参与判定
+        Set<String> live = new HashSet<>();
+        for (String m : marked) {
+            if (active.contains(m)) live.add(m);
+        }
+        return live;
+    }
+
     private final Main plugin;
 
     /** 插件给出去的效果标记：玩家 UUID → 本插件施加过的效果类型名（小写英文 ID） */
@@ -434,6 +472,7 @@ public class AchievementEffectGuard implements Listener {
             if (it.next().startsWith(uid + ":")) it.remove();
         }
         lastCheckTs.remove(uid);
+        gateLogTs.remove(uid);   // ★ 2026-12-02 续3：门卫日志节流表随退出清理
         for (java.util.Iterator<String> it = armorRevokeCooldown.iterator(); it.hasNext(); ) {
             if (it.next().startsWith(uid + ":")) it.remove();
         }
@@ -651,9 +690,10 @@ public class AchievementEffectGuard implements Listener {
         if (isGuardedAdvancement(key)) {
             if (hasPluginMarkedEffects(p)) {
                 // ★ 2026-12-02 续2：三条件门卫——不满足三条件 = 玩家正常完成，不压制不撤销
+                //   ★ 续3：日志 30 秒节流（完成事件可能高频连发）
                 String doneGate = landGateReason(p);
                 if (doneGate != null) {
-                    plugin.getLogger().info("[成就防作弊][三条件门卫] 成就完成不压制 玩家=" + p.getName()
+                    logGateThrottled(p, "[成就防作弊][三条件门卫] 成就完成不压制 玩家=" + p.getName()
                             + " 成就=" + key + " 原因=" + doneGate);
                     return;
                 }
@@ -848,29 +888,23 @@ public class AchievementEffectGuard implements Listener {
         }
 
         Set<String> marked = pluginMarked.get(uid);
-        if (marked == null || marked.isEmpty()) return;   // 没被插件碰过 → 绝不碰成就
+        if (marked == null || marked.isEmpty()) return;   // 分支A：身上没有任何插件给的效果 → 放行，绝不碰成就
 
-        // 玩家当前实际生效的效果集合
-        Set<String> active = new HashSet<>();
-        for (PotionEffect eff : p.getActivePotionEffects()) {
-            active.add(normalizeEffectId(eff.getType()));
-        }
-
-        // 已被自然到期/喝牛奶清掉的标记不参与判定
-        Set<String> live = new HashSet<>();
-        for (String m : marked) {
-            if (active.contains(m)) live.add(m);
-        }
+        // ★ 2026-12-02 续3：两分支验证（用户定调：玩家自己喝药/用信标绝对不可能
+        //   拿到插件给的标记 → 标记即插件来源判据）。分支A（非插件给的效果）已在
+        //   取交集时天然排除；这里只处理分支B（插件给且实际生效）。
+        Set<String> live = branchPluginGivenLive(p, marked);
         if (live.isEmpty()) {
             pluginMarked.remove(uid);
             return;
         }
 
         // ★ 2026-12-02 续2：三条件门卫——领地内成就吊销必须三条件全满足
-        //   （进入前无两成就 + 干净进入 + 身处领地且领地添加了效果），任一不满足 → 不撤销
+        //   （进入前无两成就 + 干净进入 + 身处领地且领地添加了效果），任一不满足 → 不撤销。
+        //   ★ 续3：日志 30 秒节流（站领地效果高频变动，每几秒一条会刷屏实锤）
         String gateReason = landGateReason(p);
         if (gateReason != null) {
-            plugin.getLogger().info("[成就防作弊][三条件门卫] 判定不撤销 玩家=" + p.getName()
+            logGateThrottled(p, "[成就防作弊][三条件门卫] 判定不撤销 玩家=" + p.getName()
                     + " 原因=" + gateReason);
             return;
         }
