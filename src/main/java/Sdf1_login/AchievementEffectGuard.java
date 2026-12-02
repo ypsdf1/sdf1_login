@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.io.File;
 
 /**
  * ★ 药水类成就防作弊（2026-10-04 用户要求）
@@ -98,6 +99,10 @@ public class AchievementEffectGuard implements Listener {
      *  用户定调（123批再续12）：「直到玩家独立完成一次，获得了这个成就，插件再不监管」。
      *  旧实现无条件撤销，把玩家在场地内独立完成的成就也撤了（退出/切维度弹吊销实锤）。 */
     private final Set<String> handCompleted = new HashSet<>();
+    /** ★ 2026-12-02 续：handCompleted 落盘文件（插件数据目录 handCompleted.txt，
+     *  每行 "uuid:advKey"）——纯内存集合在插件重启后清空，老玩家手打完成的成就
+     *  重启后又失去豁免，进领地照样被撤（用户截图实锤）。落盘后跨重启永久豁免。 */
+    private final File handCompletedFile;
     /** 装备成就撤销冷却（玩家UUID:成就key → 10 秒内同成就不再重复处理，扼制连刷） */
     private final Set<String> armorRevokeCooldown = new HashSet<>();
     /** ★ 第123批再续12：玩家「进入 PVP 竞技场前已有」的受管控成就（UUID → 进场时 isDone=true 的
@@ -120,11 +125,53 @@ public class AchievementEffectGuard implements Listener {
 
     public AchievementEffectGuard(Main plugin) {
         this.plugin = plugin;
+        // ★ 2026-12-02 续：handCompleted 落盘文件（重启后豁免不丢）
+        this.handCompletedFile = new File(plugin.getDataFolder(), "handCompleted.txt");
+        loadHandCompleted();
         // ★ 第123批再续12：用户定调——进场读一次成就：已有（手打过）→ 跳过；
         //   若无 → 保持现状高频无条件清理。玩家在 PVP 场地穿插件服装，进场前没
         //   拿过的受管控成就，高频定时器「MC 给一次就撤一次」；进场前已拿过的
         //   成就（老玩家手打过）永久不碰。不脱装备、不丢弃。
         startHighFrequencyRevokeTimer();
+    }
+
+    /** 启动时加载 handCompleted.txt（每行 "uuid:advKey"；坏行跳过） */
+    private void loadHandCompleted() {
+        if (handCompletedFile == null || !handCompletedFile.exists()) return;
+        try {
+            int loaded = 0;
+            try (java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(
+                            new java.io.FileInputStream(handCompletedFile),
+                            java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    String t = line.trim();
+                    if (t.isEmpty() || t.length() < 2 || t.indexOf(':') < 0) continue;
+                    if (handCompleted.add(t)) loaded++;
+                }
+            }
+            if (loaded > 0) {
+                plugin.getLogger().info("[成就防作弊] 已加载手打完成豁免记录 " + loaded
+                        + " 条（跨重启永久豁免）");
+            }
+        } catch (Throwable t) {
+            plugin.getLogger().warning("[成就防作弊] handCompleted.txt 加载失败: " + t);
+        }
+    }
+
+    /** ★ 落盘一条手打完成豁免（uuid:plainKey） */
+    private void saveHandCompleted(String entry) {
+        if (handCompletedFile == null) return;
+        try (java.io.BufferedWriter bw = new java.io.BufferedWriter(
+                new java.io.OutputStreamWriter(
+                        new java.io.FileOutputStream(handCompletedFile, true),
+                        java.nio.charset.StandardCharsets.UTF_8))) {
+            bw.write(entry);
+            bw.newLine();
+        } catch (Throwable t) {
+            plugin.getLogger().warning("[成就防作弊] handCompleted.txt 写入失败: " + t);
+        }
     }
 
     /**
@@ -507,9 +554,12 @@ public class AchievementEffectGuard implements Listener {
                 suppressAndRevoke(event, p, key, "成就完成时检测到插件来源效果");
             } else {
                 // ★ 2026-12-02：完成瞬间身上没有插件给的药水 = 玩家独立完成（自己喝药水凑齐）
-                //   → 记入 handCompleted 永久豁免高频定时器，不再弹吊销
+                //   → 记入 handCompleted 永久豁免高频定时器，不再弹吊销；★ 续：落盘跨重启
                 String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
-                handCompleted.add(p.getUniqueId() + ":" + plainKey);
+                String exemptEntry = p.getUniqueId() + ":" + plainKey;
+                if (handCompleted.add(exemptEntry)) {
+                    saveHandCompleted(exemptEntry);
+                }
                 // 时序防线：完成瞬间若已被 checkAndRevoke 误撤（身上残留插件效果先触发撤销），
                 // 这里把玩家手打完成的成就重建回来（条目写丢修复同款 awardCriteria）
                 Advancement adv2 = resolveAdvancement(key);
@@ -661,6 +711,11 @@ public class AchievementEffectGuard implements Listener {
             pluginMarked.remove(uid);
             return;
         }
+
+        // ★ 2026-12-02 续：诊断日志——撤销瞬间打出 marked/live 全集，
+        //   定位「玩家自己的效果为何被标成插件给的」的证据（用户复测要求证据驱动）
+        plugin.getLogger().info("[成就防作弊][诊断] 撤销判定 玩家=" + p.getName()
+                + " marked=" + marked + " live=" + live);
 
         // ★ 关键判定：两条成就要求的清单里，只要有任意一项在 live 里 → 撤销
         List<String> hitAllPotions = new ArrayList<>();

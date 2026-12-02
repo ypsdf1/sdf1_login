@@ -4626,6 +4626,13 @@ public class AreaProtection implements Listener {
         //   所以「先给效果、再按配置清负面」——否则新增的负面效果子菜单等于白配。
         List<PotionEffectType> given = giveRegionEffects(p, ac);
 
+        // ★ 2026-12-02 续：诊断日志——进领地给效果链路（定位成就误撤证据：
+        //   领地是否配了 giveEffects/badEffects、插件实际新给了哪些、贴标后 marked 全集）
+        plugin.getLogger().info("[防护-进领地给效果] 玩家=" + p.getName() + " 领地=" + ac.name
+                + " 配置增益=" + (ac.giveEffects == null ? "无" : ac.giveEffects.size() + "项")
+                + " 配置负面=" + (ac.badEffects == null ? "无" : ac.badEffects.size() + "项")
+                + " 插件新给=" + given);
+
         // 清除负面效果（clearAllBadEffects / peaceMode / clearEffects / denyRaid）
         clearBadEffects(p, ac);
 
@@ -13227,6 +13234,19 @@ public class AreaProtection implements Listener {
                 for (Material m : bagMats) {
                     if (pat.matcher(m.name()).matches()) matched.add(m);
                 }
+                // ★ 2026-12-02 续：通配模式同时命中「去掉通配符的字面名」——
+                //   *_bucket 也要拦字面的 bucket（用户要求："bucket 也是一个被拦截的目标"）。
+                //   候选：去 * → "_bucket"；去 "*_" → "bucket"；去 "_*" → 前缀字面。
+                String[] literalCandidates = {
+                        itemId.replace("*", ""),
+                        itemId.replace("*_", ""),
+                        itemId.replace("_*", "")
+                };
+                for (Material m : bagMats) {
+                    for (String cand : literalCandidates) {
+                        if (m.name().equals(cand)) { matched.add(m); break; }
+                    }
+                }
                 wildcardMatches.put(itemId, matched);
                 plugin.getLogger().info("[违禁品-通配] 玩家=" + p.getName() + " 领地=" + ac.name
                         + " 模式=" + itemId + " 命中=" + matched);
@@ -14404,11 +14424,15 @@ public class AreaProtection implements Listener {
         Player p = e.getPlayer();
         Block tgt = e.getBlock();
         if (tgt == null) return;
-        // 仅拦"倒液体桶"（水/岩浆）；装饰桶（装饰画）/盔甲桶不拦——按玩家主手桶内容判断
+        // 仅拦"倒液体桶"（水/岩浆/细雪）；装饰桶（装饰画/盔甲架）不拦——按玩家主手桶内容判断
+        // ★ 2026-12-02 续：旧版只判 BUCKET（空桶倒画）+ LAVA_BUCKET，漏了 WATER_BUCKET →
+        //   「液体使用已禁用」下玩家拿水桶倒水畅通（用户实锤：能放不能舀）。补上水桶（+细雪桶）。
         ItemStack held = p.getItemInHand();
         if (held == null) return;
         Material handMat = held.getType();
-        boolean emptyingLiquid = handMat == Material.BUCKET || handMat == Material.LAVA_BUCKET;
+        boolean emptyingLiquid = handMat == Material.WATER_BUCKET
+                || handMat == Material.LAVA_BUCKET
+                || handMat == Material.POWDER_SNOW_BUCKET;
         // 倒出后手会变成空桶/水→空气，但 e.getBlock() 的落点若是液体来源则必是放水
         if (!emptyingLiquid) {
             // 兜底：落点方块是水/岩浆且玩家主手持的是桶（任何桶），也视为放水
