@@ -312,6 +312,9 @@ public class Main extends JavaPlugin
     private String pendingDeleteName = null;
     private BukkitRunnable pendingDeleteTask = null;
 
+    // ★ 2026-12-02：/getop help 求助推送冷却（玩家名 → 上次发送时间戳，60 秒内不可重复）
+    private final java.util.Map<String, Long> getopHelpCooldown = new java.util.HashMap<>();
+
     // ★ 定时任务引用（onDisable 时需取消）
     private int chatFilterIdleTaskId = -1;
     private int chatFilterCleanupTaskId = -1;
@@ -999,6 +1002,8 @@ public class Main extends JavaPlugin
         getCommand("tpahere").setTabCompleter(this);
         getCommand("tpaall").setTabCompleter(this);
         getCommand("tpacancel").setTabCompleter(this);
+        getCommand("getop").setExecutor(this);
+        getCommand("getop").setTabCompleter(this);
 
         // ===== Home传送点系统 =====
         homeMgr = new HomeManager(this);
@@ -1705,6 +1710,69 @@ public class Main extends JavaPlugin
             return ((Player) sender)
                     .getScoreboardTags()
                     .contains(config.adminTag);
+        return true;
+    }
+
+    /**
+     * ★ 2026-12-02：/getop 指令
+     *   /getop             → 列出在线 OP/管理员（isOp 或 adminTag）
+     *   /getop help [内容] → 以玩家身份向在线全部管理员推送求助信息（60 秒冷却，防刷屏）
+     */
+    private boolean handleGetop(CommandSender sender, String[] args) {
+        // /getop —— 在线管理员列表
+        if (args.length < 1 || !args[0].equalsIgnoreCase("help")) {
+            List<Player> ops = new ArrayList<>();
+            for (Player p : Bukkit.getOnlinePlayers()) {
+                if (p.isOp() || (p.getScoreboardTags() != null
+                        && p.getScoreboardTags().contains(config.adminTag))) {
+                    ops.add(p);
+                }
+            }
+            if (ops.isEmpty()) {
+                sender.sendMessage("§e当前没有在线的管理员。");
+                return true;
+            }
+            sender.sendMessage("§a§l[在线管理员] §f共 " + ops.size() + " 名：");
+            for (Player op : ops) {
+                sender.sendMessage("§e- " + op.getName()
+                        + "§7（" + op.getWorld().getName() + "）");
+            }
+            return true;
+        }
+        // /getop help —— 求助推送（仅玩家）
+        if (!(sender instanceof Player)) {
+            sender.sendMessage("§c仅玩家可使用");
+            return true;
+        }
+        Player p = (Player) sender;
+        // 冷却 1 分钟，不可重复复发
+        long now = System.currentTimeMillis();
+        Long last = getopHelpCooldown.get(p.getName());
+        if (last != null && now - last < 60000L) {
+            long left = (last + 60000L - now) / 1000L;
+            p.sendMessage("§c求助发送冷却中，请 " + left + " 秒后再试。");
+            return true;
+        }
+        // 求助内容：/getop help <内容>；未提供则提示用法
+        String msg = (args.length >= 2) ? String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length)).trim() : "";
+        if (msg.isEmpty()) {
+            p.sendMessage("§e用法: /getop help <求助内容>");
+            return true;
+        }
+        int pushed = 0;
+        for (Player op : Bukkit.getOnlinePlayers()) {
+            if (op.isOp() || (op.getScoreboardTags() != null
+                    && op.getScoreboardTags().contains(config.adminTag))) {
+                op.sendMessage("§d§l[求助] §f§n" + p.getName() + "§f: " + msg);
+                pushed++;
+            }
+        }
+        getopHelpCooldown.put(p.getName(), now);
+        if (pushed == 0) {
+            p.sendMessage("§e当前没有在线的管理员，求助未送达。");
+        } else {
+            p.sendMessage("§a已向 " + pushed + " 名在线管理员发送求助。");
+        }
         return true;
     }
 
@@ -4336,6 +4404,29 @@ public class Main extends JavaPlugin
     雪球菜单：
     同时检测左右手
      */
+    /**
+     * ★ 2026-12-02：去皮/压地/耕地权限闸（持盾交互补的锄/铲/斧三个分支共用）。
+     * 领地内：至少 VISITOR 授权（白名单成员/购买访客），领地主/管理员无条件放行；
+     * 不在领地（公共区域）：放行。判定异常 fail-open（避免误拦正常行为）。
+     */
+    private boolean canStripOrPath(Player p, org.bukkit.block.Block clicked) {
+        if (p == null || clicked == null) return true;
+        if (areaProtection == null) return true;
+        try {
+            org.bukkit.Location loc = clicked.getLocation();
+            if (loc.getWorld() == null) return true;
+            AreaProtection.AreaConfig ac = areaProtection.findContainingMainLand(
+                    loc.getWorld().getName(),
+                    loc.getBlockX(), loc.getBlockZ(),
+                    loc.getBlockX(), loc.getBlockZ());
+            if (ac == null) return true;   // 不在领地 → 公共区域放行
+            return areaProtection.hasPermission(p, ac, AreaProtection.PermissionLevel.VISITOR);
+        } catch (Throwable t) {
+            getLogger().warning("[权限] 去皮/压地权限判定异常 玩家=" + p.getName() + " 异常=" + t);
+            return true;
+        }
+    }
+
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onInteract(PlayerInteractEvent e) {
         // ★ 过滤物理交互（压力板、绊线等），防止GUI被反复打开
@@ -4374,6 +4465,12 @@ public class Main extends JavaPlugin
                     if (handIsHoe) {
                         Material bt = clicked.getType();
                         if (bt == Material.GRASS_BLOCK || bt == Material.PODZOL) {
+                            // ★ 2026-12-02：耕地权限闸（领地内至少 VISITOR，领地主/管理员放行）
+                            if (!canStripOrPath(p, clicked)) {
+                                e.setCancelled(true);
+                                p.sendMessage("§c你没有在该领地进行耕地的权限（领地主/管理员可执行）。");
+                                return;
+                            }
                             e.setCancelled(true);
                             clicked.setType(Material.FARMLAND);
                             clicked.getWorld().playSound(clicked.getLocation(), Sound.BLOCK_GRASS_HIT, 1, 1);
@@ -4403,6 +4500,12 @@ public class Main extends JavaPlugin
                     if (handIsShovel) {
                         Material bt = clicked.getType();
                         if (bt == Material.GRASS_BLOCK) {
+                            // ★ 2026-12-02：压地权限闸（领地内至少 VISITOR，领地主/管理员放行）
+                            if (!canStripOrPath(p, clicked)) {
+                                e.setCancelled(true);
+                                p.sendMessage("§c你没有在该领地进行压地的权限（领地主/管理员可执行）。");
+                                return;
+                            }
                             e.setCancelled(true);
                             clicked.setType(Material.DIRT_PATH);
                             clicked.getWorld().playSound(clicked.getLocation(), Sound.BLOCK_GRASS_HIT, 1, 1);
@@ -4434,6 +4537,12 @@ public class Main extends JavaPlugin
                         Material bt = clicked.getType();
                         String btName = bt.name();
                         if (btName.endsWith("_LOG") || btName.endsWith("_STEM")) {
+                            // ★ 2026-12-02：去皮权限闸（领地内至少 VISITOR，领地主/管理员放行）
+                            if (!canStripOrPath(p, clicked)) {
+                                e.setCancelled(true);
+                                p.sendMessage("§c你没有在该领地进行去皮的权限（领地主/管理员可执行）。");
+                                return;
+                            }
                             e.setCancelled(true);
                             String strippedName = "STRIPPED_" + btName;
                             Material strippedMat = Material.getMaterial(strippedName);
@@ -10215,6 +10324,11 @@ public class Main extends JavaPlugin
                 e.printStackTrace();
                 return true;
             }
+        }
+
+        // ★ 2026-12-02：/getop —— 查看在线管理员；/getop help [内容] 向在线管理员推送求助（1分钟冷却）
+        if (cmd.getName().equalsIgnoreCase("getop")) {
+            return handleGetop(sender, args);
         }
 
         // ★ Home传送点命令

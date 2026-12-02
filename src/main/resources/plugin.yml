@@ -168,6 +168,9 @@ commands:
   tpacancel:
     description: 取消传送请求
     usage: /tpacancel
+  getop:
+    description: 查看在线管理员 / getop help 向管理员推送求助（1分钟冷却）
+    usage: /getop [help [内容]]
   tpaall:
     description: 请求传送所有人
     usage: /tpaall

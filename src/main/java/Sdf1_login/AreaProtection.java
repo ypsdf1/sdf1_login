@@ -13145,6 +13145,38 @@ public class AreaProtection implements Listener {
 
         if (allItems.isEmpty()) return 0;
 
+        // ★ 2026-12-02：违禁品通配符支持（如 *_bucket → 所有以 _bucket 结尾的物品全拦）。
+        //   通配条目 Material.matchMaterial 必然 null（会被当无效物品跳过），单独展开：
+        //   只扫玩家背包里实际持有的类型（≤37 种），按模式匹配出命中 Material 集合。
+        Set<Material> wildcardMaterials = new HashSet<>();
+        for (String itemId : allItems) {
+            if (itemId == null || itemId.indexOf('*') < 0) continue;
+            try {
+                String[] parts = itemId.split("\\*", -1);
+                StringBuilder rx = new StringBuilder();
+                for (int pi = 0; pi < parts.length; pi++) {
+                    rx.append(java.util.regex.Pattern.quote(parts[pi]));
+                    if (pi < parts.length - 1) rx.append(".*");
+                }
+                java.util.regex.Pattern pat = java.util.regex.Pattern.compile(rx.toString());
+                Set<Material> bagMats = new HashSet<>();
+                for (ItemStack it : p.getInventory().getStorageContents()) {
+                    if (it != null) bagMats.add(it.getType());
+                }
+                ItemStack off0 = p.getInventory().getItemInOffHand();
+                if (off0 != null) bagMats.add(off0.getType());
+                for (Material m : bagMats) {
+                    if (pat.matcher(m.name()).matches()) wildcardMaterials.add(m);
+                }
+                if (!wildcardMaterials.isEmpty()) {
+                    plugin.getLogger().info("[违禁品-通配] 玩家=" + p.getName() + " 领地=" + ac.name
+                            + " 模式=" + itemId + " 命中=" + wildcardMaterials);
+                }
+            } catch (Throwable t) {
+                plugin.getLogger().warning("[违禁品-通配] 模式解析失败: " + itemId + " 异常=" + t);
+            }
+        }
+
         int totalRemoved = 0;
         String confiscatedNames = "";
         // ★ 违禁品管理面板（2026-10-11）：捕获被没收的物品实体，供退出领地时归还
@@ -13183,7 +13215,8 @@ public class AreaProtection implements Listener {
             ItemStack[] storage = p.getInventory().getStorageContents();
             int count = 0;
             for (int i = 0; i < storage.length; i++) {
-                if (storage[i] != null && storage[i].getType() == mat) {
+                if (storage[i] != null
+                        && (storage[i].getType() == mat || wildcardMaterials.contains(storage[i].getType()))) {
                     ItemStack src = storage[i];
                     int amt = src.getAmount();
                     count += amt;
@@ -13201,7 +13234,7 @@ public class AreaProtection implements Listener {
             }
             // ★ 副手（OFFHAND）单独处理：getStorageContents() 不含副手，用 getItem/setItem 单独收
             ItemStack off = p.getInventory().getItemInOffHand();
-            if (off != null && off.getType() == mat) {
+            if (off != null && (off.getType() == mat || wildcardMaterials.contains(off.getType()))) {
                 int offAmt = off.getAmount();
                 count += offAmt;
                 ItemStack cap = new ItemStack(mat, offAmt);
@@ -13217,8 +13250,13 @@ public class AreaProtection implements Listener {
                 totalRemoved += count;
                 if (!confiscatedNames.isEmpty())
                     confiscatedNames += "§7、§e";
-                confiscatedNames += "§e" + ItemNameResolver.toChinese(mat)
-                        + " x" + count;
+                if (mat != null) {
+                    confiscatedNames += "§e" + ItemNameResolver.toChinese(mat)
+                            + " x" + count;
+                } else {
+                    // 通配条目（mat==null）：列出模式与总量
+                    confiscatedNames += "§e[通配 " + itemId + "] x" + count;
+                }
             }
         }
 

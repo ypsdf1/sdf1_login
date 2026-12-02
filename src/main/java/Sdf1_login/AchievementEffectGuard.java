@@ -93,6 +93,11 @@ public class AchievementEffectGuard implements Listener {
             ADV_OBTAIN_ARMOR, ADV_SHINY_GEAR, ADV_NETHERITE);
     /** 已撤销过的 (玩家UUID:成就key)，避免同玩家同成就重复刷日志/刷提示（不同成就不互拦） */
     private final Set<String> revokedLogged = new HashSet<>();
+    /** ★ 2026-12-02：玩家「独立完成」的成就（UUID:advKey）——完成瞬间身上没有插件给的
+     *  药水效果 = 玩家自己手打/自己喝药水完成的，永久豁免高频定时器撤销。
+     *  用户定调（123批再续12）：「直到玩家独立完成一次，获得了这个成就，插件再不监管」。
+     *  旧实现无条件撤销，把玩家在场地内独立完成的成就也撤了（退出/切维度弹吊销实锤）。 */
+    private final Set<String> handCompleted = new HashSet<>();
     /** 装备成就撤销冷却（玩家UUID:成就key → 10 秒内同成就不再重复处理，扼制连刷） */
     private final Set<String> armorRevokeCooldown = new HashSet<>();
     /** ★ 第123批再续12：玩家「进入 PVP 竞技场前已有」的受管控成就（UUID → 进场时 isDone=true 的
@@ -195,7 +200,8 @@ public class AchievementEffectGuard implements Listener {
         //   （插件发的装备、场内捡的、手动穿的、药水效果触发的），只要进场前没手打过就撤
         for (String key : allGuardedKeys()) {
             if (preExisting.contains(key)) continue;      // 进场前已有（手打过）→ 不碰
-            revokeAll(p, key, "高频定时器无条件撤销：进场前未获得的成就（插件发的/捡的/手穿的装备或药水触发的都撤）");
+            if (handCompleted.contains(p.getUniqueId() + ":" + key)) continue;  // ★ 场地内独立完成 → 永久豁免
+            revokeAll(p, key, "高频定时器撤销：进场前未获得且非独立完成的成就（插件发的/捡的/手穿的装备或药水触发的都撤）");
         }
     }
 
@@ -289,6 +295,9 @@ public class AchievementEffectGuard implements Listener {
         }
         lastCheckTs.remove(uid);
         for (java.util.Iterator<String> it = armorRevokeCooldown.iterator(); it.hasNext(); ) {
+            if (it.next().startsWith(uid + ":")) it.remove();
+        }
+        for (java.util.Iterator<String> it = handCompleted.iterator(); it.hasNext(); ) {
             if (it.next().startsWith(uid + ":")) it.remove();
         }
         // ★ 第123批再续12：离场清掉进场快照与在场所标记（避免离线残留影响下次进场）
@@ -497,6 +506,32 @@ public class AchievementEffectGuard implements Listener {
         if (isGuardedAdvancement(key)) {
             if (hasPluginMarkedEffects(p)) {
                 suppressAndRevoke(event, p, key, "成就完成时检测到插件来源效果");
+            } else {
+                // ★ 2026-12-02：完成瞬间身上没有插件给的药水 = 玩家独立完成（自己喝药水凑齐）
+                //   → 记入 handCompleted 永久豁免高频定时器，不再弹吊销
+                String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
+                handCompleted.add(p.getUniqueId() + ":" + plainKey);
+                // 时序防线：完成瞬间若已被 checkAndRevoke 误撤（身上残留插件效果先触发撤销），
+                // 这里把玩家手打完成的成就重建回来（条目写丢修复同款 awardCriteria）
+                Advancement adv2 = resolveAdvancement(key);
+                if (adv2 != null) {
+                    AdvancementProgress prog2 = p.getAdvancementProgress(adv2);
+                    if (prog2 != null && !prog2.isDone()) {
+                        java.util.Collection<String> defs = adv2.getCriteria();
+                        if (defs != null && !defs.isEmpty()) {
+                            try {
+                                prog2.awardCriteria(defs.iterator().next());
+                                plugin.getLogger().info("[成就防作弊] 独立完成成就被误撤后已重建 成就=" + key
+                                        + " 玩家=" + p.getName());
+                            } catch (Throwable t) {
+                                plugin.getLogger().warning("[成就防作弊] 独立完成成就重建失败 key=" + key
+                                        + " 玩家=" + p.getName() + " 异常=" + t);
+                            }
+                        }
+                    }
+                }
+                plugin.getLogger().info("[成就防作弊] 玩家独立完成 " + key
+                        + " 玩家=" + p.getName() + "（完成时无插件来源效果，永久豁免）");
             }
             return;
         }
@@ -670,6 +705,15 @@ public class AchievementEffectGuard implements Listener {
         Advancement adv = resolveAdvancement(advKey);
         if (adv == null) return;
 
+        // ★ 2026-12-02：独立完成豁免——玩家完成瞬间无插件效果 = 手打完成，永久不撤。
+        //   复发实锤：玩家主世界手打完成成就后，身上残留的插件效果（如进领地被加的
+        //   负面药水）触发 checkAndRevoke → live 非空 → 误撤 + 弹「从未真正获得过」提示。
+        //   豁免在 onAdvancementDone 完成瞬间登记（完成时无插件效果即手打）。
+        String plainKey = advKey.startsWith("minecraft:") ? advKey.substring("minecraft:".length()) : advKey;
+        if (handCompleted.contains(p.getUniqueId() + ":" + plainKey)) {
+            return;
+        }
+
         AdvancementProgress progress = p.getAdvancementProgress(adv);
         if (progress == null) return;
 
@@ -723,8 +767,10 @@ public class AchievementEffectGuard implements Listener {
             //   只说成就被吊销+请后期手打；技术细节只留服务端日志。
             // ★ 第123批再续2：0 信任模式——不要求玩家做任何操作，撤销由服务端自动完成；
             //   提示仅告知结果，成就 key 换成玩家看得懂的中文名（面板标题口径）。
+            // ★ 2026-12-02：提示文案修正——不说「从未真正获得过」（玩家可能手打完成但因
+            //   身上残留非正常来源效果被误撤过），只说成就被重置、请重新达成。
             p.sendMessage("§c§l[成就防作弊] 成就 §e" + advDisplayName(advKey)
-                    + " §c已被吊销。你此前从未真正获得过该成就，请后期重新手打达成。");
+                    + " §c已被重置。若你确已通过正常途径达成，请重新完成一次以恢复。");
         }
     }
 
@@ -736,8 +782,8 @@ public class AchievementEffectGuard implements Listener {
         if (advKey == null) return "未知成就";
         String plain = advKey.startsWith("minecraft:") ? advKey.substring("minecraft:".length()) : advKey;
         switch (plain) {
-            case "nether/all_potions": return "汹涌药水";
-            case "nether/all_effects": return "你是怎么到这里的？";
+            case "nether/all_potions": return "狂乱的鸡尾酒";
+            case "nether/all_effects": return "为什么会变成这样？";
             case "story/obtain_armor": return "整装上阵";
             case "story/shiny_gear": return "钻石护体";
             case "nether/netherite_armor": return "残骸裹身";
