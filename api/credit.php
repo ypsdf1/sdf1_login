@@ -438,9 +438,8 @@ switch ($action) {
         //   approved_at=0 标记"PHP端未应用"，Java 拉回后统一应用并标记
         $stmt = $db->prepare("UPDATE credit_records SET status = 'approved', score_change = ?, approved_at = 0, approve_reason = ? WHERE id = ?");
         $stmt->bindValue(1, $amount, SQLITE3_FLOAT);
-        // approved_at=0：PHP端未应用，Java端拉回后统一应用
-        $stmt->bindValue(3, $reason, SQLITE3_TEXT);
-        $stmt->bindValue(4, $recordId, SQLITE3_INTEGER);
+        $stmt->bindValue(2, $reason, SQLITE3_TEXT);
+        $stmt->bindValue(3, $recordId, SQLITE3_INTEGER);
         $stmt->execute();
         // ★ 第84批修复：不再直接 UPDATE users.credit_score
         //   Java 端 pullCreditFromPhp 拉回后统一应用积分并设置 approved_at

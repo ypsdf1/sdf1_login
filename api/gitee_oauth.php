@@ -401,9 +401,9 @@ switch ($action) {
         }
         $giteeLogin = $user['login'];
         $giteeEmail = $user['email'] ?? '';
-        // Gitee 的 email 可能是 null，走 /user/emails 接口拿
+        // Gitee 的 email 可能是 null，走 /v5/emails 接口拿（access_token 作 query 参数）
         if ($giteeEmail === '' || $giteeEmail === null) {
-            $emailRes = giteeGetAuth('https://gitee.com/api/v5/user/emails', $accessToken);
+            $emailRes = giteeGetAuth('https://gitee.com/api/v5/emails?access_token=' . urlencode($accessToken), $accessToken);
             if ($emailRes['http_code'] === 200) {
                 $emails = json_decode((string)$emailRes['body'], true);
                 if (is_array($emails)) {
