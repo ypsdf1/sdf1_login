@@ -184,8 +184,11 @@ public class AchievementEffectGuard implements Listener {
     }
 
     /**
-     * ★ 2026-12-02 续2：三条件门卫——领地内成就吊销的前提校验。
-     * 返回 null = 三条件全满足（允许撤销）；非 null = 不满足的条件说明（不撤销）。
+     * ★ 2026-12-02 续2 三条件门卫——领地内成就吊销的前提校验。
+     * ★ 续6（用户定调）：条件2 不再要求「净身入户」——只要玩家身上的效果命中插件标记
+     *   （当前有插件给且生效的效果）即算满足条件2。旧口径 cleanOnEnter（进入时干净）
+     *   把「带着别处插件效果进领地」的玩家误判为不撤销，与两分支验证（分支B 才拦截）
+     *   语义冲突。返回 null = 三条件全满足（允许撤销）；非 null = 不满足的条件说明。
      */
     private String landGateReason(Player p) {
         UUID uid = p.getUniqueId();
@@ -197,8 +200,9 @@ public class AchievementEffectGuard implements Listener {
         if (snap.hadAllPotions || snap.hadAllEffects) {
             return "进入领地[" + land + "]以前已获得管控成就[狂乱的鸡尾酒/为什么会变成这样？]（条件1）";
         }
-        if (!snap.cleanOnEnter) {
-            return "进入领地[" + land + "]以前身上带插件标记、非干净进入（条件2）";
+        // ★ 续6：条件2 = 身上效果命中插件标记（当前有插件给且生效的效果），不要求净身入户
+        if (!hasPluginMarkedEffects(p)) {
+            return "玩家身上没有命中插件标记的效果（条件2）";
         }
         if (!snap.landHasEffects) {
             return "领地[" + land + "]未为玩家添加效果增益（条件3后半）";
@@ -206,18 +210,16 @@ public class AchievementEffectGuard implements Listener {
         return null;
     }
 
-    /** 三条件门卫日志节流（同玩家 30 秒最多一条——玩家站领地里效果高频变动，
-     *  每次效果变化都复核一次，不节流会每几秒刷一条日志实锤） */
-    private final Map<UUID, Long> gateLogTs = new HashMap<>();
+    /** 上次门卫日志的状态指纹——状态无变化不打日志（用户定调：无变化就闭嘴） */
+    private final Map<UUID, String> lastGateLogState = new HashMap<>();
 
-    /** 节流版门卫日志（msg 完整拼装好；30 秒内同玩家只打一条） */
-    private void logGateThrottled(Player p, String msg) {
+    /** 状态变化才打门卫日志：stateKey 与上次一致 → 静默（玩家站领地里效果高频变动，
+     *  旧 30 秒节流仍会周期性冒日志；改为状态指纹比对，真无变化一条不打） */
+    private void logGateIfChanged(Player p, String stateKey, String msg) {
         if (p == null) return;
         UUID uid = p.getUniqueId();
-        long now = System.currentTimeMillis();
-        Long last = gateLogTs.get(uid);
-        if (last != null && now - last < 30000L) return;
-        gateLogTs.put(uid, now);
+        if (stateKey.equals(lastGateLogState.get(uid))) return;   // 状态无变化 → 闭嘴
+        lastGateLogState.put(uid, stateKey);
         plugin.getLogger().info(msg);
     }
 
@@ -472,7 +474,7 @@ public class AchievementEffectGuard implements Listener {
             if (it.next().startsWith(uid + ":")) it.remove();
         }
         lastCheckTs.remove(uid);
-        gateLogTs.remove(uid);   // ★ 2026-12-02 续3：门卫日志节流表随退出清理
+        lastGateLogState.remove(uid);   // ★ 2026-12-02 续6：门卫日志状态指纹随退出清理
         for (java.util.Iterator<String> it = armorRevokeCooldown.iterator(); it.hasNext(); ) {
             if (it.next().startsWith(uid + ":")) it.remove();
         }
@@ -690,11 +692,12 @@ public class AchievementEffectGuard implements Listener {
         if (isGuardedAdvancement(key)) {
             if (hasPluginMarkedEffects(p)) {
                 // ★ 2026-12-02 续2：三条件门卫——不满足三条件 = 玩家正常完成，不压制不撤销
-                //   ★ 续3：日志 30 秒节流（完成事件可能高频连发）
+                //   ★ 续6：状态变化才打日志（无变化闭嘴）
                 String doneGate = landGateReason(p);
                 if (doneGate != null) {
-                    logGateThrottled(p, "[成就防作弊][三条件门卫] 成就完成不压制 玩家=" + p.getName()
-                            + " 成就=" + key + " 原因=" + doneGate);
+                    logGateIfChanged(p, "done:" + key + "|" + doneGate,
+                            "[成就防作弊][三条件门卫] 成就完成不压制 玩家=" + p.getName()
+                                    + " 成就=" + key + " 原因=" + doneGate);
                     return;
                 }
                 // ★ 2026-12-02 续：区分「插件给的效果是否在成就要求清单里」。
@@ -900,12 +903,13 @@ public class AchievementEffectGuard implements Listener {
         }
 
         // ★ 2026-12-02 续2：三条件门卫——领地内成就吊销必须三条件全满足
-        //   （进入前无两成就 + 干净进入 + 身处领地且领地添加了效果），任一不满足 → 不撤销。
-        //   ★ 续3：日志 30 秒节流（站领地效果高频变动，每几秒一条会刷屏实锤）
+        //   （进入前无两成就 + 身上效果命中插件标记 + 身处领地且领地添加了效果），任一不满足 → 不撤销。
+        //   ★ 续6：状态变化才打日志（无变化闭嘴）
         String gateReason = landGateReason(p);
         if (gateReason != null) {
-            logGateThrottled(p, "[成就防作弊][三条件门卫] 判定不撤销 玩家=" + p.getName()
-                    + " 原因=" + gateReason);
+            logGateIfChanged(p, gateReason + "|" + String.join(",", new java.util.ArrayList<>(live)),
+                    "[成就防作弊][三条件门卫] 判定不撤销 玩家=" + p.getName()
+                            + " 原因=" + gateReason + " live=" + live);
             return;
         }
 

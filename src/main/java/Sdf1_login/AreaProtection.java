@@ -13291,6 +13291,9 @@ public class AreaProtection implements Listener {
 
         int totalRemoved = 0;
         String confiscatedNames = "";
+        // ★ 12-02 用户定调：玩家消息按【实际物品】逐行报（中文名×数量），
+        //   不出现「通配」这类运维黑话——玩家看不懂 *_bucket 是啥意思。
+        java.util.Map<Material, Integer> itemCounts = new java.util.LinkedHashMap<>();
         // ★ 违禁品管理面板（2026-10-11）：捕获被没收的物品实体，供退出领地时归还
         java.util.List<ItemStack> captured = new ArrayList<>();
 
@@ -13370,22 +13373,22 @@ public class AreaProtection implements Listener {
 
             if (count > 0) {
                 totalRemoved += count;
-                if (!confiscatedNames.isEmpty())
-                    confiscatedNames += "§7、§e";
-                if (mat != null) {
-                    confiscatedNames += "§e" + ItemNameResolver.toChinese(mat)
-                            + " x" + count;
-                } else {
-                    // 通配条目（mat==null）：列出模式与实际命中的物品名
-                    StringBuilder hitNames = new StringBuilder();
-                    for (Material m : targets) {
-                        if (hitNames.length() > 0) hitNames.append("/");
-                        hitNames.append(ItemNameResolver.toChinese(m));
-                    }
-                    confiscatedNames += "§e[通配 " + itemId + " 命中: " + hitNames + "] x" + count;
+                // ★ 12-02：按实际物品类型累计数量（通配/字面条目统一口径，
+                //   玩家消息里只出现水桶×1、岩浆桶×2 这种看得懂的名字）
+                for (Material m : targets) {
+                    itemCounts.merge(m, count, Integer::sum);
                 }
             }
         }
+
+        // ★ 12-02：玩家消息逐行拼装——一行一个物品「中文名×数量」
+        //   旧版 "[通配 *_bucket 命中: 水桶] x2" 玩家看不懂通配黑话（用户实锤）
+        StringBuilder itemLines = new StringBuilder();
+        for (java.util.Map.Entry<Material, Integer> en : itemCounts.entrySet()) {
+            if (itemLines.length() > 0) itemLines.append("\n");
+            itemLines.append(ItemNameResolver.toChinese(en.getKey())).append("×").append(en.getValue());
+        }
+        confiscatedNames = itemLines.toString();
 
         if (totalRemoved > 0) {
             // ★ 没收计数 +1 并落库（领地主可在违禁品面板查看累计没收次数）
@@ -13425,15 +13428,19 @@ public class AreaProtection implements Listener {
                     && !ac.confiscateMsg.isEmpty())
                     ? ac.confiscateMsg
                     : (ac.returnOnLeave
-                        ? "你的物品被设为违禁品，离开领地时会自动退还"
-                        : "你携带了违禁品，已被没收");
+                        ? "你进入这个领地，下面的物品被标记为违禁品，离开领地时会自动退还"
+                        : "你进入这个领地，下面的物品被标记为违禁品：");
             // ★ 替换变量
             msg = msg.replace("{player}", p.getName())
                     .replace("{area}", ac.name)
                     .replace("{count}", String.valueOf(totalRemoved))
                     .replace("{items}", confiscatedNames);
             p.sendMessage("§c§l[区域防护] §f" + msg);
-            p.sendMessage("§7" + (ac.returnOnLeave ? "违禁物品: " : "没收物品: ") + confiscatedNames);
+            // ★ 12-02：一行一个物品「中文名×数量」（旧版挤成一行还带 *_bucket 通配黑话，
+            //   玩家看不懂——用户定调：命中啥就说啥，直接告诉他被没收的是什么）
+            for (String line : confiscatedNames.split("\n")) {
+                if (!line.isEmpty()) p.sendMessage("§e  " + line);
+            }
 
             if (ac.enableAnnounce
                     && ac.announceTemplate != null

@@ -11,6 +11,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerChatEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
@@ -131,6 +132,27 @@ public class CustomScreenManager implements Listener {
                 plugin.getLogger().warning("[自定义屏幕] " + p.getName() + " 检查待签收通知异常: " + ex.getMessage());
             }
         }, 60L); // 3 秒
+    }
+
+    /**
+     * ★ 12-02 用户定调（拒签名单提前拦截）：玩家进入服务器【之前】就拦住——
+     *   AsyncPlayerPreLoginEvent 阶段命中 用户协议/deny.json 拒签名单 → 直接 disallow，
+     *   服务端不为其分配世界/区块（进写字楼前拦住，而不是进了楼保安睁一只眼闭一只眼
+     *   被人提醒了才送客）。deny.json 由 DenyListManager 懒重载（指纹判变）。
+     *   进服后的 checkAndShowPending 门禁保留作兜底（deny.json 热更时在线玩家下次进服仍拦）。
+     */
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onPreLogin(AsyncPlayerPreLoginEvent e) {
+        if (denyListManager == null) return;
+        try {
+            if (!denyListManager.isDeniedName(e.getName())) return;
+            e.disallow(AsyncPlayerPreLoginEvent.Result.KICK_BANNED,
+                    Component.text("您已拒签用户协议，无法进入服务器。如有疑问请联系管理员。"));
+            plugin.getLogger().info("[自定义屏幕] 预登录拦截拒签名单玩家: " + e.getName()
+                    + "（进服前拦截，不分配世界）");
+        } catch (Throwable t) {
+            plugin.getLogger().warning("[自定义屏幕] 预登录拦截异常: " + t.getMessage());
+        }
     }
 
     /**
@@ -1218,25 +1240,16 @@ public class CustomScreenManager implements Listener {
             p.showDialog(dialog);
             plugin.getLogger().info("[自定义屏幕] " + p.getName() + " 拒签二次确认 Dialog 已弹出");
         } catch (Exception ex) {
-            plugin.getLogger().warning("[自定义屏幕] 拒签确认 Dialog 弹出失败: " + ex.getMessage() + "，3 秒后重弹一次，仍失败则自动拒签送客。");
-            // ★ 15l-7m 兜底加固（用户定调"真正拒签协议也没送客"）：
-            //   旧版二次重弹失败只提示玩家手敲 /sdf1_login deny——但 Dialog pause 持续失败时
-            //   玩家也敲不了命令（界面被 Dialog 占用 / Geyser 通道断），拒签形同虚设。
-            //   改：二次重弹仍失败 → 直接 confirmDeny 走 executeDenyAction 自动送客（del 删号/kick），
-            //   玩家不敲命令也完成拒签闭环（对齐 15e「第一道闸就干活」铁律）。
-            plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
-                if (!p.isOnline()) return;
-                PendingSign cur = pendingSigs.get(p.getUniqueId());
-                if (cur == null) return; // 玩家已表态，无需再送客
-                try {
-                    showDenyConfirmDialog(p, cur);
-                } catch (Exception ex2) {
-                    plugin.getLogger().warning("[自定义屏幕] " + p.getName() + " 拒签 Dialog 二次重弹仍失败，自动拒签送客（执行 " + cur.actions.denyAction + " 动作）");
-                    p.sendMessage(Component.text("§c拒签确认 Dialog 弹出失败，已自动为您执行拒签（" + cur.actions.denyAction + "）。"));
-                    // 自动调 handleDenyCommand（confirmDeny → executeDenyAction → del 删号/kick 送客）
-                    handleDenyCommand(p, new String[0]);
-                }
-            }, 60L); // 3 秒
+            // ★ 12-02 用户定调「拒签就送客」：Dialog 不可用时不再重弹（重弹必然再失败、
+            //   白等 3 秒还可能被玩家 Esc 掉）——直接执行拒签动作（kick/del/ban）送客。
+            //   action.json 在 executeDenyAction 入口重读，拒签动作以当前配置为准。
+            plugin.getLogger().warning("[自定义屏幕] " + p.getName() + " 拒签确认 Dialog 弹出失败: "
+                    + ex.getMessage() + "，Dialog 不可用，直接执行拒签动作送客");
+            try {
+                confirmDeny(p, new File(ps.pendingFile).getName(), "");
+            } catch (Exception ex2) {
+                plugin.getLogger().severe("[自定义屏幕] " + p.getName() + " 自动拒签送客失败: " + ex2.getMessage());
+            }
         }
     }
 
