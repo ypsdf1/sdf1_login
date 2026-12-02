@@ -418,9 +418,12 @@ function secNginx404() {
  *   boot 令牌本身就是"读得到 config.php 的服务器管理员"凭据）；
  * - 其余一律 nginx 404（不是 403 —— 403 会暴露文件确实存在）。
  */
-function secTokenGate($allowBoot = false) {
+function secTokenGate($allowBoot = false, $allowEmergency = false) {
     // 引导模式：config 里还没有任何令牌、web.db 里也没有引导标记 → 本层先不生效。
     if (!secIsBootstrapped()) return;
+    // 应急模式（白名单含 0.0.0.0）：全站唯一放行页 admin_2fa_setup.php 任何人可进，
+    // 与 secGatePage 的应急语义一致 —— 令牌层不得把应急逃生舱锁死。
+    if ($allowEmergency && secIsEmergency()) return;
     $want = secToken();
     if ($want === '') return;
     $got = '';

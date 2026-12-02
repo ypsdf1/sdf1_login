@@ -210,7 +210,7 @@ if (is_file($ossTxt)) {
         <div class="si" data-p="recharge_orders" onclick="go('recharge_orders')">💳 充值对账</div>
         <div class="si" data-p="shop_config" onclick="go('shop_config')">🛒 充值商店配置</div>
         <div class="si" data-p="rules" onclick="go('rules')">📜 用户协议</div>
-        <div class="si" onclick="location.href='admin_2fa_setup.php'">🛡️ 安全配置（2FA / IP白名单 / 入口令牌）</div>
+        <div class="si" onclick="location.href='admin_2fa_setup.php?token=' + encodeURIComponent(SEC_TOKEN)">🛡️ 安全配置（2FA / IP白名单 / 入口令牌）</div>
     </div>
     <div class="content" id="C"></div>
 </div>
@@ -292,6 +292,8 @@ function go(p) {
     else if (p==='rules') loadRules(c);
 }
 
+// ★ 2026-12-02：内嵌入口令牌（本页已过第三层门禁），供跳转登录页/2FA 页时带令牌过门禁
+const SEC_TOKEN = <?php echo json_encode((string)secToken()); ?>;
 // 检查登录状态
 (async function(){
     try {
@@ -308,11 +310,11 @@ function go(p) {
             }
         });
         if (!d.data || !d.data.logged_in) {
-            location.href='admin_login.php';
+            location.href='admin_login.php' + (SEC_TOKEN ? '?token=' + encodeURIComponent(SEC_TOKEN) : '');
             return;
         }
         if (d.data.need_2fa) {
-            location.href='admin_2fa.php';
+            location.href='admin_2fa.php' + (SEC_TOKEN ? '?token=' + encodeURIComponent(SEC_TOKEN) : '');
             return;
         }
         go('dashboard');
@@ -333,7 +335,7 @@ async function loadDashboard(el) {
             headers: { 'X-Requested-With': 'XMLHttpRequest' }
         }).then(r => r.text().then(t => { try { return JSON.parse(t.replace(/^\uFEFF/,'').trim()); } catch(e) { console.error('Status JSON error:', t.substring(0,200)); throw e; } }));
         if (s.success && s.data && s.data.need_2fa) {
-            location.href='admin_2fa.php';
+            location.href='admin_2fa.php' + (SEC_TOKEN ? '?token=' + encodeURIComponent(SEC_TOKEN) : '');
             return;
         }
         if (!s.success || !s.data || !s.data.logged_in) {
@@ -2080,7 +2082,7 @@ function toast(msg,type='ok') {
 }
 async function doLogout() {
     await postApi('logout',{});
-    location.href='admin_login.php';
+    location.href='admin_login.php' + (SEC_TOKEN ? '?token=' + encodeURIComponent(SEC_TOKEN) : '');
 }
 
 // ===== 模态框输入（替代prompt）=====

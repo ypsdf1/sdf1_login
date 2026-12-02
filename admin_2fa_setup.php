@@ -13,6 +13,9 @@
 require_once __DIR__ . '/security.php';
 secEnsureSession();
 
+// ★ 2026-12-02 加固：补第三层入口令牌 —— allowBoot=true（boot 凭据恢复入口），
+//   allowEmergency=true（0.0.0.0 应急门是全站唯一逃生舱，令牌层不得锁死它）。
+secTokenGate(true, true);
 // IP 白名单闸门 + boot 引导令牌解锁
 secGatePage(true);
 $boot = secBootSessionActive();
@@ -51,14 +54,14 @@ if ($boot) {
 } elseif ($loggedIn) {
     // 已登录：若 2FA 已启用但本会话未验证 → 先去验证页
     if (defined('SEC_2FA_ENABLED') && SEC_2FA_ENABLED && empty($_SESSION['admin_2fa_ok'])) {
-        header('Location: admin_2fa.php');
+        header('Location: ' . secTokenUrl('admin_2fa.php'));
         exit;
     }
     $mode = 'session';
 } elseif ($needInit) {
     $mode = 'init';
 } else {
-    header('Location: admin_login.php');
+    header('Location: ' . secTokenUrl('admin_login.php'));
     exit;
 }
 
@@ -171,7 +174,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $mode !== 'none') {
                 //    刚生成、没保存过的随机值，直接渲染出来会骗人（保存后就对不上了）。
                 $_SESSION['sec_flash_ok'] = '初始化完成：管理密码已设置，IP 白名单已保存（' . count($items)
                     . ' 条），门禁已转为强制模式。请立刻收藏本页显示的后台入口地址。';
-                header('Location: admin_2fa_setup.php');
+                header('Location: ' . secTokenUrl('admin_2fa_setup.php'));
                 exit;
             } elseif ($act === 'save_whitelist') {
                 $items = secParseWhitelistText(isset($_POST['whitelist']) ? (string)$_POST['whitelist'] : '');
@@ -272,7 +275,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $mode !== 'none') {
                 //   (否则会误报"未知操作")。静默返回 + 提示重试; 非空但真不匹配才报未知操作。
                 if ($act === '') {
                     $_SESSION['sec_flash_ok'] = '本次请求未携带操作标记(CF/网络抖动), 未执行任何保存。请重试。';
-                    header('Location: admin_2fa_setup.php'); exit;
+                    header('Location: ' . secTokenUrl('admin_2fa_setup.php')); exit;
                 }
                 secLog('unknown_act', 'act=' . $act);
                 throw new Exception('未知操作: ' . htmlspecialchars($act, ENT_QUOTES, 'UTF-8'));

@@ -111,7 +111,7 @@ require_once __DIR__ . '/security.php';   // 第四层：全局限流（2026-09-
         <div class="msg">页面不存在或已被移除</div>
         <div class="links">
             <a href="player.php">玩家商城</a>
-            <a href="admin_login.php">管理后台</a>
+            <a href="<?php echo secTokenUrl('admin_login.php'); ?>">管理后台</a>
         </div>
     </div>
 </body>

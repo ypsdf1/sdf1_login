@@ -6,6 +6,9 @@
  */
 require_once __DIR__ . '/security.php';
 secEnsureSession();
+// ★ 2026-12-02 加固：补第三层入口令牌 —— 与 admin.php 同款，无令牌/boot 一律 nginx 404。
+//   allowBoot=true：boot 凭据仍是恢复入口（secGatePage 的 boot 恢复跳转依赖本页可达）。
+secTokenGate(true);
 // IP 白名单闸门；boot 引导会话（配置流程中转）也放行
 secGatePage(true);
 
@@ -21,15 +24,14 @@ if (!secIpAllowed() && secBootAuthenticate()) {
 $enabled = defined('SEC_2FA_ENABLED') && SEC_2FA_ENABLED;
 $err = '';
 
-// 未启用 → 引导去配置页
+// 未启用 → 引导去配置页（★ 第三层：带令牌过门禁）
 if (!$enabled) {
-    header('Location: admin_2fa_setup.php');
+    header('Location: ' . secTokenUrl('admin_2fa_setup.php'));
     exit;
 }
-// 未登录 / 旧纪元会话 → 回登录页
-// （本页只依赖 security.php，不加载 core.php，故用等价内联判定）
+// 未登录 / 旧纪元会话 → 回登录页（★ 带令牌）
 if (empty($_SESSION['admin_auth']) || !secSessionEpochOk()) {
-    header('Location: admin_login.php');
+    header('Location: ' . secTokenUrl('admin_login.php'));
     exit;
 }
 // 已通过 → 直接进后台（★ 第三层：必须带上入口令牌，否则 admin.php 会返回 404）

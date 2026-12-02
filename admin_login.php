@@ -1,6 +1,10 @@
 <?php
 // ★ 紧急加固（2026-09-29）：第二层 IP 白名单 —— 登录页本身也只对白名单 IP 开放
+// ★ 2026-12-02 加固：补第三层入口令牌 —— 无 ?token= 且无 boot 凭据一律 nginx 404，
+//   与 admin.php 同款（此前登录页只有 IP 白名单层，攻击者直打本页可绕过令牌层）。
+//   allowBoot=true：boot 凭据（服务器侧 config.php 持有）仍是「令牌丢失」时的恢复入口。
 require_once __DIR__ . '/security.php';
+secTokenGate(true);
 secGatePage();
 // ★ 首跑顺序（2026-10-09）：装库先于安全配置 —— install.php 还没跑完就先去装库。
 //   引导模式下 secGatePage 已先行 302；这里兜住的是「本机 127.0.0.1 直连」与
@@ -113,7 +117,8 @@ require_once __DIR__ . '/db_guard.php';
                 const tk = (data.data && data.data.token) ? ('?token=' + encodeURIComponent(data.data.token)) : '';
                 // ★ 第一层：启用二次验证时先进 6 位动态码验证页，通过后再进后台
                 if (data.data && data.data.need_2fa) {
-                    window.location.href = 'admin_2fa.php';
+                    // ★ 第三层：2FA 页同样过令牌门禁，跳转必须带上令牌
+                    window.location.href = 'admin_2fa.php' + tk;
                 } else {
                     window.location.href = 'admin.php' + tk;
                 }
