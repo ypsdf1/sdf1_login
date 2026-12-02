@@ -113,6 +113,99 @@ public class AchievementEffectGuard implements Listener {
     /** 当前处于 PVP 世界的玩家（UUID）。用于判定「首次进入」触发进场快照 */
     private final Set<UUID> inPvpWorld = new HashSet<>();
 
+    // ★ 2026-12-02 续2（用户定调）：领地内成就吊销三条件快照。
+    //   条件1：玩家【进入这个领地以前】从未获得 all_potions/all_effects 两成就
+    //   条件2：玩家【进入这个领地以前】身上不带插件标记（干净进领地）
+    //   条件3：玩家身处领地内，且领地为他在身上添加了至少 1 个效果增益
+    //   三条件全满足 → 撤销；任一不满足 → 不撤销。
+    //   语义：玩家空手进配了效果的领地 → 插件给效果凑成成就 = 作弊 → 撤；
+    //   玩家自己带着效果/成就进领地（进入前身上有插件标记或已有成就）→ 不撤。
+    /** 玩家当前身处哪个领地（UUID → landName；不在领地 = null） */
+    private final Map<UUID, String> playerCurrentLand = new HashMap<>();
+    /** 进入领地时的快照（UUID → landName → 快照） */
+    private final Map<UUID, Map<String, EnterSnapshot>> enterSnapshots = new HashMap<>();
+
+    /** 进入领地快照 */
+    static class EnterSnapshot {
+        /** 进入时 all_potions 是否已 done（true = 进入前已获得 → 永久不撤该成就） */
+        boolean hadAllPotions;
+        /** 进入时 all_effects 是否已 done */
+        boolean hadAllEffects;
+        /** 进入时身上不带任何插件标记（条件2） */
+        boolean cleanOnEnter;
+        /** 该领地配置了至少 1 个效果增益（条件3 的领地侧） */
+        boolean landHasEffects;
+    }
+
+    // ==================== 领地进入快照（三条件门卫，2026-12-02 续2） ====================
+
+    /**
+     * ★ 2026-12-02 续2：玩家进入领地时调用（AreaProtection.applyRegionEffects
+     *  在贴标【前】调用）——捕获进入快照，供成就吊销三条件门卫判定。
+     *
+     *  <p>三条件（用户定调原文）：</p>
+     *  <ol>
+     *    <li>进入这个领地以前，从未获得[狂乱的鸡尾酒]&[为什么会变成这样？]这 2 个管控成就；</li>
+     *    <li>进入这个领地以前，身上不带插件标记（干净进领地）；</li>
+     *    <li>玩家身处领地内，且领地为他在身上添加了至少 1 个效果增益。</li>
+     *  </ol>
+     *  <p>三条件全满足 → 撤销；任一不满足 → 不撤销。</p>
+     *
+     *  <p>每次进入都刷新快照（覆盖旧值）——「进入这个领地以前」以最近一次进入
+     *  那一刻的状态为准：玩家在两次进入之间手打完成了成就，再进领地时快照读到
+     *  done=true → 条件1 不满足 → 插件效果再好也不撤（保护手打成就）。</p>
+     *
+     * @param landAddedEffects 该领地为玩家实际添加了 ≥1 个效果增益（条件3 的领地侧）
+     */
+    public void onLandEnter(UUID uid, Player p, String landName, boolean landAddedEffects) {
+        if (uid == null || landName == null) return;
+        EnterSnapshot snap = new EnterSnapshot();
+        if (p != null && p.isOnline()) {
+            snap.hadAllPotions = isDone(p, ADV_KEY_ALL_POTIONS);
+            snap.hadAllEffects = isDone(p, ADV_KEY_ALL_EFFECTS);
+            snap.cleanOnEnter = !hasPluginMarkedEffects(p);
+        }
+        snap.landHasEffects = landAddedEffects;
+        enterSnapshots.computeIfAbsent(uid, k -> new HashMap<>()).put(landName, snap);
+        playerCurrentLand.put(uid, landName);
+        plugin.getLogger().info("[成就防作弊] 领地进入快照 玩家=" + (p == null ? uid : p.getName())
+                + " 领地=" + landName
+                + " 进入前已有[狂乱的鸡尾酒]=" + snap.hadAllPotions
+                + " 进入前已有[为什么会变成这样？]=" + snap.hadAllEffects
+                + " 进入时干净=" + snap.cleanOnEnter
+                + " 领地添加效果=" + snap.landHasEffects
+                + "（三条件全满足才允许吊销）");
+    }
+
+    /** ★ 2026-12-02 续2：玩家离开领地时调用（AreaProtection 各离开路径）——清「当前身处领地」。 */
+    public void onLandLeave(UUID uid) {
+        if (uid == null) return;
+        playerCurrentLand.remove(uid);
+    }
+
+    /**
+     * ★ 2026-12-02 续2：三条件门卫——领地内成就吊销的前提校验。
+     * 返回 null = 三条件全满足（允许撤销）；非 null = 不满足的条件说明（不撤销）。
+     */
+    private String landGateReason(Player p) {
+        UUID uid = p.getUniqueId();
+        String land = playerCurrentLand.get(uid);
+        if (land == null) return "玩家当前不在任何领地内（条件3前半：身处领地内）";
+        Map<String, EnterSnapshot> byLand = enterSnapshots.get(uid);
+        EnterSnapshot snap = byLand == null ? null : byLand.get(land);
+        if (snap == null) return "领地[" + land + "]进入快照缺失（条件1/2/3）";
+        if (snap.hadAllPotions || snap.hadAllEffects) {
+            return "进入领地[" + land + "]以前已获得管控成就[狂乱的鸡尾酒/为什么会变成这样？]（条件1）";
+        }
+        if (!snap.cleanOnEnter) {
+            return "进入领地[" + land + "]以前身上带插件标记、非干净进入（条件2）";
+        }
+        if (!snap.landHasEffects) {
+            return "领地[" + land + "]未为玩家添加效果增益（条件3后半）";
+        }
+        return null;
+    }
+
     private final Main plugin;
 
     /** 插件给出去的效果标记：玩家 UUID → 本插件施加过的效果类型名（小写英文 ID） */
@@ -349,6 +442,10 @@ public class AchievementEffectGuard implements Listener {
         // ★ 第123批再续12：离场清掉进场快照与在场所标记（避免离线残留影响下次进场）
         pvpPreExisting.remove(uid);
         inPvpWorld.remove(uid);
+        // ★ 2026-12-02 续2：退出即离开领地（清「当前身处领地」；enterSnapshots 随
+        //   玩家退出清空，下次进入重新捕获快照）
+        playerCurrentLand.remove(uid);
+        enterSnapshots.remove(uid);
     }
 
     /** 该玩家当前是否还带着插件给的效果（诊断用） */
@@ -428,6 +525,8 @@ public class AchievementEffectGuard implements Listener {
 
         // ① 药水类两条（原有）：身上带插件给的效果就撤
         if (isGuardedAdvancement(key)) {
+            // ★ 2026-12-02 续2：三条件门卫——不在领地/非干净进入/领地没给效果 → 不撤
+            if (landGateReason(p) != null) return;
             if (hasPluginMarkedEffects(p)) {
                 revokeAll(p, key, "criterion 授予时检测到插件来源效果");
                 // grant 阶段进度未 done 是常态，revokeAll 的 isDone 判会拦住 →
@@ -551,7 +650,62 @@ public class AchievementEffectGuard implements Listener {
         // 药水类两条：身上带插件给的效果 → 压制播报 + 尽力撤销
         if (isGuardedAdvancement(key)) {
             if (hasPluginMarkedEffects(p)) {
-                suppressAndRevoke(event, p, key, "成就完成时检测到插件来源效果");
+                // ★ 2026-12-02 续2：三条件门卫——不满足三条件 = 玩家正常完成，不压制不撤销
+                String doneGate = landGateReason(p);
+                if (doneGate != null) {
+                    plugin.getLogger().info("[成就防作弊][三条件门卫] 成就完成不压制 玩家=" + p.getName()
+                            + " 成就=" + key + " 原因=" + doneGate);
+                    return;
+                }
+                // ★ 2026-12-02 续：区分「插件给的效果是否在成就要求清单里」。
+                //   场景实锤（用户截图）：玩家在领地内（插件给了生命恢复/跳跃提升等正面增益），
+                //   自己喝药水凑齐 all_potions 的 17 种负面效果完成成就 → 完成瞬间身上带着
+                //   插件效果 → 旧实现一律判作弊撤销。但生命恢复/跳跃提升是正面效果，
+                //   根本不在 all_potions 的 17 种负面清单里——玩家是自己凑齐的，
+                //   插件效果只是清单外的附带增益 → 独立完成，必须豁免。
+                //   判定：插件标记的效果与成就要求清单取交集，空 = 玩家独立凑齐 → 豁免；
+                //   非空 = 插件给的效果恰好补全成就 → 作弊 → 撤销。
+                java.util.Set<String> markedNow = pluginMarked.get(p.getUniqueId());
+                String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
+                boolean pluginInRequired = false;
+                if (markedNow != null && !markedNow.isEmpty()) {
+                    java.util.Set<String> required = plainKey.equals(ADV_KEY_ALL_POTIONS)
+                            ? ADV_SET_ALL_POTIONS : ADV_SET_ALL_EFFECTS;
+                    for (String need : required) {
+                        if (markedNow.contains(need)) { pluginInRequired = true; break; }
+                    }
+                }
+                if (!pluginInRequired) {
+                    // ★ 插件给的效果不在成就清单 → 玩家独立完成（自己喝药水凑齐）→ 永久豁免
+                    String plainKey2 = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
+                    String exemptEntry = p.getUniqueId() + ":" + plainKey2;
+                    if (handCompleted.add(exemptEntry)) {
+                        saveHandCompleted(exemptEntry);
+                    }
+                    // 时序防线：完成瞬间若已被 checkAndRevoke 误撤，重建回来
+                    Advancement adv2 = resolveAdvancement(key);
+                    if (adv2 != null) {
+                        AdvancementProgress prog2 = p.getAdvancementProgress(adv2);
+                        if (prog2 != null && !prog2.isDone()) {
+                            java.util.Collection<String> defs = adv2.getCriteria();
+                            if (defs != null && !defs.isEmpty()) {
+                                try {
+                                    prog2.awardCriteria(defs.iterator().next());
+                                    plugin.getLogger().info("[成就防作弊] 独立完成成就被误撤后已重建 成就=" + key
+                                            + " 玩家=" + p.getName());
+                                } catch (Throwable t) {
+                                    plugin.getLogger().warning("[成就防作弊] 独立完成成就重建失败 key=" + key
+                                            + " 玩家=" + p.getName() + " 异常=" + t);
+                                }
+                            }
+                        }
+                    }
+                    plugin.getLogger().info("[成就防作弊] 玩家独立完成 " + key
+                            + " 玩家=" + p.getName()
+                            + "（完成时插件给的效果不在成就清单：marked=" + markedNow + "）→ 永久豁免");
+                } else {
+                    suppressAndRevoke(event, p, key, "成就完成时检测到插件来源效果（插件效果在成就清单内）");
+                }
             } else {
                 // ★ 2026-12-02：完成瞬间身上没有插件给的药水 = 玩家独立完成（自己喝药水凑齐）
                 //   → 记入 handCompleted 永久豁免高频定时器，不再弹吊销；★ 续：落盘跨重启
@@ -709,6 +863,15 @@ public class AchievementEffectGuard implements Listener {
         }
         if (live.isEmpty()) {
             pluginMarked.remove(uid);
+            return;
+        }
+
+        // ★ 2026-12-02 续2：三条件门卫——领地内成就吊销必须三条件全满足
+        //   （进入前无两成就 + 干净进入 + 身处领地且领地添加了效果），任一不满足 → 不撤销
+        String gateReason = landGateReason(p);
+        if (gateReason != null) {
+            plugin.getLogger().info("[成就防作弊][三条件门卫] 判定不撤销 玩家=" + p.getName()
+                    + " 原因=" + gateReason);
             return;
         }
 

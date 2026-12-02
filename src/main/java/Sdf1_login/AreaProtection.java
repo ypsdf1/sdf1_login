@@ -528,6 +528,8 @@ public class AreaProtection implements Listener {
         // 清标记
         playerMarkedEffects.remove(uid);
         playerCurrentArea.remove(uid);
+        // ★ 2026-12-02 续2：退出即离开领地（成就防作弊三条件门卫清「当前身处领地」）
+        plugin.achievementEffectGuard.onLandLeave(uid);
     }
 
     /**
@@ -4011,6 +4013,8 @@ public class AreaProtection implements Listener {
             playerCurrentArea.put(uid, newArea);
         } else {
             playerCurrentArea.remove(uid);
+            // ★ 2026-12-02 续2：移动离开领地（成就防作弊三条件门卫清「当前身处领地」）
+            plugin.achievementEffectGuard.onLandLeave(uid);
         }
     }
 
@@ -4168,7 +4172,12 @@ public class AreaProtection implements Listener {
         // ★ 2026-10-04：负面配置拆出后，不能再只判 giveEffects 为空就返回
         boolean hasGive = ac.giveEffects != null && !ac.giveEffects.isEmpty();
         boolean hasBad = ac.badEffects != null && !ac.badEffects.isEmpty();
-        if (!hasGive && !hasBad) return;
+        if (!hasGive && !hasBad) {
+            // ★ 2026-12-02 续2：无效果配置的领地也记进入快照（landHasEffects=false
+            //   → 成就防作弊三条件门卫条件3 不满足 → 永不因该领地吊销成就）
+            plugin.achievementEffectGuard.onLandEnter(uid, p, areaName, false);
+            return;
+        }
         // 查DB：该玩家在此区域是否已有效果记录
         List<String> dbEffects =
                 getPlayerEffectNames(uid, areaName);
@@ -4221,6 +4230,9 @@ public class AreaProtection implements Listener {
             }
         }
 
+        // ★ 2026-12-02 续2：进入领地快照（必须在贴标【前】捕获——条件2要求
+        //   「进入这个领地以前身上不带插件标记」，贴标后再捕获就永远脏了）
+        plugin.achievementEffectGuard.onLandEnter(uid, p, areaName, !applied.isEmpty());
         // ★ 成就防作弊贴标：这批是插件给的效果，必须登记
         markPluginEffects(uid, applied);
 
@@ -5230,6 +5242,8 @@ public class AreaProtection implements Listener {
             playerCurrentArea.put(uid, toName);
         } else {
             playerCurrentArea.remove(uid);
+            // ★ 2026-12-02 续2：传送离开领地（成就防作弊三条件门卫清「当前身处领地」）
+            plugin.achievementEffectGuard.onLandLeave(uid);
         }
     }
 
@@ -12453,7 +12467,11 @@ public class AreaProtection implements Listener {
             return true;
         } else if ("confiscate_add".equals(inputType)) {
             // ★ 违禁品管理面板：添加访客禁带物品（2026-10-11）
-            if (message.trim().equals("取消") || message.trim().equalsIgnoreCase("cancel")) {
+            // ★ 2026-12-02 续：诊断日志——玩家输入内容全记录（定位 cancel/取消 没生效的原因）
+            plugin.getLogger().info("[违禁品-输入] 玩家=" + p.getName() + " 领地=" + landName
+                    + " 输入=[" + message.trim() + "]");
+            String inputTrim = message.trim();
+            if (inputTrim.equals("取消") || inputTrim.equalsIgnoreCase("cancel") || inputTrim.equals("0")) {
                 p.sendMessage(Component.text("§e已取消添加，保持原样"));
                 if (plugin.areaCLIManager != null) plugin.areaCLIManager.showConfiscateManagement(p, landName);
                 return true;

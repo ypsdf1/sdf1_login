@@ -1137,7 +1137,7 @@ public class AreaGUIManager implements Listener {
                 // 添加禁带物品 → 关闭GUI转聊天输入
                 p.closeInventory();
                 areaProtect.setPendingEffectInput(p.getUniqueId(), landName, "confiscate_add", 1);
-                p.sendMessage("§e§l[违禁品] §f请在聊天栏输入物品名（支持中文，如 §e钻石、黑曜石§f），输入 §c取消 §7放弃");
+                p.sendMessage("§e§l[违禁品] §f请在聊天栏输入物品名（支持中文，如 §e钻石、黑曜石§f；支持通配符如 §e*_bucket§f），输入 §c取消/cancel §7放弃");
                 return;
             }
             if (raw == 48) {
