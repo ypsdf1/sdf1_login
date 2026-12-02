@@ -1753,12 +1753,10 @@ public class Main extends JavaPlugin
             p.sendMessage("§c求助发送冷却中，请 " + left + " 秒后再试。");
             return true;
         }
-        // 求助内容：/getop help <内容>；未提供则提示用法
+        // 求助内容：/getop help [内容] —— 2026-12-02 用户要求：msg 可选，不强迫输入求助内容；
+        //   未填写时推送占位文案，管理员仍会收到提醒并主动联系玩家
         String msg = (args.length >= 2) ? String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length)).trim() : "";
-        if (msg.isEmpty()) {
-            p.sendMessage("§e用法: /getop help <求助内容>");
-            return true;
-        }
+        if (msg.isEmpty()) msg = "（未填写具体内容，请主动联系该玩家）";
         int pushed = 0;
         for (Player op : Bukkit.getOnlinePlayers()) {
             if (op.isOp() || (op.getScoreboardTags() != null
@@ -4405,11 +4403,13 @@ public class Main extends JavaPlugin
     同时检测左右手
      */
     /**
-     * ★ 2026-12-02：去皮/压地/耕地权限闸（持盾交互补的锄/铲/斧三个分支共用）。
-     * 领地内：至少 VISITOR 授权（白名单成员/购买访客），领地主/管理员无条件放行；
+     * ★ 2026-12-02：耕地/压地/去皮权限闸（持盾交互补的锄/铲/斧三个分支共用）。
+     * 领地内：领地主/管理员无条件放行；普通玩家按领地开关 denyHoeFarmland/denyShovelPath/denyAxeStrip
+     *   判定（默认 true=禁止访客，可在 /protect cli perm 列表或领地GUI权限页切换）；
      * 不在领地（公共区域）：放行。判定异常 fail-open（避免误拦正常行为）。
+     * @param denyField "denyHoeFarmland" | "denyShovelPath" | "denyAxeStrip"
      */
-    private boolean canStripOrPath(Player p, org.bukkit.block.Block clicked) {
+    private boolean canStripOrPath(Player p, org.bukkit.block.Block clicked, String denyField) {
         if (p == null || clicked == null) return true;
         if (areaProtection == null) return true;
         try {
@@ -4420,7 +4420,18 @@ public class Main extends JavaPlugin
                     loc.getBlockX(), loc.getBlockZ(),
                     loc.getBlockX(), loc.getBlockZ());
             if (ac == null) return true;   // 不在领地 → 公共区域放行
-            return areaProtection.hasPermission(p, ac, AreaProtection.PermissionLevel.VISITOR);
+            // 领地主/管理员无条件放行
+            if (areaProtection.samePlayer(p.getName(), ac.owner)
+                    || areaProtection.isAreaAdmin(p)) return true;
+            // 普通玩家按领地开关判定（默认禁止）
+            boolean denied;
+            switch (denyField) {
+                case "denyHoeFarmland": denied = ac.denyHoeFarmland; break;
+                case "denyShovelPath":  denied = ac.denyShovelPath;  break;
+                case "denyAxeStrip":    denied = ac.denyAxeStrip;    break;
+                default:               denied = true; break;
+            }
+            return !denied;
         } catch (Throwable t) {
             getLogger().warning("[权限] 去皮/压地权限判定异常 玩家=" + p.getName() + " 异常=" + t);
             return true;
@@ -4465,10 +4476,10 @@ public class Main extends JavaPlugin
                     if (handIsHoe) {
                         Material bt = clicked.getType();
                         if (bt == Material.GRASS_BLOCK || bt == Material.PODZOL) {
-                            // ★ 2026-12-02：耕地权限闸（领地内至少 VISITOR，领地主/管理员放行）
-                            if (!canStripOrPath(p, clicked)) {
+                            // ★ 2026-12-02：耕地权限闸（领地开关 denyHoeFarmland，领地主/管理员放行）
+                            if (!canStripOrPath(p, clicked, "denyHoeFarmland")) {
                                 e.setCancelled(true);
-                                p.sendMessage("§c你没有在该领地进行耕地的权限（领地主/管理员可执行）。");
+                                p.sendMessage("§c你没有在该领地进行耕地的权限（领地主/管理员可执行，或领地已开启允许耕地）。");
                                 return;
                             }
                             e.setCancelled(true);
@@ -4500,10 +4511,10 @@ public class Main extends JavaPlugin
                     if (handIsShovel) {
                         Material bt = clicked.getType();
                         if (bt == Material.GRASS_BLOCK) {
-                            // ★ 2026-12-02：压地权限闸（领地内至少 VISITOR，领地主/管理员放行）
-                            if (!canStripOrPath(p, clicked)) {
+                            // ★ 2026-12-02：压地权限闸（领地开关 denyShovelPath，领地主/管理员放行）
+                            if (!canStripOrPath(p, clicked, "denyShovelPath")) {
                                 e.setCancelled(true);
-                                p.sendMessage("§c你没有在该领地进行压地的权限（领地主/管理员可执行）。");
+                                p.sendMessage("§c你没有在该领地进行压地的权限（领地主/管理员可执行，或领地已开启允许压地）。");
                                 return;
                             }
                             e.setCancelled(true);
@@ -4537,10 +4548,10 @@ public class Main extends JavaPlugin
                         Material bt = clicked.getType();
                         String btName = bt.name();
                         if (btName.endsWith("_LOG") || btName.endsWith("_STEM")) {
-                            // ★ 2026-12-02：去皮权限闸（领地内至少 VISITOR，领地主/管理员放行）
-                            if (!canStripOrPath(p, clicked)) {
+                            // ★ 2026-12-02：去皮权限闸（领地开关 denyAxeStrip，领地主/管理员放行）
+                            if (!canStripOrPath(p, clicked, "denyAxeStrip")) {
                                 e.setCancelled(true);
-                                p.sendMessage("§c你没有在该领地进行去皮的权限（领地主/管理员可执行）。");
+                                p.sendMessage("§c你没有在该领地进行去皮的权限（领地主/管理员可执行，或领地已开启允许去皮）。");
                                 return;
                             }
                             e.setCancelled(true);
@@ -13403,7 +13414,8 @@ public class Main extends JavaPlugin
                                 "denyFallDamage", "denyHunger", "denyAllDamage", "denyAllEffects",
                                 "denyItemFrame", "denyRedstoneInteraction", "denyDoorInteraction", "denyNoteblockJukebox",
                                 "denyLead", "denyCropHarvest", "denyWoolShear", "denyAnimalFeeding", "denyGlowing", "peaceMode",
-                                "denySpawnEgg", "denyWax", "denyVillagerTrade"),
+                                "denySpawnEgg", "denyWax", "denyVillagerTrade",
+                                "denyHoeFarmland", "denyShovelPath", "denyAxeStrip"),
                                 args[4]);
                     }
                 }

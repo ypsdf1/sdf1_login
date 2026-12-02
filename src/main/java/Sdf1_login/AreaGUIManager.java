@@ -511,7 +511,8 @@ public class AreaGUIManager implements Listener {
                 {"禁止编辑告示牌", "denySignEdit"},
                 {"玩家发光", "denyGlowing"}, {"传送", "allowTeleport"}, {"和平模式", "peaceMode"},
                 {"耕地破坏", "denyFarmlandTrample"}, {"末影人行为", "denyEnderTeleport"},
-                {"村民交易", "denyVillagerTrade"}
+                {"村民交易", "denyVillagerTrade"},
+                {"耕地(锄)", "denyHoeFarmland"}, {"压地(铲)", "denyShovelPath"}, {"去皮(斧)", "denyAxeStrip"}
         };
 
         for (String[] def : permDefs) {
@@ -553,6 +554,16 @@ public class AreaGUIManager implements Listener {
             }
             if (field.equals("denyVillagerTrade")) {
                 name = landDefault ? "禁止村民交易" : "允许村民交易";
+            }
+            // ★ 2026-12-02 耕地/压地/去皮动态显示名称
+            if (field.equals("denyHoeFarmland")) {
+                name = landDefault ? "禁止耕地(锄)" : "允许耕地(锄)";
+            }
+            if (field.equals("denyShovelPath")) {
+                name = landDefault ? "禁止压地(铲)" : "允许压地(铲)";
+            }
+            if (field.equals("denyAxeStrip")) {
+                name = landDefault ? "禁止去皮(斧)" : "允许去皮(斧)";
             }
             // ★ denyDoorInteraction显示名称（2026-10-10 按启停状态动态显示）
             if (field.equals("denyDoorInteraction")) {
@@ -642,6 +653,9 @@ public class AreaGUIManager implements Listener {
             case "denyGlowing": return land.denyGlowing;
             case "denySignEdit": return land.denySignEdit;
             case "denyVillagerTrade": return land.denyVillagerTrade;
+            case "denyHoeFarmland": return land.denyHoeFarmland;
+            case "denyShovelPath": return land.denyShovelPath;
+            case "denyAxeStrip": return land.denyAxeStrip;
             case "peaceMode": return land.peaceMode;
             default: return false;
         }
@@ -732,6 +746,10 @@ public class AreaGUIManager implements Listener {
         perms.add(new PermEntry(land.denyMobAttack ? "禁止攻击生物" : "允许攻击生物", !land.denyMobAttack));
         perms.add(new PermEntry(land.denyVillagerTrade ? "禁止村民交易" : "允许村民交易", !land.denyVillagerTrade));
         perms.add(new PermEntry(land.denySignEdit ? "禁止编辑告示牌" : "允许编辑告示牌", !land.denySignEdit));
+        // ★ 2026-12-02：耕地/压地/去皮（持盾锄/铲/斧交互权限，默认禁止访客）
+        perms.add(new PermEntry(land.denyHoeFarmland ? "禁止耕地(锄)" : "允许耕地(锄)", !land.denyHoeFarmland));
+        perms.add(new PermEntry(land.denyShovelPath ? "禁止压地(铲)" : "允许压地(铲)", !land.denyShovelPath));
+        perms.add(new PermEntry(land.denyAxeStrip ? "禁止去皮(斧)" : "允许去皮(斧)", !land.denyAxeStrip));
         perms.add(new PermEntry("玩家发光", !land.denyGlowing));
         perms.add(new PermEntry(land.denyFarmlandTrample ? "禁用耕地破坏" : "启用耕地破坏", !land.denyFarmlandTrample));
         perms.add(new PermEntry(land.denyEnderTeleport ? "禁用末影人行为" : "启用末影人行为", !land.denyEnderTeleport));
@@ -798,6 +816,9 @@ public class AreaGUIManager implements Listener {
             case "禁止投喂": case "允许投喂动物": land.denyAnimalFeeding = !land.denyAnimalFeeding; break;
             case "禁止攻击生物": case "允许攻击生物": land.denyMobAttack = !land.denyMobAttack; break;
             case "禁止村民交易": case "允许村民交易": land.denyVillagerTrade = !land.denyVillagerTrade; break;
+            case "禁止耕地(锄)": case "允许耕地(锄)": land.denyHoeFarmland = !land.denyHoeFarmland; break;
+            case "禁止压地(铲)": case "允许压地(铲)": land.denyShovelPath = !land.denyShovelPath; break;
+            case "禁止去皮(斧)": case "允许去皮(斧)": land.denyAxeStrip = !land.denyAxeStrip; break;
             case "禁止编辑告示牌": case "允许编辑告示牌": land.denySignEdit = !land.denySignEdit; break;
             case "玩家发光": land.denyGlowing = !land.denyGlowing; break;
             case "禁用耕地破坏": case "启用耕地破坏": land.denyFarmlandTrample = !land.denyFarmlandTrample; break;
@@ -1255,7 +1276,8 @@ public class AreaGUIManager implements Listener {
                         {"禁止编辑告示牌", "denySignEdit"},
                         {"玩家发光", "denyGlowing"}, {"传送", "allowTeleport"}, {"和平模式", "peaceMode"},
                         {"耕地破坏", "denyFarmlandTrample"}, {"末影人行为", "denyEnderTeleport"},
-                        {"村民交易", "denyVillagerTrade"}
+                        {"村民交易", "denyVillagerTrade"},
+                        {"耕地(锄)", "denyHoeFarmland"}, {"压地(铲)", "denyShovelPath"}, {"去皮(斧)", "denyAxeStrip"}
                 };
 
                 if (raw < permDefs.length) {

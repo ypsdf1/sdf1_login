@@ -1276,6 +1276,9 @@ public class AreaProtection implements Listener {
                 try { ac.denyWax = rs.getInt("deny_wax") == 1; } catch (Exception ignored) {}
                 try { ac.denyVillagerTrade = rs.getInt("deny_villager_trade") == 1; } catch (Exception ignored) {}
                 try { ac.denyLiquidUse = rs.getInt("deny_liquid_use") == 1; } catch (Exception ignored) {} // ★ 第85批
+                try { ac.denyHoeFarmland = rs.getInt("deny_hoe_farmland") == 1; } catch (Exception ignored) {} // ★ 2026-12-02 耕地
+                try { ac.denyShovelPath = rs.getInt("deny_shovel_path") == 1; } catch (Exception ignored) {} // ★ 2026-12-02 压地
+                try { ac.denyAxeStrip = rs.getInt("deny_axe_strip") == 1; } catch (Exception ignored) {} // ★ 2026-12-02 去皮
             try { ac.badEffects = parseEffectsString(rs.getString("bad_effects")); } catch (Exception ignored) { ac.badEffects = new ArrayList<>(); }
         try { ac.confiscateCount = rs.getInt("confiscate_count"); } catch (Exception ignored) {}
         try { ac.returnOnLeave = rs.getInt("return_on_leave") == 1; } catch (Exception ignored) {}
@@ -1587,6 +1590,10 @@ public class AreaProtection implements Listener {
             try { stmt.executeUpdate("ALTER TABLE area_lands ADD COLUMN deny_villager_trade INTEGER DEFAULT 0"); } catch (Exception ignored) {}
             // ★ 第85批：液体使用权限列（禁止舀水/岩浆含炼药锅）；子领地独立不继承父领地
             try { stmt.executeUpdate("ALTER TABLE area_lands ADD COLUMN deny_liquid_use INTEGER DEFAULT 0"); } catch (Exception ignored) {}
+            // ★ 2026-12-02：耕地/压地/去皮权限列（DEFAULT 1=禁止访客，与权限闸上线时行为一致；新领地默认禁）
+            try { stmt.executeUpdate("ALTER TABLE area_lands ADD COLUMN deny_hoe_farmland INTEGER DEFAULT 1"); } catch (Exception ignored) {}
+            try { stmt.executeUpdate("ALTER TABLE area_lands ADD COLUMN deny_shovel_path INTEGER DEFAULT 1"); } catch (Exception ignored) {}
+            try { stmt.executeUpdate("ALTER TABLE area_lands ADD COLUMN deny_axe_strip INTEGER DEFAULT 1"); } catch (Exception ignored) {}
         try { stmt.executeUpdate("ALTER TABLE area_lands ADD COLUMN bad_effects TEXT DEFAULT ''"); } catch (Exception ignored) {}
         // ★ 违禁品管理面板（2026-10-11）：没收计数 + 退出是否归还
         try { stmt.executeUpdate("ALTER TABLE area_lands ADD COLUMN confiscate_count INTEGER DEFAULT 0"); } catch (Exception ignored) {}
@@ -3354,6 +3361,9 @@ public class AreaProtection implements Listener {
             case "denyVillagerTrade": return ac.denyVillagerTrade;
             case "denyWax": return ac.denyWax;
             case "denyLiquidUse": return ac.denyLiquidUse; // ★ 第85批：液体使用（舀水/岩浆含炼药锅）
+            case "denyHoeFarmland": return ac.denyHoeFarmland; // ★ 2026-12-02 耕地
+            case "denyShovelPath": return ac.denyShovelPath; // ★ 2026-12-02 压地
+            case "denyAxeStrip": return ac.denyAxeStrip; // ★ 2026-12-02 去皮
             case "peaceMode": return ac.peaceMode;
             default: return false;
         }
@@ -4595,6 +4605,11 @@ public class AreaProtection implements Listener {
             level = clampEffectLevel(level, effName, ac.owner);
             PotionEffectType type = resolveEffectType(effName);
             if (type != null) {
+                // ★ 2026-12-02：玩家身上已有该效果（自己喝药水/信标给的）→ 不重加也不贴标。
+                //   旧实现无条件 addPotionEffect + 返回全部 applied → handleEnter 把玩家自己
+                //   的效果也标记成「插件给的」→ 领地里 100% 触发成就撤销（复发实锤）。
+                //   自己的效果不标记：成就防作弊只撤「插件新给的效果」触发的成就。
+                if (p.getPotionEffect(type) != null) continue;
                 p.addPotionEffect(new PotionEffect(
                         type, duration * 20, level - 1));
                 applied.add(type);
@@ -7933,9 +7948,8 @@ public class AreaProtection implements Listener {
                             p.sendMessage("§c需要领地所有者或管理员权限");
                             break;
                         }
-                        // 设置等待输入状态
-                        pendingEffectInput.put(p.getUniqueId(),
-                                new String[]{rnLandName, "rename_land"});
+                        // 设置等待输入状态（★ 2026-12-02：挂 10 秒超时）
+                        armEffectInputTimeout(p, rnLandName, "rename_land", 1);
                         p.sendMessage(AreaCLIManager.header("领地改名: " + rnLandName));
                         long[] cd = getRenameCooldown(p);
                         if (cd != null) {
@@ -11177,8 +11191,8 @@ public class AreaProtection implements Listener {
                     + "confiscate_msg, enable_announce, announce_template, txt_content, created_at, "
                     + "deny_thrown_projectiles, deny_glowing, deny_redstone_interaction, deny_door_interaction, "
                     + "deny_noteblock_jukebox, deny_lead, deny_crop_harvest, deny_wool_shear, deny_animal_feeding, "
-                    + "warp_x, warp_y, warp_z, warp_yaw, warp_pitch, warp_world, deny_container, deny_mob_attack, deny_sign_edit, is_public_building, allow_visitor_teleport, deny_farmland_trample, deny_ender_teleport, create_cost, deny_spawn_egg, deny_wax, bad_effects, deny_villager_trade, confiscate_count, return_on_leave, parent_id, deny_liquid_use) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    + "warp_x, warp_y, warp_z, warp_yaw, warp_pitch, warp_world, deny_container, deny_mob_attack, deny_sign_edit, is_public_building, allow_visitor_teleport, deny_farmland_trample, deny_ender_teleport, create_cost, deny_spawn_egg, deny_wax, bad_effects, deny_villager_trade, confiscate_count, return_on_leave, parent_id, deny_liquid_use, deny_hoe_farmland, deny_shovel_path, deny_axe_strip) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                     + "ON CONFLICT(name) DO UPDATE SET "
                     + "owner=excluded.owner, world=excluded.world, x1=excluded.x1, z1=excluded.z1, x2=excluded.x2, z2=excluded.z2, y_min=excluded.y_min, y_max=excluded.y_max, "
                     + "confiscate_items=excluded.confiscate_items, deny_use_items=excluded.deny_use_items, give_effects=excluded.give_effects, clear_effects=excluded.clear_effects, clear_all_bad=excluded.clear_all_bad, "
@@ -11191,7 +11205,7 @@ public class AreaProtection implements Listener {
                     + "confiscate_msg=excluded.confiscate_msg, enable_announce=excluded.enable_announce, announce_template=excluded.announce_template, txt_content=excluded.txt_content, created_at=excluded.created_at, "
                     + "deny_thrown_projectiles=excluded.deny_thrown_projectiles, deny_glowing=excluded.deny_glowing, deny_redstone_interaction=excluded.deny_redstone_interaction, deny_door_interaction=excluded.deny_door_interaction, "
                     + "deny_noteblock_jukebox=excluded.deny_noteblock_jukebox, deny_lead=excluded.deny_lead, deny_crop_harvest=excluded.deny_crop_harvest, deny_wool_shear=excluded.deny_wool_shear, deny_animal_feeding=excluded.deny_animal_feeding, "
-                    + "warp_x=excluded.warp_x, warp_y=excluded.warp_y, warp_z=excluded.warp_z, warp_yaw=excluded.warp_yaw, warp_pitch=excluded.warp_pitch, warp_world=excluded.warp_world, deny_container=excluded.deny_container, deny_mob_attack=excluded.deny_mob_attack, deny_sign_edit=excluded.deny_sign_edit, is_public_building=excluded.is_public_building, allow_visitor_teleport=excluded.allow_visitor_teleport, deny_farmland_trample=excluded.deny_farmland_trample, deny_ender_teleport=excluded.deny_ender_teleport, create_cost=excluded.create_cost, deny_spawn_egg=excluded.deny_spawn_egg, deny_wax=excluded.deny_wax, bad_effects=excluded.bad_effects, deny_villager_trade=excluded.deny_villager_trade, confiscate_count=excluded.confiscate_count, return_on_leave=excluded.return_on_leave, parent_id=excluded.parent_id, deny_liquid_use=excluded.deny_liquid_use");
+                    + "warp_x=excluded.warp_x, warp_y=excluded.warp_y, warp_z=excluded.warp_z, warp_yaw=excluded.warp_yaw, warp_pitch=excluded.warp_pitch, warp_world=excluded.warp_world, deny_container=excluded.deny_container, deny_mob_attack=excluded.deny_mob_attack, deny_sign_edit=excluded.deny_sign_edit, is_public_building=excluded.is_public_building, allow_visitor_teleport=excluded.allow_visitor_teleport, deny_farmland_trample=excluded.deny_farmland_trample, deny_ender_teleport=excluded.deny_ender_teleport, create_cost=excluded.create_cost, deny_spawn_egg=excluded.deny_spawn_egg, deny_wax=excluded.deny_wax, bad_effects=excluded.bad_effects, deny_villager_trade=excluded.deny_villager_trade, confiscate_count=excluded.confiscate_count, return_on_leave=excluded.return_on_leave, parent_id=excluded.parent_id, deny_liquid_use=excluded.deny_liquid_use, deny_hoe_farmland=excluded.deny_hoe_farmland, deny_shovel_path=excluded.deny_shovel_path, deny_axe_strip=excluded.deny_axe_strip");
 
             stmt.setString(1, ac.name);
             stmt.setString(2, ac.owner != null ? ac.owner : "");
@@ -11271,6 +11285,9 @@ public class AreaProtection implements Listener {
             stmt.setInt(76, ac.returnOnLeave ? 1 : 0);
             stmt.setInt(77, ac.parentId); // ★ 第57批续21 子领地父ID（0=主领地）
             stmt.setInt(78, ac.denyLiquidUse ? 1 : 0); // ★ 第85批：液体使用
+            stmt.setInt(79, ac.denyHoeFarmland ? 1 : 0); // ★ 2026-12-02 耕地
+            stmt.setInt(80, ac.denyShovelPath ? 1 : 0); // ★ 2026-12-02 压地
+            stmt.setInt(81, ac.denyAxeStrip ? 1 : 0); // ★ 2026-12-02 去皮
             stmt.executeUpdate();
             stmt.close();
             // ★ 领地设置变更：立即触发PHP同步（防抖10秒）
@@ -11708,6 +11725,9 @@ public class AreaProtection implements Listener {
             case "deny_item_frame":     ac.denyItemFrame = "1".equals(value); break;
             case "deny_villager_trade": ac.denyVillagerTrade = "1".equals(value); break;
             case "deny_liquid_use":  ac.denyLiquidUse = "1".equals(value); break; // ★ 第85批
+            case "deny_hoe_farmland": ac.denyHoeFarmland = "1".equals(value); break; // ★ 2026-12-02 耕地
+            case "deny_shovel_path":  ac.denyShovelPath = "1".equals(value); break; // ★ 2026-12-02 压地
+            case "deny_axe_strip":    ac.denyAxeStrip = "1".equals(value); break; // ★ 2026-12-02 去皮
             case "return_on_leave":    ac.returnOnLeave = "1".equals(value); break;
             case "confiscate_count":
                 try { ac.confiscateCount = Integer.parseInt(value); } catch (Exception ignored) {}
@@ -12157,14 +12177,45 @@ public class AreaProtection implements Listener {
      * @param subPage 子页面索引（1=开关, 2=单清, 3=增益）
      */
     public void setPendingClearEffectInput(java.util.UUID uuid, String landName, String inputType, int subPage) {
-        pendingEffectInput.put(uuid, new String[]{landName, inputType, String.valueOf(subPage)});
+        armEffectInputTimeout(uuid, landName, inputType, subPage);
     }
 
     /**
      * ★ 通用设置效果输入状态
      */
     public void setPendingEffectInput(java.util.UUID uuid, String landName, String inputType, int subPage) {
+        armEffectInputTimeout(uuid, landName, inputType, subPage);
+    }
+
+    /**
+     * ★ 2026-12-02：等待输入统一挂 10 秒超时（用户要求：10 秒内无输入或输入取消/cancel 则退出监听）。
+     *   超时自动清空 pendingEffectInput 并提示玩家，避免开着面板挂机占用输入状态；
+     *   玩家正常输入时 handleEffectInput 已 remove，超时任务发现 data==null 直接跳过，不会误伤。
+     */
+    private void armEffectInputTimeout(java.util.UUID uuid, String landName, String inputType, int subPage) {
         pendingEffectInput.put(uuid, new String[]{landName, inputType, String.valueOf(subPage)});
+        org.bukkit.Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            String[] data = pendingEffectInput.remove(uuid);
+            if (data == null) return; // 玩家已正常输入并处理完毕
+            org.bukkit.entity.Player pp = org.bukkit.Bukkit.getPlayer(uuid);
+            if (pp == null || !pp.isOnline()) return;
+            pp.sendMessage(Component.text("§e§l[输入超时] §f10 秒无输入或已取消，退出物品/效果输入监听"));
+            String type = data.length >= 2 ? data[1] : "";
+            if ("confiscate_add".equals(type) && plugin.areaCLIManager != null) {
+                plugin.areaCLIManager.showConfiscateManagement(pp, data[0]);
+            } else if ("rename_land".equals(type) && plugin.areaCLIManager != null) {
+                plugin.areaCLIManager.showLandManage(pp, data[0], 1);
+            }
+            // 其他类型（清效果/增益等）超时静默退出，玩家重新打开面板即可
+        }, 200L); // 200 ticks = 10 秒
+    }
+
+    /**
+     * 玩家版入口（供 handleEffectInput 重提示时直接用）
+     */
+    public void armEffectInputTimeout(Player p, String landName, String inputType, int subPage) {
+        if (p == null) return;
+        armEffectInputTimeout(p.getUniqueId(), landName, inputType, subPage);
     }
 
     /**
@@ -12378,7 +12429,7 @@ public class AreaProtection implements Listener {
                 java.util.List<String> urls = cf.extractUrls(message);
                 if (!urls.isEmpty()) {
                     p.sendMessage(Component.text("§c领地名不能包含链接！"));
-                    pendingEffectInput.put(p.getUniqueId(), new String[]{landName, "rename_land"});
+                    armEffectInputTimeout(p, landName, "rename_land", 1);
                     return true;
                 }
             }
@@ -12387,7 +12438,7 @@ public class AreaProtection implements Listener {
             if (error != null) {
                 p.sendMessage(Component.text("§c改名失败: " + error));
                 p.sendMessage(Component.text("§7请重新输入（或输入 §c取消§7）"));
-                pendingEffectInput.put(p.getUniqueId(), new String[]{landName, "rename_land"});
+                armEffectInputTimeout(p, landName, "rename_land", 1);
                 return true;
             }
             p.sendMessage(Component.text("§a✓ 领地已改名: §f" + landName + " §a→ §f" + newName));
@@ -12395,7 +12446,7 @@ public class AreaProtection implements Listener {
             return true;
         } else if ("confiscate_add".equals(inputType)) {
             // ★ 违禁品管理面板：添加访客禁带物品（2026-10-11）
-            if (message.trim().equals("取消")) {
+            if (message.trim().equals("取消") || message.trim().equalsIgnoreCase("cancel")) {
                 p.sendMessage(Component.text("§e已取消添加，保持原样"));
                 if (plugin.areaCLIManager != null) plugin.areaCLIManager.showConfiscateManagement(p, landName);
                 return true;
@@ -12403,21 +12454,25 @@ public class AreaProtection implements Listener {
             String itemId = message.trim();
             if (itemId.isEmpty()) {
                 p.sendMessage(Component.text("§c§l[添加禁带物品] §f物品ID不能为空"));
-                pendingEffectInput.put(p.getUniqueId(), new String[]{landName, "confiscate_add"});
+                armEffectInputTimeout(p, landName, "confiscate_add", 1);
                 return true;
             }
-            // ★ 翻译中间人：支持中文名（钻石）与英文ID（diamond、minecraft:gold_ingot）（2026-10-11）
+            // ★ 2026-12-02：通配符直接放行（如 *_bucket、iron_*）——
+            //   通配模式在没收时按玩家背包实际类型展开（见 handleConfiscate），
+            //   此处 resolveWithHint 必然 null，不能当无效物品拦。
+            boolean isWildcard = itemId.indexOf('*') >= 0;
             StringBuilder cnHint = new StringBuilder();
-            org.bukkit.Material mat = ItemNameResolver.resolveWithHint(itemId, cnHint);
-            if (mat == null) {
+            org.bukkit.Material mat = isWildcard ? null : ItemNameResolver.resolveWithHint(itemId, cnHint);
+            if (mat == null && !isWildcard) {
                 p.sendMessage(Component.text("§c§l[添加禁带物品] §f无效的物品: §e" + itemId));
                 p.sendMessage(Component.text("§7支持中文: 钻石、下界合金剑、黑曜石"));
                 p.sendMessage(Component.text("§7也支持英文: diamond、minecraft:gold_ingot、netherite_sword"));
-                pendingEffectInput.put(p.getUniqueId(), new String[]{landName, "confiscate_add"});
+                p.sendMessage(Component.text("§7支持通配符: *_bucket（拦所有以 _bucket 结尾的物品）、iron_*"));
+                armEffectInputTimeout(p, landName, "confiscate_add", 1);
                 return true;
             }
-            // 统一为小写标准名，避免重复
-            String stdId = mat.name().toLowerCase();
+            // 统一为小写标准名（通配符原样小写保存，没收时按模式展开）
+            String stdId = isWildcard ? itemId.toLowerCase() : mat.name().toLowerCase();
             if (land.confiscateItems.contains(stdId)) {
                 p.sendMessage(Component.text("§e§l[添加禁带物品] §f物品 §e" + stdId + " §f已在列表中"));
             } else {
@@ -13148,7 +13203,10 @@ public class AreaProtection implements Listener {
         // ★ 2026-12-02：违禁品通配符支持（如 *_bucket → 所有以 _bucket 结尾的物品全拦）。
         //   通配条目 Material.matchMaterial 必然 null（会被当无效物品跳过），单独展开：
         //   只扫玩家背包里实际持有的类型（≤37 种），按模式匹配出命中 Material 集合。
-        Set<Material> wildcardMaterials = new HashSet<>();
+        // ★ 2026-12-02 修复：按模式分别记录命中集合（wildcardMatches），
+        //   旧版把所有模式的命中混进一个全局集合，且主循环对通配条目 matchMaterial=null 直接 continue
+        //   → 通配物品【从不没收】；同时字面条目又 OR 全局集合 → 误伤其它模式命中的物品。
+        Map<String, Set<Material>> wildcardMatches = new HashMap<>();
         for (String itemId : allItems) {
             if (itemId == null || itemId.indexOf('*') < 0) continue;
             try {
@@ -13165,13 +13223,13 @@ public class AreaProtection implements Listener {
                 }
                 ItemStack off0 = p.getInventory().getItemInOffHand();
                 if (off0 != null) bagMats.add(off0.getType());
+                Set<Material> matched = new HashSet<>();
                 for (Material m : bagMats) {
-                    if (pat.matcher(m.name()).matches()) wildcardMaterials.add(m);
+                    if (pat.matcher(m.name()).matches()) matched.add(m);
                 }
-                if (!wildcardMaterials.isEmpty()) {
-                    plugin.getLogger().info("[违禁品-通配] 玩家=" + p.getName() + " 领地=" + ac.name
-                            + " 模式=" + itemId + " 命中=" + wildcardMaterials);
-                }
+                wildcardMatches.put(itemId, matched);
+                plugin.getLogger().info("[违禁品-通配] 玩家=" + p.getName() + " 领地=" + ac.name
+                        + " 模式=" + itemId + " 命中=" + matched);
             } catch (Throwable t) {
                 plugin.getLogger().warning("[违禁品-通配] 模式解析失败: " + itemId + " 异常=" + t);
             }
@@ -13200,12 +13258,22 @@ public class AreaProtection implements Listener {
         }
 
         for (String itemId : allItems) {
-            // 过滤掉区域名和无效ID
-            Material mat = Material.matchMaterial(itemId);
-            if (mat == null) {
-                plugin.getLogger().warning(
-                        "[防护] 跳过无效物品: " + itemId);
-                continue;
+            // ★ 2026-12-02 修复：通配与字面分开处理——通配按模式命中的 Material 集合没收，
+            //   字面按标准 Material 没收；不再混用全局集合（旧版通配条目 matchMaterial=null 被 continue
+            //   跳过 → 通配从不生效；字面条目又 OR 全局集合 → 误伤其它模式命中的物品）。
+            Set<Material> targets;
+            Material mat = null;
+            if (itemId != null && itemId.indexOf('*') >= 0) {
+                targets = wildcardMatches.getOrDefault(itemId, java.util.Collections.emptySet());
+                if (targets.isEmpty()) continue; // 该模式未命中任何持有物品
+            } else {
+                mat = Material.matchMaterial(itemId);
+                if (mat == null) {
+                    plugin.getLogger().warning(
+                            "[防护] 跳过无效物品: " + itemId);
+                    continue;
+                }
+                targets = java.util.Collections.singleton(mat);
             }
             // ★ 第121批续21：用 getStorageContents()（只返回 0-35 背包格，底层引用数组）
             //   替代 getContents()+setContents——Paper 1.21.11 的 getContents() 返回副本，
@@ -13215,15 +13283,15 @@ public class AreaProtection implements Listener {
             ItemStack[] storage = p.getInventory().getStorageContents();
             int count = 0;
             for (int i = 0; i < storage.length; i++) {
-                if (storage[i] != null
-                        && (storage[i].getType() == mat || wildcardMaterials.contains(storage[i].getType()))) {
+                if (storage[i] != null && targets.contains(storage[i].getType())) {
                     ItemStack src = storage[i];
                     int amt = src.getAmount();
                     count += amt;
                     // ★ 第121批续22：捕获栈不再打 PDC 批次标（Paper 26.2 PDC 标读不回 →
                     //   拦截失效叠加）；只写 max_stack_size 数据组件（结合 StackConfigManager）
                     //   让同类桶按配置上限堆叠，不再因 meta 不同拒绝堆叠散格。
-                    ItemStack cap = new ItemStack(mat, amt);
+                    // ★ 2026-12-02：通配条目 mat=null，用物品实际类型建捕获栈（旧版 NPE/错栈）
+                    ItemStack cap = new ItemStack(src.getType(), amt);
                     try {
                         StackConfigManager scm = plugin.getStackConfigManager();
                         if (scm != null) scm.applyStackSize(cap);
@@ -13234,10 +13302,10 @@ public class AreaProtection implements Listener {
             }
             // ★ 副手（OFFHAND）单独处理：getStorageContents() 不含副手，用 getItem/setItem 单独收
             ItemStack off = p.getInventory().getItemInOffHand();
-            if (off != null && (off.getType() == mat || wildcardMaterials.contains(off.getType()))) {
+            if (off != null && targets.contains(off.getType())) {
                 int offAmt = off.getAmount();
                 count += offAmt;
-                ItemStack cap = new ItemStack(mat, offAmt);
+                ItemStack cap = new ItemStack(off.getType(), offAmt);
                 try {
                     StackConfigManager scm = plugin.getStackConfigManager();
                     if (scm != null) scm.applyStackSize(cap);
@@ -13254,8 +13322,13 @@ public class AreaProtection implements Listener {
                     confiscatedNames += "§e" + ItemNameResolver.toChinese(mat)
                             + " x" + count;
                 } else {
-                    // 通配条目（mat==null）：列出模式与总量
-                    confiscatedNames += "§e[通配 " + itemId + "] x" + count;
+                    // 通配条目（mat==null）：列出模式与实际命中的物品名
+                    StringBuilder hitNames = new StringBuilder();
+                    for (Material m : targets) {
+                        if (hitNames.length() > 0) hitNames.append("/");
+                        hitNames.append(ItemNameResolver.toChinese(m));
+                    }
+                    confiscatedNames += "§e[通配 " + itemId + " 命中: " + hitNames + "] x" + count;
                 }
             }
         }
@@ -14513,6 +14586,15 @@ public class AreaProtection implements Listener {
         //   开启后普通访客禁止舀领地内的水/岩浆，领地主/插件管理员/已授权玩家豁免
         //   子领地不继承父领地此权限（copyLandPermissions 不包含，新建子领地默认允许舀水）
         public boolean denyLiquidUse = false;
+        // ★ 2026-12-02：耕地/压地/去皮三个持盾交互权限（默认 true=禁止访客，与权限闸上线时行为一致）：
+        //   denyHoeFarmland —— 主手锄+副手盾右击草方块变耕地（FARMLAND）
+        //   denyShovelPath  —— 主手铲+副手盾右击草方块变土径（DIRT_PATH）
+        //   denyAxeStrip    —— 主手斧+副手盾右击原木去皮（STRIPPED_*）
+        //   开启：普通访客禁止该操作（领地主/管理员豁免）；关闭：领地内所有人可执行。
+        //   CLI/GUI 面板（/protect cli perm 列表 + 领地GUI权限页）可切换。
+        public boolean denyHoeFarmland = true;
+        public boolean denyShovelPath = true;
+        public boolean denyAxeStrip = true;
         public boolean enableAnnounce = false;
         public String announceTemplate = "";
         public String txtContent = "";

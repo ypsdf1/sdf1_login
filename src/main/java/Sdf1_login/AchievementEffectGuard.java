@@ -297,9 +297,8 @@ public class AchievementEffectGuard implements Listener {
         for (java.util.Iterator<String> it = armorRevokeCooldown.iterator(); it.hasNext(); ) {
             if (it.next().startsWith(uid + ":")) it.remove();
         }
-        for (java.util.Iterator<String> it = handCompleted.iterator(); it.hasNext(); ) {
-            if (it.next().startsWith(uid + ":")) it.remove();
-        }
+        // ★ 2026-12-02：handCompleted 不清——玩家手打完成的成就要跨会话永久豁免。
+        //   旧实现退出即清 → 重进后 onJoin checkAndRevoke 见到残留插件效果又撤（50% 复发实锤）。
         // ★ 第123批再续12：离场清掉进场快照与在场所标记（避免离线残留影响下次进场）
         pvpPreExisting.remove(uid);
         inPvpWorld.remove(uid);

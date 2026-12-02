@@ -620,6 +620,9 @@ public class AreaCLIManager {
             case "animal_feed": oldState = land.denyAnimalFeeding; land.denyAnimalFeeding = !land.denyAnimalFeeding; break;
             case "mob_attack": oldState = land.denyMobAttack; land.denyMobAttack = !land.denyMobAttack; break;
             case "villager_trade": oldState = land.denyVillagerTrade; land.denyVillagerTrade = !land.denyVillagerTrade; break;
+            case "hoe_farmland": oldState = land.denyHoeFarmland; land.denyHoeFarmland = !land.denyHoeFarmland; break;
+            case "shovel_path": oldState = land.denyShovelPath; land.denyShovelPath = !land.denyShovelPath; break;
+            case "axe_strip": oldState = land.denyAxeStrip; land.denyAxeStrip = !land.denyAxeStrip; break;
             case "glowing": oldState = land.denyGlowing; land.denyGlowing = !land.denyGlowing; break;
             case "visitor_teleport": oldState = land.allowVisitorTeleport; land.allowVisitorTeleport = !land.allowVisitorTeleport; break;
             case "peace_mode": oldState = land.peaceMode; land.peaceMode = !land.peaceMode; break;
@@ -686,6 +689,9 @@ public class AreaCLIManager {
             case "animal_feed": return "denyAnimalFeeding";
             case "mob_attack": return "denyMobAttack";
             case "villager_trade": return "denyVillagerTrade";
+            case "hoe_farmland": return "denyHoeFarmland";
+            case "shovel_path": return "denyShovelPath";
+            case "axe_strip": return "denyAxeStrip";
             case "glowing": return "denyGlowing";
             case "peace_mode": return "peaceMode";
             case "public_building": return "isPublicBuilding";
@@ -754,6 +760,10 @@ public class AreaCLIManager {
         perms.add(new PermItem("animal_feed", land.denyAnimalFeeding ? "禁止投喂" : "允许投喂动物", !land.denyAnimalFeeding));
         perms.add(new PermItem("mob_attack", land.denyMobAttack ? "禁止攻击生物" : "允许攻击生物", !land.denyMobAttack));
         perms.add(new PermItem("villager_trade", land.denyVillagerTrade ? "禁止村民交易" : "允许村民交易", !land.denyVillagerTrade));
+        // ★ 2026-12-02：耕地/压地/去皮（持盾锄/铲/斧交互权限，默认禁止访客）
+        perms.add(new PermItem("hoe_farmland", land.denyHoeFarmland ? "禁止耕地" : "允许耕地", !land.denyHoeFarmland));
+        perms.add(new PermItem("shovel_path", land.denyShovelPath ? "禁止压地" : "允许压地", !land.denyShovelPath));
+        perms.add(new PermItem("axe_strip", land.denyAxeStrip ? "禁止去皮" : "允许去皮", !land.denyAxeStrip));
         perms.add(new PermItem("glowing", "玩家发光", !land.denyGlowing));
         perms.add(new PermItem("visitor_teleport", "传送", land.allowVisitorTeleport));
         perms.add(new PermItem("peace_mode", "和平模式", land.peaceMode));
@@ -799,6 +809,9 @@ public class AreaCLIManager {
             case "animal_feed": return "投喂动物";
             case "mob_attack": return "攻击生物";
             case "villager_trade": return "村民交易";
+            case "hoe_farmland": return "耕地";
+            case "shovel_path": return "压地";
+            case "axe_strip": return "去皮";
             case "glowing": return "玩家发光";
             case "peace_mode": return "和平模式";
             case "public_building": return "公共建筑设施";
@@ -1226,6 +1239,9 @@ public class AreaCLIManager {
                 {"animal_feed", "投喂动物", "denyAnimalFeeding"},
                 {"mob_attack", "攻击生物", "denyMobAttack"},
                 {"villager_trade", "村民交易", "denyVillagerTrade"},
+                {"hoe_farmland", "耕地", "denyHoeFarmland"},
+                {"shovel_path", "压地", "denyShovelPath"},
+                {"axe_strip", "去皮", "denyAxeStrip"},
                 {"glowing", "玩家发光", "denyGlowing"},
                 {"peace_mode", "和平模式", "peaceMode"},
                 {"tp", "传送", "allowTeleport"}
@@ -1276,6 +1292,16 @@ public class AreaCLIManager {
             // ★ denyVillagerTrade显示名称（2026-10-10 新增村民交易权限）
             if (field.equals("denyVillagerTrade")) {
                 name = landDefault ? "禁止村民交易" : "允许村民交易";
+            }
+            // ★ 2026-12-02 耕地/压地/去皮动态显示名称
+            if (field.equals("denyHoeFarmland")) {
+                name = landDefault ? "禁止耕地" : "允许耕地";
+            }
+            if (field.equals("denyShovelPath")) {
+                name = landDefault ? "禁止压地" : "允许压地";
+            }
+            if (field.equals("denyAxeStrip")) {
+                name = landDefault ? "禁止去皮" : "允许去皮";
             }
             // ★ denyDoorInteraction显示名称（2026-10-10 按启停状态动态显示）
             if (field.equals("denyDoorInteraction")) {
@@ -1336,6 +1362,9 @@ public class AreaCLIManager {
             case "denyWoolShear": return land.denyWoolShear;
             case "denyAnimalFeeding": return land.denyAnimalFeeding;
             case "denyVillagerTrade": return land.denyVillagerTrade;
+            case "denyHoeFarmland": return land.denyHoeFarmland;
+            case "denyShovelPath": return land.denyShovelPath;
+            case "denyAxeStrip": return land.denyAxeStrip;
             case "denyGlowing": return land.denyGlowing;
             case "peaceMode": return land.peaceMode;
             case "isPublicBuilding": return land.isPublicBuilding;
