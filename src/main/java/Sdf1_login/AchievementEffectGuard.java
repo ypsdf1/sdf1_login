@@ -767,7 +767,37 @@ public class AchievementEffectGuard implements Listener {
                         }
                     }
                     if (pluginInRequired) {
-                        suppressAndRevoke(event, p, key, "领地成就完成：进入领地前未获得，插件给的效果凑成成就");
+                        // ★ 2026-12-03 续5：检查玩家当前是否在给予这些效果的领地里。
+                        //   在领地 = 插件效果来自当前领地 → 作弊 → 压制+撤销；
+                        //   不在领地（或领地不给这些效果）= 残留效果 → 玩家独立完成 → 豁免
+                        String currentLand = playerCurrentLand.get(p.getUniqueId());
+                        boolean inLandGivingEffects = false;
+                        if (currentLand != null) {
+                            // 查当前领地是否配置了这些效果
+                            AreaConfig ac = plugin.areaProtection != null
+                                    ? plugin.areaProtection.getLand(currentLand) : null;
+                            if (ac != null && ac.giveEffects != null) {
+                                for (String[] eff : ac.giveEffects) {
+                                    PotionEffectType t = plugin.areaProtection.resolveEffectType(eff[0]);
+                                    if (t != null && markedNow.contains(normalizeEffectId(t))) {
+                                        inLandGivingEffects = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (inLandGivingEffects) {
+                            suppressAndRevoke(event, p, key, "领地成就完成：进入领地前未获得，插件给的效果凑成成就");
+                        } else {
+                            // 残留插件效果 → 玩家独立完成 → 永久豁免
+                            String exemptEntry = p.getUniqueId() + ":" + plainKey;
+                            if (handCompleted.add(exemptEntry)) {
+                                saveHandCompleted(exemptEntry);
+                            }
+                            plugin.getLogger().info("[成就防作弊] 玩家独立完成 " + key
+                                    + " 玩家=" + p.getName()
+                                    + "（完成时插件效果不在当前领地清单=残留）→ 永久豁免");
+                        }
                     } else {
                         // 插件给的效果不在成就清单 → 玩家独立完成 → 永久豁免
                         String exemptEntry = p.getUniqueId() + ":" + plainKey;

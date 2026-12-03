@@ -4773,7 +4773,7 @@ public class AreaProtection implements Listener {
     }
 
 
-    private PotionEffectType resolveEffectType(String name) {
+    public PotionEffectType resolveEffectType(String name) {
         if (name == null || name.isEmpty()) return null;
 
         // 去除首尾空白、引号、反斜杠等残留转义字符（PHP JSON存储偶尔带入的\前缀）
