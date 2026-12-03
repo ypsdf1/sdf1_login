@@ -379,6 +379,17 @@ if ($code !== '') {
     $ghUser      = isset($tok['user_login']) ? (string)$tok['user_login'] : '';
     if ($accessToken === '') {
         $err = isset($tok['error']) ? (string)$tok['error'] : 'unknown';
+        // ★ 2026-12-03：标记会话 failed（旧版只吐错误页不写库 → 会话永停 pending →
+        //   Java 轮询 660s 超时才报「验证超时」，玩家不知道授权其实被拒了）。
+        //   仅 gh_+24hex 新格式会话可定位；守卫 status<>'verified' 防二次回调覆盖成功行。
+        if (preg_match('/^gh_[0-9a-f]{24}$/', (string)$player)) {
+            try {
+                $dbG = getDB();
+                $stG = $dbG->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=? AND status<>'verified'");
+                $stG->bindValue(1, $player, SQLITE3_TEXT);
+                $stG->execute();
+            } catch (\Throwable $eG) { /* 标记失败不影响错误页展示 */ }
+        }
         header('Content-Type: text/html; charset=utf-8');
         echo '<meta charset="utf-8"><p>GitHub 授权失败: ' . htmlspecialchars($err) . '。</p>'
            . '<p><a href="javascript:history.back()">返回</a></p>';

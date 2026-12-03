@@ -351,7 +351,7 @@ switch ($action) {
             'redirect_uri' => $callbackUrl,
         ]);
         if ($res['http_code'] !== 200 && $res['http_code'] !== 201) {
-            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$state]);
+            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=? AND status='pending'")->execute([$state]);
             $rawBody = (string)$res['body'];
             // code 失效/拒绝类 Gitee 业务错误 -> 友好 HTML 页(非 502)
             $isBiz = (stripos($rawBody,'invalid_grant')!==false || stripos($rawBody,'invalid_client')!==false
@@ -395,7 +395,7 @@ switch ($action) {
             $tokenData = json_decode((string)$res2['body'], true);
         }
         if (!is_array($tokenData) || empty($tokenData['access_token'])) {
-            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$state]);
+            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=? AND status='pending'")->execute([$state]);
             http_response_code(503);
             header('Content-Type: text/html; charset=utf-8', true);
             while (ob_get_level() > 0) { @ob_end_clean(); }
@@ -410,7 +410,7 @@ switch ($action) {
             $userRes = giteeGetAuth('https://gitee.com/api/v5/user', $accessToken);
         }
         if ($userRes['http_code'] !== 200) {
-            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$state]);
+            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=? AND status='pending'")->execute([$state]);
             http_response_code(503);
             header('Content-Type: text/html; charset=utf-8', true);
             while (ob_get_level() > 0) { @ob_end_clean(); }
@@ -419,7 +419,7 @@ switch ($action) {
         }
         $user = json_decode((string)$userRes['body'], true);
         if (!is_array($user) || empty($user['login'])) {
-            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$state]);
+            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=? AND status='pending'")->execute([$state]);
             http_response_code(503);
             header('Content-Type: text/html; charset=utf-8', true);
             while (ob_get_level() > 0) { @ob_end_clean(); }

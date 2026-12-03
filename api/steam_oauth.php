@@ -184,22 +184,27 @@ switch ($action) {
             $db->prepare("UPDATE mc_auth_sessions SET status='expired' WHERE session_id=?")->execute([$row['session_id']]);
             error('会话已过期', 410);
         }
-        // ③ check_authentication 二次验证（Steam 返回 is:true 才有效）
-        // ★ 无状态版可省略 assoc_handle（Steam 不支持 associate，实测返回 is:true 正常）
+        // ③ check_authentication 二次验证（Steam 返回 is_valid:true 才有效）
+        // ★ 2026-12-03：①必须回传 claimed_id（identifier_select 模式下 id_res 带此参数，
+        //   不回传 Steam 判 is_valid:false）；②成功判定查 is_valid:true——旧版查 'is:true'
+        //   与 Steam 实际返回格式（is_valid:true）不匹配，即使验证通过也会误判失败。
+        // ★ 无状态版可省略 assoc_handle（Steam 不支持 associate）
         $checkParams = [
             'openid.ns'          => 'http://specs.openid.net/auth/2.0',
             'openid.mode'        => 'check_authentication',
             'openid.identity'    => $identity,
+            'openid.claimed_id'  => getParam('openid.claimed_id', $identity),
             'openid.return_to'   => $returnTo !== '' ? $returnTo : $callbackUrl,
         ];
         if ($assocHandle !== '') $checkParams['openid.assoc_handle'] = $assocHandle;
         $checkUrl = 'https://steamcommunity.com/openid/login?' . http_build_query($checkParams);
         $check = steamHttp($checkUrl);
         $body = (string)$check['body'];
-        // Steam 验证通过返回 'is:true'；失败返回 'is:false'
-        if (strpos($body, 'is:true') === false) {
+        // Steam 验证通过返回 'is_valid:true'；失败返回 'is_valid:false'
+        // （旧版查 'is:true' 与实际返回格式不匹配，即使验证通过也误判失败）
+        if (strpos($body, 'is_valid:true') === false) {
             @error_log('[steam_oauth] check_authentication 失败 http=' . $check['http_code'] . ' body=' . mb_substr($body, 0, 200));
-            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$row['session_id']]);
+            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=? AND status<>'verified'")->execute([$row['session_id']]);
             http_response_code(400);
             header('Content-Type: text/html; charset=utf-8', true);
             while (ob_get_level() > 0) { @ob_end_clean(); }
@@ -212,7 +217,7 @@ switch ($action) {
             $steamId = $m[1];
         }
         if ($steamId === '') {
-            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$row['session_id']]);
+            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=? AND status<>'verified'")->execute([$row['session_id']]);
             error('Steam 身份格式异常: ' . $identity, 400);
         }
         // ⑤ 写 verified（gh_account 列存 steamid64，provider='steam' 区分）
