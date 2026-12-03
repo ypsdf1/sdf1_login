@@ -164,6 +164,11 @@ switch ($action) {
         if ($identity === '') {
             error('Steam 回调参数缺失（identity）', 400);
         }
+        // ★ 2026-12-04 取证：原始 QUERY_STRING 全量落盘（绕过 PHP 参数名规范化，
+        //   供 FTP 事后核对 Steam 到底回了什么参数、check 到底发了什么、Steam 回了什么）。
+        @file_put_contents(__DIR__ . '/steam_debug.log',
+            date('c') . " query_string=" . ($_SERVER['QUERY_STRING'] ?? '(empty)')
+            . " remote=" . ($_SERVER['REMOTE_ADDR'] ?? '') . "\n", FILE_APPEND);
         // ★ 会话定位：优先从 return_to 解析 _sid（create_session 时拼入，Steam 原样回传）；
         //   解析不到（玩家手动打开回调页）再按玩家名查最新 pending 兜底。
         $row = null;
@@ -185,23 +190,29 @@ switch ($action) {
             error('会话已过期', 410);
         }
         // ③ check_authentication 二次验证（Steam 返回 is_valid:true 才有效）
-        // ★ 2026-12-03：①必须回传 claimed_id（identifier_select 模式下 id_res 带此参数，
-        //   不回传 Steam 判 is_valid:false）；②成功判定查 is_valid:true——旧版查 'is:true'
-        //   与 Steam 实际返回格式（is_valid:true）不匹配，即使验证通过也会误判失败。
-        // ★ 无状态版可省略 assoc_handle（Steam 不支持 associate）
-        $checkParams = [
-            'openid.ns'          => 'http://specs.openid.net/auth/2.0',
-            'openid.mode'        => 'check_authentication',
-            'openid.identity'    => $identity,
-            'openid.claimed_id'  => getParam('openid.claimed_id', $identity),
-            'openid.return_to'   => $returnTo !== '' ? $returnTo : $callbackUrl,
-        ];
-        if ($assocHandle !== '') $checkParams['openid.assoc_handle'] = $assocHandle;
+        // ★ 2026-12-04 技术分析定案（用户提供）：Steam OpenID 2.0 无 realm 注册步骤，
+        //   is_valid:false 的真因 = check 时必须把 Steam 回传的全部参数（含 return_to）
+        //   一字不差回传，漏一个/改一个/解码不对 Steam 就拒。旧版手工挑参数（identity/
+        //   claimed_id/return_to）= stateless 模式丢参数高危写法。
+        // ★ 修法：从原始 QUERY_STRING 逐字解析全部 openid.* 参数原样回传
+        //   （绕过 PHP 把 openid.return_to 规范化成 openid_return_to 的改名）。
+        $checkParams = [];
+        foreach (explode('&', (string)($_SERVER['QUERY_STRING'] ?? '')) as $pair) {
+            $pos = strpos($pair, '=');
+            if ($pos === false) continue;
+            $k = urldecode(substr($pair, 0, $pos));
+            $v = urldecode(substr($pair, $pos + 1));
+            if (strncmp($k, 'openid', 6) === 0) $checkParams[$k] = $v;
+        }
+        $checkParams['openid.ns'] = 'http://specs.openid.net/auth/2.0';
+        $checkParams['openid.mode'] = 'check_authentication';
         $checkUrl = 'https://steamcommunity.com/openid/login?' . http_build_query($checkParams);
         $check = steamHttp($checkUrl);
         $body = (string)$check['body'];
+        @file_put_contents(__DIR__ . '/steam_debug.log',
+            date('c') . " check_url=" . $checkUrl . " http=" . $check['http_code']
+            . " body=" . str_replace(["\r", "\n"], ' ', mb_substr($body, 0, 300)) . "\n\n", FILE_APPEND);
         // Steam 验证通过返回 'is_valid:true'；失败返回 'is_valid:false'
-        // （旧版查 'is:true' 与实际返回格式不匹配，即使验证通过也误判失败）
         if (strpos($body, 'is_valid:true') === false) {
             @error_log('[steam_oauth] check_authentication 失败 http=' . $check['http_code'] . ' body=' . mb_substr($body, 0, 200));
             $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=? AND status<>'verified'")->execute([$row['session_id']]);
