@@ -11138,10 +11138,12 @@ public class Main extends JavaPlugin
                     p.sendMessage(loginClickableAction("🔗", "绑定 微软", "/mslogin bind-ms"));
                     p.sendMessage(loginClickableAction("🐱", "绑定 GitHub", "/mslogin bind-github"));
                     p.sendMessage(loginClickableAction("🐧", "绑定 Gitee", "/mslogin bind-gitee"));
+                    p.sendMessage(loginClickableAction("🎮", "绑定 Steam", "/mslogin bind-steam"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
                     p.sendMessage(loginClickableAction("✂", "解绑 微软", "/mslogin unbind-ms"));
                     p.sendMessage(loginClickableAction("✂", "解绑 GitHub", "/mslogin unbind-github"));
                     p.sendMessage(loginClickableAction("✂", "解绑 Gitee", "/mslogin unbind-gitee"));
+                    p.sendMessage(loginClickableAction("✂", "解绑 Steam", "/mslogin unbind-steam"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
                     p.sendMessage(loginClickableAction("🔍", "查看当前绑定", "/mslogin status"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
@@ -11161,6 +11163,7 @@ public class Main extends JavaPlugin
                     java.util.Map<String, String> cred = getDb().getPlayerCredentialInfo(msPname);
                     boolean ghBound = cred.getOrDefault("gh_account", "").length() > 0;
                     boolean giteeBound = cred.getOrDefault("gitee_account", "").length() > 0;
+                    boolean steamBound = cred.getOrDefault("steam_account", "").length() > 0;
                     boolean msBound = cred.getOrDefault("ms_account", "").length() > 0;
                     p.sendMessage(net.kyori.adventure.text.Component.text("\n§6§l═══════ 第三方登录 ═══════\n"));
                     p.sendMessage(net.kyori.adventure.text.Component.text("§7选一个已绑定的平台登录，授权后自动还原装备。"));
@@ -11169,6 +11172,8 @@ public class Main extends JavaPlugin
                     else p.sendMessage(loginDisabledAction("🐱", "GitHub 登录", "未绑定 GitHub，无法登录。请先 /mslogin bind-github 绑定"));
                     if (giteeBound) p.sendMessage(loginClickableAction("🐧", "Gitee 登录", "/gl gitee"));
                     else p.sendMessage(loginDisabledAction("🐧", "Gitee 登录", "未绑定 Gitee，无法登录。请先 /mslogin bind-gitee 绑定"));
+                    if (steamBound) p.sendMessage(loginClickableAction("🎮", "Steam 登录", "/gl steam"));
+                    else p.sendMessage(loginDisabledAction("🎮", "Steam 登录", "未绑定 Steam，无法登录。请先 /mslogin bind-steam 绑定"));
                     if (msBound) p.sendMessage(loginClickableAction("🔗", "微软 登录", "/gl ms"));
                     else p.sendMessage(loginDisabledAction("🔗", "微软 登录", "未绑定微软，无法登录。请先 /mslogin bind-ms 绑定"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
