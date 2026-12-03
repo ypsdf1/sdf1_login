@@ -145,14 +145,17 @@ commands:
     description: 正版登录(中文版)
     usage: /正版
   gl:
-    description: 第三方登录(GitHub / Gitee 凭证匹配)
-    usage: /gl <github|gitee>
+    description: 第三方登录(GitHub / Gitee / Steam 凭证匹配)
+    usage: /gl <github|gitee|steam>
   github:
     description: 第三方登录(GitHub 快捷方式)
     usage: /github
   gitee:
     description: 第三方登录(Gitee 快捷方式)
     usage: /gitee
+  steam:
+    description: 第三方登录(Steam OpenID 快捷方式)
+    usage: /steam
   tpa:
     description: tp传送指令
     usage: /tpa

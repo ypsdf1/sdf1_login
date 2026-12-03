@@ -155,6 +155,9 @@ public class DatabaseManager {
                     "VARCHAR(500)");
             safeAdd(st, "gitee_email",
                     "VARCHAR(500)");
+            // ★ 2026-12-03：Steam OpenID 登录凭证（steamid64，免费无需 client_id）
+            safeAdd(st, "steam_account",
+                    "VARCHAR(500)");
 
             // ★ 一次性自愈：历史版本 setField(null) 曾把 temp_password
             //   写成字面量 'null'，会让 credentials 指纹永久不一致、
@@ -1742,21 +1745,58 @@ public class DatabaseManager {
         }
     }
 
-    /** 查询玩家当前绑定的第三方凭证（ms_account / gh_account / gitee_account），供 /mslogin status 展示 */
+    /**
+     * ★ 2026-12-03：Steam OpenID 登录凭证（steamid64，独立列 steam_account）。
+     * Steam OpenID 无邮箱，identity 直接给 steamid64。
+     */
+    public void setSteamAccount(String playerName, String steamId64) {
+        try {
+            PreparedStatement ps = db.prepareStatement(
+                    "UPDATE users SET steam_account=? WHERE player_name=?");
+            ps.setString(1, steamId64 == null ? "" : steamId64);
+            ps.setString(2, playerName);
+            ps.executeUpdate();
+            ps.close();
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+    }
+
+    /** 按 Steam ID（steamid64）反查玩家名。 */
+    public String findPlayerBySteamAccount(String steamId64) {
+        if (steamId64 == null || steamId64.isEmpty()) return null;
+        try {
+            PreparedStatement ps = db.prepareStatement(
+                    "SELECT player_name FROM users WHERE steam_account=?");
+            ps.setString(1, steamId64);
+            java.sql.ResultSet rs = ps.executeQuery();
+            String name = null;
+            if (rs.next()) name = rs.getString(1);
+            rs.close();
+            ps.close();
+            return name;
+        } catch (SQLException e) {
+            return null;
+        }
+    }
+
+    /** 查询玩家当前绑定的第三方凭证（ms_account / gh_account / gitee_account / steam_account），供 /mslogin status 展示 */
     public java.util.Map<String, String> getPlayerCredentialInfo(String playerName) {
         java.util.Map<String, String> m = new java.util.HashMap<>();
         m.put("ms_account", "");
         m.put("gh_account", "");
         m.put("gitee_account", "");
+        m.put("steam_account", "");
         try {
             PreparedStatement ps = db.prepareStatement(
-                    "SELECT ms_account, gh_account, gitee_account FROM users WHERE player_name=?");
+                    "SELECT ms_account, gh_account, gitee_account, steam_account FROM users WHERE player_name=?");
             ps.setString(1, playerName);
             java.sql.ResultSet rs = ps.executeQuery();
             if (rs.next()) {
                 m.put("ms_account", rs.getString("ms_account") == null ? "" : rs.getString("ms_account"));
                 m.put("gh_account", rs.getString("gh_account") == null ? "" : rs.getString("gh_account"));
                 m.put("gitee_account", rs.getString("gitee_account") == null ? "" : rs.getString("gitee_account"));
+                m.put("steam_account", rs.getString("steam_account") == null ? "" : rs.getString("steam_account"));
             }
             rs.close();
             ps.close();

@@ -5006,7 +5006,7 @@ public class Main extends JavaPlugin
     private static final Set<String> FROZEN_ALLOWED_CMDS = new HashSet<>(java.util.Arrays.asList(
             "l", "login", "reg", "sdf1_login",
             "注册", "登录",
-            "mslogin", "正版", "gl", "github", "gitee",
+            "mslogin", "正版", "gl", "github", "gitee", "steam",
             "找回密码",
             "web", "控制台"));
 
@@ -7298,9 +7298,10 @@ public class Main extends JavaPlugin
                 String prov = null;
                 if (lower.equals("github")) prov = "github";
                 else if (lower.equals("gitee")) prov = "gitee";
+                else if (lower.equals("steam")) prov = "steam";
                 else if (lower.equals("ms") || lower.equals("microsoft") || lower.equals("微软")) prov = "ms";
                 if (prov == null) {
-                    p.sendMessage("§c[一键还原·4/4] 请输入合法的 OAuth 方式：§fgithub§c / §fgitee§c / §fms§c。");
+                    p.sendMessage("§c[一键还原·4/4] 请输入合法的 OAuth 方式：§fgithub§c / §fgitee§c / §fsteam§c / §fms§c。");
                     e.setCancelled(true);
                     return;
                 }
@@ -7316,6 +7317,7 @@ public class Main extends JavaPlugin
                 try {
                     if ("github".equals(prov)) webManager.startGitHubAuth(p);
                     else if ("gitee".equals(prov)) webManager.startGiteeAuth(p);
+                    else if ("steam".equals(prov)) webManager.startSteamAuth(p);
                     else webManager.startMinecraftAuth(p);
                 } catch (Exception ex) {
                     pendingRestore.remove(p.getName());
@@ -11197,7 +11199,7 @@ public class Main extends JavaPlugin
                     return true;
                 }
                 if (args.length < 3) {
-                    p.sendMessage("§c用法: §f/mslogin bind <ms|github|gitee>");
+                    p.sendMessage("§c用法: §f/mslogin bind <ms|github|gitee|steam>");
                     return true;
                 }
                 String msTarget = args[2].toLowerCase();
@@ -11223,8 +11225,14 @@ public class Main extends JavaPlugin
                         return true;
                     }
                     webManager.startGiteeAuth(p);
+                } else if (msTarget.equals("steam")) {
+                    if (webManager.isSteamAuthPending(msPname)) {
+                        p.sendMessage("§e您已有一个 Steam 验证会话进行中");
+                        return true;
+                    }
+                    webManager.startSteamAuth(p);
                 } else {
-                    p.sendMessage("§c未知绑定目标: " + msTarget + "，请选 ms / github / gitee");
+                    p.sendMessage("§c未知绑定目标: " + msTarget + "，请选 ms / github / gitee / steam");
                     return true;
                 }
                 p.sendMessage("§a已发起 " + msTarget + " 绑定，请按聊天链接完成授权。授权成功后自动写入凭证并登录");
@@ -11236,7 +11244,7 @@ public class Main extends JavaPlugin
                     return true;
                 }
                 if (args.length < 3) {
-                    p.sendMessage("§c用法: §f/mslogin unbind <ms|github|gitee>");
+                    p.sendMessage("§c用法: §f/mslogin unbind <ms|github|gitee|steam>");
                     return true;
                 }
                 String msTarget = args[2].toLowerCase();
@@ -11253,8 +11261,11 @@ public class Main extends JavaPlugin
                 } else if (msTarget.equals("gitee")) {
                     getDb().setGiteeAccount(msPname, "", "");
                     p.sendMessage("§a已解绑 Gitee 凭证（gitee_account / gitee_email 已清空）");
+                } else if (msTarget.equals("steam")) {
+                    getDb().setSteamAccount(msPname, "");
+                    p.sendMessage("§a已解绑 Steam 凭证（steam_account 已清空）");
                 } else {
-                    p.sendMessage("§c未知解绑目标: " + msTarget + "，请选 ms / github / gitee");
+                    p.sendMessage("§c未知解绑目标: " + msTarget + "，请选 ms / github / gitee / steam");
                     return true;
                 }
                 return true;
@@ -11271,6 +11282,7 @@ public class Main extends JavaPlugin
                 p.sendMessage("§7微软: " + (info.getOrDefault("ms_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("ms_account")));
                 p.sendMessage("§7GitHub: " + (info.getOrDefault("gh_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("gh_account")));
                 p.sendMessage("§7Gitee: " + (info.getOrDefault("gitee_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("gitee_account")));
+                p.sendMessage("§7Steam: " + (info.getOrDefault("steam_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("steam_account")));
                 p.sendMessage("§6§l======================");
                 return true;
             }
@@ -11325,7 +11337,7 @@ public class Main extends JavaPlugin
 
         // ===== /gl <provider>：第三方登录（github / gitee）=====
         // 用法：/gl github 或 /gl gitee；/gl 不带参数 → 列出可用方式
-        if (cmdName.equals("gl") || cmdName.equals("github") || cmdName.equals("gitee")) {
+        if (cmdName.equals("gl") || cmdName.equals("github") || cmdName.equals("gitee") || cmdName.equals("steam")) {
             if (!(sender instanceof Player)) {
                 sender.sendMessage("§c仅玩家可用");
                 return true;
@@ -11357,6 +11369,7 @@ public class Main extends JavaPlugin
                     java.util.Map<String, String> cred = getDb().getPlayerCredentialInfo(p.getName());
                     boolean ghBound = cred.getOrDefault("gh_account", "").length() > 0;
                     boolean giteeBound = cred.getOrDefault("gitee_account", "").length() > 0;
+                    boolean steamBound = cred.getOrDefault("steam_account", "").length() > 0;
                     boolean msBound = cred.getOrDefault("ms_account", "").length() > 0;
                     p.sendMessage(net.kyori.adventure.text.Component.text("\n§6§l═══════ 第三方登录 ═══════\n"));
                     p.sendMessage(net.kyori.adventure.text.Component.text("§7选一个已绑定的平台登录，授权后自动还原装备。"));
@@ -11365,6 +11378,8 @@ public class Main extends JavaPlugin
                     else p.sendMessage(loginDisabledAction("🐱", "GitHub 登录", "未绑定 GitHub。请先 /mslogin bind-github"));
                     if (giteeBound) p.sendMessage(loginClickableAction("🐧", "Gitee 登录", "/gl gitee"));
                     else p.sendMessage(loginDisabledAction("🐧", "Gitee 登录", "未绑定 Gitee。请先 /mslogin bind-gitee"));
+                    if (steamBound) p.sendMessage(loginClickableAction("🎮", "Steam 登录", "/gl steam"));
+                    else p.sendMessage(loginDisabledAction("🎮", "Steam 登录", "未绑定 Steam。请先 /mslogin bind-steam"));
                     if (msBound) p.sendMessage(loginClickableAction("🔗", "微软 登录", "/gl ms"));
                     else p.sendMessage(loginDisabledAction("🔗", "微软 登录", "未绑定微软。请先 /mslogin bind-ms"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
@@ -11375,6 +11390,8 @@ public class Main extends JavaPlugin
                 }
             } else if (cmdName.equals("gitee")) {
                 provider = "gitee";
+            } else if (cmdName.equals("steam")) {
+                provider = "steam";
             } else {
                 provider = "github";
             }
@@ -11382,8 +11399,8 @@ public class Main extends JavaPlugin
             //   未登录玩家若已绑定该 provider，应放行走 OAuth（不要求 MC 密码）；
             //   仅"未绑定"才拦（无凭证可查，需先手动登录绑定）。
             //   故"未登录拦截"必须在凭证校验之后（见下方），不能在此处一律拦。
-            if (!provider.equals("github") && !provider.equals("gitee") && !provider.equals("ms")) {
-                p.sendMessage("§c未知登录方式: " + provider + "，请选 github / gitee / ms");
+            if (!provider.equals("github") && !provider.equals("gitee") && !provider.equals("steam") && !provider.equals("ms")) {
+                p.sendMessage("§c未知登录方式: " + provider + "，请选 github / gitee / steam / ms");
                 return true;
             }
             if (webManager == null) {
@@ -11403,15 +11420,17 @@ public class Main extends JavaPlugin
                 java.util.Map<String, String> cred = getDb().getPlayerCredentialInfo(p.getName());
                 if (provider.equals("github")) credBound = !cred.getOrDefault("gh_account", "").isEmpty();
                 else if (provider.equals("gitee")) credBound = !cred.getOrDefault("gitee_account", "").isEmpty();
+                else if (provider.equals("steam")) credBound = !cred.getOrDefault("steam_account", "").isEmpty();
                 else credBound = !cred.getOrDefault("ms_account", "").isEmpty();
                 // ★ 12-01 凭证状态日志：无论绑定与否都打，定位"点了 /gl 到底走到哪一步"
                 getLogger().info("[gl-凭证] player=" + p.getName() + " provider=" + provider
                         + " credBound=" + credBound
                         + " gh=" + cred.getOrDefault("gh_account", "")
                         + " gitee=" + cred.getOrDefault("gitee_account", "")
+                        + " steam=" + cred.getOrDefault("steam_account", "")
                         + " ms=" + cred.getOrDefault("ms_account", ""));
                 if (!credBound) {
-                    String pname = provider.equals("github") ? "GitHub" : (provider.equals("gitee") ? "Gitee" : "微软");
+                    String pname = provider.equals("github") ? "GitHub" : (provider.equals("gitee") ? "Gitee" : (provider.equals("steam") ? "Steam" : "微软"));
                     getLogger().info("[gl-拦截] player=" + p.getName() + " provider=" + provider
                             + " credBound=" + credBound + " loggedIn=" + loggedIn.contains(p.getName())
                             + " → 拦截（未绑定" + (loggedIn.contains(p.getName()) ? "但已登录" : "且未登录") + "）");
@@ -11435,6 +11454,10 @@ public class Main extends JavaPlugin
                 p.sendMessage("§e您已有一个 Gitee 验证会话进行中，请查看聊天中的链接");
                 return true;
             }
+            if (provider.equals("steam") && webManager.isSteamAuthPending(p.getName())) {
+                p.sendMessage("§e您已有一个 Steam 验证会话进行中，请查看聊天中的链接");
+                return true;
+            }
             if (provider.equals("ms") && webManager.isMinecraftAuthPending(p.getName())) {
                 p.sendMessage("§e您已有一个微软验证会话进行中，请查看聊天中的链接");
                 return true;
@@ -11443,6 +11466,8 @@ public class Main extends JavaPlugin
                 webManager.startGitHubAuth(p);
             } else if (provider.equals("gitee")) {
                 webManager.startGiteeAuth(p);
+            } else if (provider.equals("steam")) {
+                webManager.startSteamAuth(p);
             } else {
                 webManager.startMinecraftAuth(p);
             }

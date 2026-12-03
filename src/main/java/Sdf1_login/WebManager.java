@@ -8681,6 +8681,201 @@ public class WebManager {
         giteeAuthSessions.remove(playerName);
     }
 
+    // ==================== Steam OpenID 第三方登录（2026-12-03 新增） ====================
+    // 调用 PHP 端 steam_oauth.php；Steam OpenID 2.0 无需 client_id/secret（免费）。
+    // 流程：create_session（assoc 握手拿 auth_url）→ 玩家 Steam 登录 → callback 二次验证
+    //   → steamid64 写 session → Java 轮询 check_session → 绑定 steam_account。
+
+    private final ConcurrentHashMap<String, String[]> steamAuthSessions = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, BukkitRunnable> steamAuthPollers = new ConcurrentHashMap<>();
+
+    public boolean isSteamAuthPending(String playerName) {
+        return steamAuthSessions.containsKey(playerName);
+    }
+
+    public void startSteamAuth(Player player) {
+        if (!enabled) {
+            plugin.getLogger().info("[Steam登录-拦截] enabled=false（Web通信未就绪）player=" + player.getName() + " → 提示稍后重试");
+            player.sendMessage("§cWeb 通信初始化中，请稍后再试（约 1-2 秒后自动就绪）");
+            return;
+        }
+        String playerName = player.getName();
+        String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
+        // 连点去重根治：submit 前占 pending 标记
+        steamAuthSessions.put(playerName, new String[]{"", String.valueOf(System.currentTimeMillis())});
+        plugin.getLogger().info("[Steam登录-探针] startSteamAuth 进入 player=" + playerName + " enabled=" + enabled);
+        player.sendMessage("§e正在连接 Web 后端，生成 Steam 授权链接…（若网络慢请稍候数秒）");
+        webExecutor.submit(() -> {
+            try {
+                String url = webBaseUrl + "/api/steam_oauth.php?action=create_session&player="
+                        + java.net.URLEncoder.encode(playerName, StandardCharsets.UTF_8)
+                        + "&secret=" + secret;
+                String response = doGet(url);
+                if (response == null) {
+                    plugin.getLogger().warning("[Steam登录] doGet 返回 null（Web通信未启用/SSL断路器开/连接超时15s）player=" + playerName);
+                    player.sendMessage("§c无法连接 Web 后端（网络超时或 Web 通信未启用），请重试");
+                    steamAuthSessions.remove(playerName);
+                    return;
+                }
+                com.google.gson.JsonObject json;
+                try {
+                    json = com.google.gson.JsonParser.parseString(response).getAsJsonObject();
+                } catch (Exception parseEx) {
+                    String preview = response.length() > 150 ? response.substring(0, 150) + "..." : response;
+                    player.sendMessage("§c后端返回异常: " + preview);
+                    plugin.getLogger().warning("[Steam登录] PHP返回非JSON: " + preview);
+                    steamAuthSessions.remove(playerName);
+                    return;
+                }
+                if (!json.get("success").getAsBoolean()) {
+                    String error = json.has("error") ? json.get("error").getAsString() : "未知错误";
+                    player.sendMessage("§c验证失败: " + error);
+                    plugin.getLogger().warning("[Steam登录] PHP返回失败: " + error);
+                    steamAuthSessions.remove(playerName);
+                    return;
+                }
+                com.google.gson.JsonObject data = json.getAsJsonObject("data");
+                String sessionId = data.get("session_id").getAsString();
+                String authUrl = data.get("auth_url").getAsString();
+                steamAuthSessions.put(playerName, new String[]{sessionId, String.valueOf(System.currentTimeMillis())});
+                final String finalAuthUrl = authUrl;
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (player.isOnline()) {
+                        player.sendMessage("§6§l===== Steam 登录 =====");
+                        player.sendMessage("§7点击下方链接打开 Steam 授权页");
+                        player.sendMessage("§7授权后会自动登录并还原装备");
+                        try {
+                            net.kyori.adventure.text.Component msg = net.kyori.adventure.text.Component.text()
+                                    .content("§7[§b点击打开 Steam 登录§7]")
+                                    .clickEvent(net.kyori.adventure.text.event.ClickEvent.openUrl(finalAuthUrl))
+                                    .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(net.kyori.adventure.text.Component.text("§e点击在浏览器中打开 Steam 授权")))
+                                    .build();
+                            player.sendMessage(msg);
+                        } catch (Exception ignored) {}
+                    }
+                });
+                startSteamAuthPoller(playerName, sessionId, player);
+            } catch (Exception e) {
+                plugin.getLogger().warning("[Steam登录] 创建会话失败（详细）: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                e.printStackTrace();
+                player.sendMessage("§c生成 Steam 授权链接失败: " + e.getClass().getSimpleName() + "，请稍后重试");
+                steamAuthSessions.remove(playerName);
+            }
+        });
+    }
+
+    private void startSteamAuthPoller(String playerName, String sessionId, Player player) {
+        BukkitRunnable existing = steamAuthPollers.remove(playerName);
+        if (existing != null) existing.cancel();
+        final String[] pollData = {sessionId};
+        final long startTime = System.currentTimeMillis();
+        final long maxPollTime = 660000;
+        BukkitRunnable poller = new BukkitRunnable() {
+            @Override
+            public void run() {
+                if (System.currentTimeMillis() - startTime > maxPollTime) {
+                    plugin.getLogger().info("[Steam登录] 轮询超时: " + playerName);
+                    steamAuthSessions.remove(playerName);
+                    steamAuthPollers.remove(playerName);
+                    if (player.isOnline()) player.sendMessage("§c验证超时，请重新发起验证");
+                    cancelSafe(this);
+                    return;
+                }
+                webExecutor.submit(() -> {
+                    try {
+                        String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
+                        String url = webBaseUrl + "/api/steam_oauth.php?action=check_session&session_id="
+                                + java.net.URLEncoder.encode(pollData[0], StandardCharsets.UTF_8)
+                                + "&secret=" + secret;
+                        String response = doGet(url);
+                        if (response == null) return;
+                        com.google.gson.JsonObject json;
+                        try {
+                            json = com.google.gson.JsonParser.parseString(response).getAsJsonObject();
+                        } catch (Exception parseEx) {
+                            return;
+                        }
+                        if (!json.has("success") || !json.get("success").isJsonPrimitive()
+                                || !json.get("success").getAsBoolean()) {
+                            String err = (json.has("error") && json.get("error").isJsonPrimitive())
+                                    ? json.get("error").getAsString() : "未知错误";
+                            plugin.getLogger().warning("[Steam登录] PHP返回失败，终止轮询: " + err);
+                            steamAuthSessions.remove(playerName);
+                            steamAuthPollers.remove(playerName);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证失败: " + err);
+                            });
+                            cancelSafe(this);
+                            return;
+                        }
+                        if (!json.has("data") || !json.get("data").isJsonObject()) return;
+                        com.google.gson.JsonObject data = json.getAsJsonObject("data");
+                        if (!data.has("status") || !data.get("status").isJsonPrimitive()) return;
+                        String status = data.get("status").getAsString();
+                        if ("verified".equals(status)) {
+                            String steamId = data.has("gh_account") ? data.get("gh_account").getAsString() : "";
+                            String sessionPlayer = data.has("player_name") ? data.get("player_name").getAsString() : "";
+                            if (steamId.isEmpty() || (sessionPlayer != null && !sessionPlayer.isEmpty()
+                                    && !sessionPlayer.equalsIgnoreCase(playerName))) {
+                                plugin.getLogger().warning("[Steam登录] verified但校验不通过，拒绝放行 steamId=" + steamId);
+                                return;
+                            }
+                            // ★ 并发绑定防护：该 steamid64 已被别的玩家绑定 → 拒绝（防串号）
+                            String boundTo = plugin.getDb().findPlayerBySteamAccount(steamId);
+                            if (boundTo != null && !boundTo.equalsIgnoreCase(playerName)) {
+                                plugin.getLogger().warning("[Steam登录] steamid=" + steamId + " 已绑定玩家 " + boundTo
+                                        + "，拒绝写入 " + playerName);
+                                Bukkit.getScheduler().runTask(plugin, () -> {
+                                    if (player.isOnline()) player.sendMessage("§c该 Steam 账号已被其他玩家绑定，无法重复使用");
+                                });
+                                steamAuthSessions.remove(playerName);
+                                steamAuthPollers.remove(playerName);
+                                cancelSafe(this);
+                                return;
+                            }
+                            plugin.getLogger().info("[Steam登录] 验证成功: " + playerName + " -> steamid64=" + steamId);
+                            plugin.getDb().setSteamAccount(playerName, steamId);
+                            final boolean _isRestore = plugin.isRestoreAwaitingOAuth(playerName);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) {
+                                    if (!plugin.getLoggedIn().contains(playerName) && !_isRestore) {
+                                        player.sendMessage("§a§lSteam 登录成功！");
+                                        player.sendMessage("§7已绑定你的 Steam 账号 §f" + steamId + "§7，下次进服可直接 /gl steam 登录");
+                                        plugin.autoLogin(player, "steam");
+                                    } else {
+                                        player.sendMessage("§a§lSteam 绑定成功！§f SteamID: §b" + steamId);
+                                    }
+                                }
+                                plugin.finishRestoreOAuth(player);
+                            });
+                            steamAuthSessions.remove(playerName);
+                            steamAuthPollers.remove(playerName);
+                            cancelSafe(this);
+                        } else if ("failed".equals(status) || "expired".equals(status)) {
+                            plugin.getLogger().info("[Steam登录] 验证失败/过期: " + playerName + " -> " + status);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证" + ("expired".equals(status) ? "已过期" : "失败") + "，请重新发起验证");
+                            });
+                            steamAuthSessions.remove(playerName);
+                            steamAuthPollers.remove(playerName);
+                            cancelSafe(this);
+                        }
+                    } catch (Exception e) {
+                        plugin.getLogger().warning("[Steam登录] 轮询查询异常: " + e.getMessage());
+                    }
+                });
+            }
+        };
+        poller.runTaskTimerAsynchronously(plugin, 40L, 40L);
+        steamAuthPollers.put(playerName, poller);
+    }
+
+    public void stopSteamAuthPoller(String playerName) {
+        BukkitRunnable poller = steamAuthPollers.remove(playerName);
+        if (poller != null) poller.cancel();
+        steamAuthSessions.remove(playerName);
+    }
+
     /**
      * 同步在线玩家列表到PHP端（用于Web登录状态检查）
      * 注意：推送所有在线玩家（包括未登录的），PHP端通过 web_login_verified 判断是否已认证
