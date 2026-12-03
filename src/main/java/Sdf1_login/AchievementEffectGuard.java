@@ -79,7 +79,7 @@ public class AchievementEffectGuard implements Listener {
             "wither");
 
     /** 两条成就的 key（延迟解析，插件早期启动时 advancement 尚未加载完） */
-    private static final String ADV_KEY_ALL_POTIONS = "minecraft:nether/all_potions";
+    private static final String ADV_KEY_ALL_POTIONS = "nether/all_potions";
     private static final String ADV_KEY_ALL_EFFECTS = "nether/all_effects";
 
     // ===== 第123批：装备类成就防作弊（与药水守卫同文件，撤销逻辑共用 revokeAll）=====
