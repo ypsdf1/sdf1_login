@@ -93,7 +93,11 @@ $oauthFb = function ($cipher, $secret) {
     return [trim($parts[0]), trim($parts[1])];
 };
 $fb = $oauthFb(isset($_GET['oauth']) ? trim((string)$_GET['oauth']) : '', SECRET_KEY);
-if (((string)($purpose ?? '') === 'login' || (string)($code ?? '') !== '') && $fb !== null) {
+// ★ 2026-12-03 二次修复：旧条件用 $purpose/$code，但两变量分别在 L111/L237 才定义，
+//   本行执行时恒 undefined → 条件恒 false → oauth.md 兜底从未执行过（死代码）！
+//   img.json 完好时靠原值蒙混，损毁后 auth_url 带空 client_id → GitHub 授权异常/回调 404。
+//   改为直接读 $_GET，消除变量定义顺序依赖。
+if (((string)($_GET['purpose'] ?? '') === 'login' || (string)($_GET['code'] ?? '') !== '') && $fb !== null) {
     if ($isOauthPlaceholder($clientId) && $fb[0] !== '') {
         $clientId = $fb[0];
         @error_log('[gh_oauth.php] gh_client_id 用 oauth.md 加签兜底（img.json 缺失/占位）');
