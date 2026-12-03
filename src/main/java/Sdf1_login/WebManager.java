@@ -8031,11 +8031,16 @@ public class WebManager {
         final long maxPollTime = 660000; // 11分钟（比会话过期多1分钟）
         // ★ 发起验证时先抓一次IP：玩家下线后 Player.getAddress 可能拿不到，用它兜底写 last_oauth_ip
         final String beginIp = plugin.getPlayerIP(player);
+        // ★ 2026-12-03 死旗守卫（同 OAuth 三兄弟）：Paper 26.2 异步定时器 cancel 后仍继续 tick →
+        //   终态后每 2 秒空转刷日志。dead 标志由所有终态路径置位，run() 顶部拦截。
+        final boolean[] dead = {false};
         BukkitRunnable poller = new BukkitRunnable() {
             @Override
             public void run() {
+                if (dead[0]) { cancelSafe(this); return; }
                 // 超时检查
                 if (System.currentTimeMillis() - startTime > maxPollTime) {
+                    dead[0] = true;
                     plugin.getLogger().info("[正版验证] 轮询超时: " + playerName);
                     minecraftAuthSessions.remove(playerName);
                     minecraftAuthPollers.remove(playerName);
@@ -8090,6 +8095,7 @@ public class WebManager {
                             String err = (json.has("error") && json.get("error").isJsonPrimitive())
                                     ? json.get("error").getAsString() : "未知错误";
                             plugin.getLogger().warning("[正版验证] PHP返回失败，终止轮询: " + err);
+                            dead[0] = true;
                             minecraftAuthSessions.remove(playerName);
                             minecraftAuthPollers.remove(playerName);
                             Bukkit.getScheduler().runTask(plugin, () -> {
@@ -8127,6 +8133,7 @@ public class WebManager {
                                         + sessionPlayer + ", uuid=" + mcUuid + ", name=" + mcUsername);
                                 return;
                             }
+                            dead[0] = true; // ★ 死旗守卫：verified 终态，后续 run() 不再提交轮询
                             // ★ 正版验证开关（强制显示的页面组件, 默认开, 不跟随配置, 刷新复原）：
                             //   - 开 → 仅 entitlements 真到账(premium_owned=true) 才写永久标记，其余走 5 分钟临时兜底
                             //   - 关 → 流程不变但一律 5 分钟临时标记(不写永久)，重启即失效；token 不入库，下个 token 重来
@@ -8191,6 +8198,7 @@ public class WebManager {
                             minecraftAuthPollers.remove(playerName);
                             cancelSafe(this);
                         } else if ("failed".equals(status) || "expired".equals(status)) {
+                            dead[0] = true; // ★ 死旗守卫
                             plugin.getLogger().info("[正版验证] 验证失败/过期: " + playerName + " -> " + status + " bindMode=" + bindMode);
                             if (bindMode) {
                                 // 绑定模式: 未通过正版也绑定微软账号+5分钟放行(后续若正版过了, 轮询会再判永久)
@@ -8341,10 +8349,15 @@ public class WebManager {
         final int[] invalidPolls = {0};
         final long startTime = System.currentTimeMillis();
         final long maxPollTime = 660000;
+        // ★ 2026-12-03 死旗守卫（同 Gitee/Steam）：Paper 26.2 异步定时器 cancel 后仍继续 tick →
+        //   终态后每 2 秒空转刷日志。dead 标志由所有终态路径置位，run() 顶部拦截。
+        final boolean[] dead = {false};
         BukkitRunnable poller = new BukkitRunnable() {
             @Override
             public void run() {
+                if (dead[0]) { cancelSafe(this); return; }
                 if (System.currentTimeMillis() - startTime > maxPollTime) {
+                    dead[0] = true;
                     plugin.getLogger().info("[GitHub登录] 轮询超时: " + playerName);
                     githubAuthSessions.remove(playerName);
                     githubAuthPollers.remove(playerName);
@@ -8404,6 +8417,7 @@ public class WebManager {
                         //   玩家不知道授权其实被拒了（与 PHP 口径不一致的根源）。
                         if ("failed".equals(status) || "expired".equals(status)) {
                             plugin.getLogger().info("[GitHub登录] 终态失败: " + status + " player=" + playerName);
+                            dead[0] = true;
                             githubAuthSessions.remove(playerName);
                             githubAuthPollers.remove(playerName);
                             Bukkit.getScheduler().runTask(plugin, () -> {
@@ -8423,6 +8437,7 @@ public class WebManager {
                                 return;
                             }
                             plugin.getLogger().info("[GitHub登录] 验证成功: " + playerName + " -> " + ghAccount + " (" + ghEmail + ")");
+                            dead[0] = true;
                             // 写入玩家记录（绑定 GitHub 账户）
                             if (ghAccount != null && !ghAccount.isEmpty()) {
                                 plugin.getDb().setGhAccount(playerName, ghAccount, ghEmail);
@@ -8574,10 +8589,15 @@ public class WebManager {
         final int[] invalidPolls = {0};
         final long startTime = System.currentTimeMillis();
         final long maxPollTime = 660000;
+        // ★ 2026-12-03 死旗守卫（同 Steam）：Paper 26.2 异步定时器 cancel 后仍继续 tick →
+        //   终态后每 2 秒空转刷日志。dead 标志由所有终态路径置位，run() 顶部拦截。
+        final boolean[] dead = {false};
         BukkitRunnable poller = new BukkitRunnable() {
             @Override
             public void run() {
+                if (dead[0]) { cancelSafe(this); return; }
                 if (System.currentTimeMillis() - startTime > maxPollTime) {
+                    dead[0] = true;
                     plugin.getLogger().info("[Gitee登录] 轮询超时: " + playerName);
                     giteeAuthSessions.remove(playerName);
                     giteeAuthPollers.remove(playerName);
@@ -8607,6 +8627,7 @@ public class WebManager {
                             String err = (json.has("error") && json.get("error").isJsonPrimitive())
                                     ? json.get("error").getAsString() : "未知错误";
                             plugin.getLogger().warning("[Gitee登录] PHP返回失败，终止轮询: " + err);
+                            dead[0] = true;
                             giteeAuthSessions.remove(playerName);
                             giteeAuthPollers.remove(playerName);
                             Bukkit.getScheduler().runTask(plugin, () -> {
@@ -8630,6 +8651,7 @@ public class WebManager {
                         //   并告知玩家（旧版轮询 660s 才超时，与 PHP 口径不一致）。
                         if ("failed".equals(status) || "expired".equals(status)) {
                             plugin.getLogger().info("[Gitee登录] 终态失败: " + status + " player=" + playerName);
+                            dead[0] = true;
                             giteeAuthSessions.remove(playerName);
                             giteeAuthPollers.remove(playerName);
                             Bukkit.getScheduler().runTask(plugin, () -> {
@@ -8649,6 +8671,7 @@ public class WebManager {
                                 return;
                             }
                             plugin.getLogger().info("[Gitee登录] 验证成功: " + playerName + " -> " + ghAccount + " (" + ghEmail + ")");
+                            dead[0] = true;
                             // 写入玩家记录（绑定 Gitee 账户，独立列 gitee_account/gitee_email, 不再复用 gh_account）
                             if (ghAccount != null && !ghAccount.isEmpty()) {
                                 plugin.getDb().setGiteeAccount(playerName, ghAccount, ghEmail);
@@ -8795,10 +8818,16 @@ public class WebManager {
         final String[] pollData = {sessionId};
         final long startTime = System.currentTimeMillis();
         final long maxPollTime = 660000;
+        // ★ 2026-12-03 死旗守卫：Paper 26.2 异步定时器 cancel 后仍可能继续 tick（实测终态后
+        //   轮询器每 2 秒空转刷日志 30 秒+）。dead 标志由所有终态路径置位，run() 顶部拦截，
+        //   保证任何情况下终态后绝不提交新轮询（双保险：dead 旗 + cancelSafe）。
+        final boolean[] dead = {false};
         BukkitRunnable poller = new BukkitRunnable() {
             @Override
             public void run() {
+                if (dead[0]) { cancelSafe(this); return; }
                 if (System.currentTimeMillis() - startTime > maxPollTime) {
+                    dead[0] = true;
                     plugin.getLogger().info("[Steam登录] 轮询超时: " + playerName);
                     steamAuthSessions.remove(playerName);
                     steamAuthPollers.remove(playerName);
@@ -8825,6 +8854,7 @@ public class WebManager {
                             String err = (json.has("error") && json.get("error").isJsonPrimitive())
                                     ? json.get("error").getAsString() : "未知错误";
                             plugin.getLogger().warning("[Steam登录] PHP返回失败，终止轮询: " + err);
+                            dead[0] = true;
                             steamAuthSessions.remove(playerName);
                             steamAuthPollers.remove(playerName);
                             Bukkit.getScheduler().runTask(plugin, () -> {
@@ -8841,6 +8871,7 @@ public class WebManager {
                         //   并告知玩家（旧版轮询 660s 才超时，与 PHP 口径不一致）。
                         if ("failed".equals(status) || "expired".equals(status)) {
                             plugin.getLogger().info("[Steam登录] 终态失败: " + status + " player=" + playerName);
+                            dead[0] = true;
                             steamAuthSessions.remove(playerName);
                             steamAuthPollers.remove(playerName);
                             Bukkit.getScheduler().runTask(plugin, () -> {
@@ -8862,6 +8893,7 @@ public class WebManager {
                             if (boundTo != null && !boundTo.equalsIgnoreCase(playerName)) {
                                 plugin.getLogger().warning("[Steam登录] steamid=" + steamId + " 已绑定玩家 " + boundTo
                                         + "，拒绝写入 " + playerName);
+                                dead[0] = true;
                                 Bukkit.getScheduler().runTask(plugin, () -> {
                                     if (player.isOnline()) player.sendMessage("§c该 Steam 账号已被其他玩家绑定，无法重复使用");
                                 });
@@ -8871,6 +8903,7 @@ public class WebManager {
                                 return;
                             }
                             plugin.getLogger().info("[Steam登录] 验证成功: " + playerName + " -> steamid64=" + steamId);
+                            dead[0] = true;
                             plugin.getDb().setSteamAccount(playerName, steamId);
                             final boolean _isRestore = plugin.isRestoreAwaitingOAuth(playerName);
                             Bukkit.getScheduler().runTask(plugin, () -> {
