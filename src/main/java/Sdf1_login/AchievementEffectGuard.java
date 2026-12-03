@@ -742,9 +742,33 @@ public class AchievementEffectGuard implements Listener {
             String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
             Set<String> preExisting = landPreExisting.get(p.getUniqueId());
             if (preExisting != null && !preExisting.contains(plainKey)) {
-                // ★ 在领地 + 快照没有 = 插件给的效果触发的成就 → 无条件压制+撤销
+                // ★ 在领地 + 快照没有（进场前未获得）
                 if (hasPluginMarkedEffects(p)) {
-                    suppressAndRevoke(event, p, key, "领地成就完成：进入领地前未获得，插件给的效果触发的成就");
+                    // ★ 2026-12-03 续：交集判定——插件标记的效果与成就要求清单取交集：
+                    //   非空 = 插件给的效果恰好补全成就 → 作弊 → 压制+撤销；
+                    //   空 = 玩家自己喝药水凑齐（插件效果只是清单外的附带增益）→ 独立完成 → 豁免
+                    //   旧 f9d1449 重写时删掉此判定 → 玩家在领地内自己凑齐也被撤且不记录豁免
+                    java.util.Set<String> markedNow = pluginMarked.get(p.getUniqueId());
+                    boolean pluginInRequired = false;
+                    if (markedNow != null && !markedNow.isEmpty()) {
+                        java.util.Set<String> required = plainKey.equals(ADV_KEY_ALL_POTIONS)
+                                ? ADV_SET_ALL_POTIONS : ADV_SET_ALL_EFFECTS;
+                        for (String need : required) {
+                            if (markedNow.contains(need)) { pluginInRequired = true; break; }
+                        }
+                    }
+                    if (pluginInRequired) {
+                        suppressAndRevoke(event, p, key, "领地成就完成：进入领地前未获得，插件给的效果凑成成就");
+                    } else {
+                        // 插件给的效果不在成就清单 → 玩家独立完成 → 永久豁免
+                        String exemptEntry = p.getUniqueId() + ":" + plainKey;
+                        if (handCompleted.add(exemptEntry)) {
+                            saveHandCompleted(exemptEntry);
+                        }
+                        plugin.getLogger().info("[成就防作弊] 玩家独立完成 " + key
+                                + " 玩家=" + p.getName()
+                                + "（完成时插件给的效果不在成就清单）→ 永久豁免");
+                    }
                 }
                 return;
             }
