@@ -4267,7 +4267,9 @@ public class AreaProtection implements Listener {
                 p.addPotionEffect(
                         new PotionEffect(type, dur, lv));
                 applied.add(type);
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                plugin.getLogger().warning("[防护] addPotionEffect失败 效果=" + eff[0]
+                        + " 玩家=" + p.getName() + " 异常=" + e);
             }
         }
     }
