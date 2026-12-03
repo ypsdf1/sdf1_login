@@ -168,13 +168,7 @@ public class AchievementEffectGuard implements Listener {
         snap.landHasEffects = landAddedEffects;
         enterSnapshots.computeIfAbsent(uid, k -> new HashMap<>()).put(landName, snap);
         playerCurrentLand.put(uid, landName);
-        plugin.getLogger().info("[成就防作弊] 领地进入快照 玩家=" + (p == null ? uid : p.getName())
-                + " 领地=" + landName
-                + " 进入前已有[狂乱的鸡尾酒]=" + snap.hadAllPotions
-                + " 进入前已有[为什么会变成这样？]=" + snap.hadAllEffects
-                + " 进入时干净=" + snap.cleanOnEnter
-                + " 领地添加效果=" + snap.landHasEffects
-                + "（三条件全满足才允许吊销）");
+        logSnapshotIfChanged(uid, p, landName, snap);
     }
 
     /** ★ 2026-12-02 续2：玩家离开领地时调用（AreaProtection 各离开路径）——清「当前身处领地」。 */
@@ -213,6 +207,9 @@ public class AchievementEffectGuard implements Listener {
     /** 上次门卫日志的状态指纹——状态无变化不打日志（用户定调：无变化就闭嘴） */
     private final Map<UUID, String> lastGateLogState = new HashMap<>();
 
+    /** 快照日志去重：玩家+领地 → 上次快照内容指纹，内容不变不打日志 */
+    private final Map<String, String> lastSnapLogState = new HashMap<>();
+
     /** 状态变化才打门卫日志：stateKey 与上次一致 → 静默（玩家站领地里效果高频变动，
      *  旧 30 秒节流仍会周期性冒日志；改为状态指纹比对，真无变化一条不打） */
     private void logGateIfChanged(Player p, String stateKey, String msg) {
@@ -221,6 +218,22 @@ public class AchievementEffectGuard implements Listener {
         if (stateKey.equals(lastGateLogState.get(uid))) return;   // 状态无变化 → 闭嘴
         lastGateLogState.put(uid, stateKey);
         plugin.getLogger().info(msg);
+    }
+
+    /** 快照日志去重：snapshotKey = "uid|landName|hadAllPotions|hadAllEffects|cleanOnEnter|landHasEffects"，
+     *  与上次一致 → 不打日志（玩家反复进出领地时内容不变就不刷屏） */
+    private void logSnapshotIfChanged(UUID uid, Player p, String landName, EnterSnapshot snap) {
+        String key = uid + "|" + landName + "|" + snap.hadAllPotions + "|"
+                + snap.hadAllEffects + "|" + snap.cleanOnEnter + "|" + snap.landHasEffects;
+        if (key.equals(lastSnapLogState.get(uid + "|" + landName))) return;  // 内容不变 → 闭嘴
+        lastSnapLogState.put(uid + "|" + landName, key);
+        plugin.getLogger().info("[成就防作弊] 领地进入快照 玩家=" + (p == null ? uid : p.getName())
+                + " 领地=" + landName
+                + " 进入前已有[狂乱的鸡尾酒]=" + snap.hadAllPotions
+                + " 进入前已有[为什么会变成这样？]=" + snap.hadAllEffects
+                + " 进入时干净=" + snap.cleanOnEnter
+                + " 领地添加效果=" + snap.landHasEffects
+                + "（三条件全满足才允许吊销）");
     }
 
     /**
@@ -475,6 +488,7 @@ public class AchievementEffectGuard implements Listener {
         }
         lastCheckTs.remove(uid);
         lastGateLogState.remove(uid);   // ★ 2026-12-02 续6：门卫日志状态指纹随退出清理
+        lastSnapLogState.keySet().removeIf(k -> k.startsWith(uid + "|"));  // ★ 快照日志去重表随退出清理
         for (java.util.Iterator<String> it = armorRevokeCooldown.iterator(); it.hasNext(); ) {
             if (it.next().startsWith(uid + ":")) it.remove();
         }
@@ -913,10 +927,10 @@ public class AchievementEffectGuard implements Listener {
             return;
         }
 
-        // ★ 2026-12-02 续：诊断日志——撤销瞬间打出 marked/live 全集，
-        //   定位「玩家自己的效果为何被标成插件给的」的证据（用户复测要求证据驱动）
-        plugin.getLogger().info("[成就防作弊][诊断] 撤销判定 玩家=" + p.getName()
-                + " marked=" + marked + " live=" + live);
+        // ★ 2026-12-02 续：诊断日志——撤销瞬间打出 marked/live 全集（状态变化才打）
+        logGateIfChanged(p, "diag:" + String.join(",", new java.util.ArrayList<>(marked)) + "|" + String.join(",", new java.util.ArrayList<>(live)),
+                "[成就防作弊][诊断] 撤销判定 玩家=" + p.getName()
+                        + " marked=" + marked + " live=" + live);
 
         // ★ 关键判定：两条成就要求的清单里，只要有任意一项在 live 里 → 撤销
         List<String> hitAllPotions = new ArrayList<>();

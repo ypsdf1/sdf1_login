@@ -4211,6 +4211,43 @@ public class AreaProtection implements Listener {
         //   ★ 2026-10-04：负面配置已拆到 badEffects，两边都要给
         List<String[]> allCfg = new ArrayList<>(ac.giveEffects);
         if (ac.badEffects != null) allCfg.addAll(ac.badEffects);
+
+        // ★★★ 2026-12-03 关键修复：快照 + 贴标必须在 addPotionEffect【之前】执行。
+        //   根因：addPotionEffect 触发成就 → onAdvancementDone → checkAndRevoke，
+        //   此时若 onLandEnter / markPluginEffects 还没跑，门卫看到无快照/无标记
+        //   → 拒绝撤销；之后快照才拍到 hadAllPotions=true → 条件1永久锁死。
+        //   修复：预解析全部效果类型 → 先拍快照（进入前状态）→ 先贴标 →
+        //   再 addPotionEffect（成就触发时门卫已就绪）。
+
+        // 1. 预解析全部效果类型（不实际施加）
+        List<PotionEffectType> resolvedTypes = new ArrayList<>();
+        for (String[] eff : allCfg) {
+            PotionEffectType t = resolveEffectType(eff[0]);
+            if (t != null) resolvedTypes.add(t);
+        }
+
+        // 2. 进入领地快照——必须在给效果【前】捕获（hadAllPotions 读进入前状态）
+        plugin.achievementEffectGuard.onLandEnter(uid, p, areaName, !resolvedTypes.isEmpty());
+
+        // 3. 成就防作弊贴标——必须在 addPotionEffect【前】贴（成就触发时 checkAndRevoke 能看到标记）
+        if (!resolvedTypes.isEmpty()) {
+            markPluginEffects(uid, resolvedTypes);
+        }
+
+        // 4. 贴标（playerMarkedEffects 合并，不覆盖）
+        List<PotionEffectType> existingMarks =
+                playerMarkedEffects.get(uid);
+        if (existingMarks != null && !existingMarks.isEmpty()) {
+            for (PotionEffectType t : resolvedTypes) {
+                if (!existingMarks.contains(t)) {
+                    existingMarks.add(t);
+                }
+            }
+        } else {
+            playerMarkedEffects.put(uid, new ArrayList<>(resolvedTypes));
+        }
+
+        // 5. 实际施加效果（addPotionEffect 可能同步触发成就 → checkAndRevoke）
         List<PotionEffectType> applied = new ArrayList<>();
         for (String[] eff : allCfg) {
             try {
@@ -4232,36 +4269,6 @@ public class AreaProtection implements Listener {
                 applied.add(type);
             } catch (Exception ignored) {
             }
-        }
-
-        // ★ 2026-12-02 续2：进入领地快照（必须在贴标【前】捕获——条件2要求
-        //   「进入这个领地以前身上不带插件标记」，贴标后再捕获就永远脏了）
-        plugin.achievementEffectGuard.onLandEnter(uid, p, areaName, !applied.isEmpty());
-        // ★ 成就防作弊贴标：这批是插件给的效果，必须登记
-        markPluginEffects(uid, applied);
-
-        // 贴标
-        // 新代码（合并，不覆盖）：
-        List<PotionEffectType> existingMarks =
-                playerMarkedEffects.get(uid);
-        if (existingMarks != null && !existingMarks.isEmpty()) {
-            // 已有标记，合并新增的
-            for (PotionEffectType t : applied) {
-                if (!existingMarks.contains(t)) {
-                    existingMarks.add(t);
-                }
-            }
-          /*  plugin.getLogger().info(
-                    "[防护-贴标] 合并标记: "
-                            + existingMarks.size()
-                            + " 个, 玩家=" + p.getName());*/
-        } else {
-            // 无标记，新建
-            playerMarkedEffects.put(uid, applied);
-        /*    plugin.getLogger().info(
-                    "[防护-贴标] 新建标记: "
-                            + applied.size()
-                            + " 个, 玩家=" + p.getName());*/
         }
     }
 
