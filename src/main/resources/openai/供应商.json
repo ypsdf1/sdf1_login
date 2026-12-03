@@ -316,7 +316,11 @@
     "TokenRouter": "https://connect-gateway.tokrouter.dev/v1",
     "Vercel-AI-Gateway": "https://ai-gateway.vercel.sh/v1",
     "Token-Harbor": "https://tokenharbor.ai/v1",
-    "Synthetic": "https://api.synthetic.new/openai/v1"
+    "Synthetic": "https://api.synthetic.new/openai/v1",
+    "howtofix": {
+      "url": "https://api.howtofix.id/v1",
+      "说明": "注册需要梯子，每天签到赠送5$，注册送50$"
+    }
   },
   "芯片厂商": {
     "nvidia": "https://integrate.api.nvidia.com/v1",
