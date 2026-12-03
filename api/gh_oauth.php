@@ -152,7 +152,9 @@ if ($purpose === 'login' && $action !== '' && $action !== 'callback') {
         $st->bindValue(5, time() + 600, SQLITE3_INTEGER);
         $st->execute();
         $authUrl = 'https://github.com/login/oauth/authorize?' . http_build_query([
-            'client_id' => $cfg['gh_client_id'],
+            'client_id' => $clientId,   // ★ 2026-12-03：用替换后的 $clientId（oauth.md 兜底生效时才是真值），
+                                        //   旧版误用 $cfg['gh_client_id']（img.json 原值）→ img.json 损毁时
+                                        //   兜底修好了变量但 auth_url 仍带坏 client_id → GitHub 授权异常/回调 404
             'redirect_uri' => $oauthUrl,
             'scope' => 'user:email',
             'state' => $sessionId, // state=session_id（回调据此定位会话）
