@@ -174,11 +174,15 @@ public class AchievementEffectGuard implements Listener {
         playerCurrentLand.put(uid, landName);
         // ★ 2026-12-03：领地进场快照（PVP 同款）——读一次成就状态，
         //   done=true = 玩家手打过 → 永久跳过；done=false = 插件给的 → 高频撤销
-        landPreExisting.put(uid, new HashSet<>());
-        if (p != null && p.isOnline()) {
-            Set<String> snapshot = landPreExisting.get(uid);
-            if (isDone(p, ADV_KEY_ALL_POTIONS)) snapshot.add(ADV_KEY_ALL_POTIONS);
-            if (isDone(p, ADV_KEY_ALL_EFFECTS)) snapshot.add(ADV_KEY_ALL_EFFECTS);
+        //   ★ 幂等：只设一次，不覆盖。applyRegionEffects 可能被 join+move 多次调用，
+        //   第二次调用时 MC 已重新授予成就 → hadAllPotions=true → 覆盖后永久锁死。
+        if (!landPreExisting.containsKey(uid)) {
+            Set<String> snapshot = new HashSet<>();
+            if (p != null && p.isOnline()) {
+                if (isDone(p, ADV_KEY_ALL_POTIONS)) snapshot.add(ADV_KEY_ALL_POTIONS);
+                if (isDone(p, ADV_KEY_ALL_EFFECTS)) snapshot.add(ADV_KEY_ALL_EFFECTS);
+            }
+            landPreExisting.put(uid, snapshot);
         }
         logSnapshotIfChanged(uid, p, landName, snap);
     }
@@ -966,21 +970,17 @@ public class AchievementEffectGuard implements Listener {
             progress.revokeCriteria(crit);
         }
 
+        // ★ 2026-12-03：玩家消息每次撤销都发（死循环撤销时玩家需要知道），日志只打一次
         if (revokedLogged.add(p.getUniqueId() + ":" + advKey)) {
             plugin.getLogger().warning("[成就防作弊] 已撤销 " + advKey
                     + " 玩家=" + p.getName()
                     + " 原因=" + reason
                     + " 撤销条件数=" + revoked
                     + "（已完成才撤：进场前未获得且已达成的成就被重授/作弊触发）");
-            // ★ 第123批：最小化信息透露——玩家提示不出现「插件」二字、不提标记/判定机制，
-            //   只说成就被吊销+请后期手打；技术细节只留服务端日志。
-            // ★ 第123批再续2：0 信任模式——不要求玩家做任何操作，撤销由服务端自动完成；
-            //   提示仅告知结果，成就 key 换成玩家看得懂的中文名（面板标题口径）。
-            // ★ 2026-12-02：提示文案修正——不说「从未真正获得过」（玩家可能手打完成但因
-            //   身上残留非正常来源效果被误撤过），只说成就被重置、请重新达成。
-            p.sendMessage("§c§l[成就防作弊] 成就 §e" + advDisplayName(advKey)
-                    + " §c已被重置。若你确已通过正常途径达成，请重新完成一次以恢复。");
         }
+        // ★ 玩家提示每次都发——死循环撤销时玩家需要看到消息（静默吊销=玩家不知道被撤了）
+        p.sendMessage("§c§l[成就防作弊] 成就 §e" + advDisplayName(advKey)
+                + " §c已被重置。若你确已通过正常途径达成，请重新完成一次以恢复。");
     }
 
     /**
