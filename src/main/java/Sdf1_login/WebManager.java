@@ -5775,10 +5775,18 @@ public class WebManager {
     /** 第57批：/login 成功后推送 login_verified=1 给 PHP（修复网页端显示未登录）
      *  ★ 第57批续19: 登录收口(finishPasswordLogin)已保证玩家已登录, 此路径固定推 login_verified=1
      *  （PHP 收到 1 → 该 token 网页直接放行, 不要求二次输密码） */
-    public void pushLoginVerified(String playerName) {
-        if (!enabled) return;
+    public void pushLoginVerified(Player p) {
+        if (!enabled || p == null) return;
+        String playerName = p.getName();
         try {
             String token = generateToken(playerName, "weblogin");
+            // ★ 2026-12-03：/login 成功时也推送当前 IP，修复 PHP player_ip_changes
+            //   与 Java last_login_ip 不一致（进服推送失败/冷却跳过时 PHP 残留旧 IP）
+            String playerIp = "";
+            java.net.InetSocketAddress addr = p.getAddress();
+            if (addr != null && addr.getAddress() != null) {
+                playerIp = addr.getAddress().getHostAddress();
+            }
             String urlStr = webBaseUrl + "/api/sync.php?action=push_player_login_status"
                     + "&secret=" + java.net.URLEncoder.encode(secretKey, "UTF-8")
                     + "&player=" + java.net.URLEncoder.encode(playerName, "UTF-8")
@@ -5786,6 +5794,7 @@ public class WebManager {
                     + "&expire_seconds=" + tokenExpireSeconds
                     + "&online=1"
                     + "&registered=1"
+                    + "&ip=" + java.net.URLEncoder.encode(playerIp, "UTF-8")
                     + "&login_verified=1";
             String response = doGet(urlStr);
             if (response != null && response.contains("\"success\":true")) {

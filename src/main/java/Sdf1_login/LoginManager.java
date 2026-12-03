@@ -78,7 +78,7 @@ public class LoginManager {
             plugin.webManager.recordJavaLogin(name, plugin.getPlayerIP(p));
             // ★ 第57批：/login 成功后推送 login_verified=1 给 PHP
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-                plugin.webManager.pushLoginVerified(name);
+                plugin.webManager.pushLoginVerified(p);
             });
         }
         p.setAllowFlight(false);
@@ -345,7 +345,7 @@ public class LoginManager {
             plugin.webManager.recordJavaLogin(name, plugin.getPlayerIP(p));
             // ★ 第57批续3：/login 成功后推送 login_verified=1 给 PHP（统一收口）
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-                plugin.webManager.pushLoginVerified(name);
+                plugin.webManager.pushLoginVerified(p);
             });
         }
         plugin.getDb().setLoggedIn(name, true);
