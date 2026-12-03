@@ -743,6 +743,11 @@ public class AchievementEffectGuard implements Listener {
             Set<String> preExisting = landPreExisting.get(p.getUniqueId());
             if (preExisting != null && !preExisting.contains(plainKey)) {
                 // ★ 在领地 + 快照没有（进场前未获得）
+                // ★ 2026-12-03 续2：先查 handCompleted 豁免——玩家在领地外完成过成就
+                //   （条目写丢 isDone=false）→ 豁免表有 → 绝不撤
+                if (handCompleted.contains(p.getUniqueId() + ":" + plainKey)) {
+                    return;
+                }
                 if (hasPluginMarkedEffects(p)) {
                     // ★ 2026-12-03 续：交集判定——插件标记的效果与成就要求清单取交集：
                     //   非空 = 插件给的效果恰好补全成就 → 作弊 → 压制+撤销；
