@@ -182,11 +182,6 @@ public class AchievementEffectGuard implements Listener {
                 if (isDone(p, ADV_KEY_ALL_POTIONS)) snapshot.add(ADV_KEY_ALL_POTIONS);
                 if (isDone(p, ADV_KEY_ALL_EFFECTS)) snapshot.add(ADV_KEY_ALL_EFFECTS);
             }
-            // ★ 2026-12-03 续4：handCompleted 豁免表也加进快照——
-            //   玩家在领地外完成过成就（条目写丢 isDone=false）→ 豁免表有 → 快照也该有
-            //   否则 tickPlayer 查不到豁免 → 错误撤销
-            if (handCompleted.contains(uid + ":" + ADV_KEY_ALL_POTIONS)) snapshot.add(ADV_KEY_ALL_POTIONS);
-            if (handCompleted.contains(uid + ":" + ADV_KEY_ALL_EFFECTS)) snapshot.add(ADV_KEY_ALL_EFFECTS);
             landPreExisting.put(uid, snapshot);
         }
         logSnapshotIfChanged(uid, p, landName, snap);
@@ -290,35 +285,6 @@ public class AchievementEffectGuard implements Listener {
     private final Map<UUID, Long> lastCheckTs = new HashMap<>();
 
     private static final long CHECK_COOLDOWN_MS = 1000L;
-
-    // ★ 2026-12-03 续6：手动授予/完成 vs 插件触发区分——
-    //   生产实锤（15:49 序列）：插件效果触发完成被正确撤销后，玩家手动
-    //   /advancement grant 重授 → grant 处理器把「快照无键+身上有插件效果」
-    //   当作弊撤销（revokedLogged 节流吞日志=静默）→ 条目写丢 → 再进领地
-    //   done=false → 插件效果再次凑成 → 循环复发。
-    //   修复：markPluginEffects 记时间戳，grant/done 事件落在效果应用窗口
-    //   （5 秒）内 = 插件触发 → 按规格撤销；窗口外 = 手动 → 永久豁免+快照加键。
-    /** 玩家最近一次被插件贴效果的时间戳 */
-    private final Map<UUID, Long> lastPluginEffectApplyTs = new HashMap<>();
-    /** 插件效果应用窗口：窗口内的 grant/done 视为插件触发 */
-    private static final long PLUGIN_TRIGGER_WINDOW_MS = 5000L;
-
-    /** 本次 grant/done 是否由插件效果应用直接触发（窗口内=true） */
-    private boolean isPluginTriggeredNow(Player p) {
-        Long ts = lastPluginEffectApplyTs.get(p.getUniqueId());
-        return ts != null && System.currentTimeMillis() - ts < PLUGIN_TRIGGER_WINDOW_MS;
-    }
-
-    /** 手动完成/授予登记：永久豁免 + 领地快照加键（tickPlayer/checkAndRevoke 均查豁免表） */
-    private void recordManualCompletion(Player p, String plainKey) {
-        String entry = p.getUniqueId() + ":" + plainKey;
-        if (handCompleted.add(entry)) saveHandCompleted(entry);
-        Set<String> snap = landPreExisting.get(p.getUniqueId());
-        if (snap != null) snap.add(plainKey);   // 快照加键：tickPlayer 查快照也跳过
-        plugin.getLogger().info("[成就防作弊] 手动完成/授予 " + plainKey
-                + " 玩家=" + p.getName()
-                + "（不在插件效果应用窗口内=手动）→ 永久豁免+快照加键");
-    }
 
     public AchievementEffectGuard(Main plugin) {
         this.plugin = plugin;
@@ -439,13 +405,15 @@ public class AchievementEffectGuard implements Listener {
                 if (preExisting != null) {
                     for (String key : allGuardedKeys()) {
                         if (preExisting.contains(key)) continue;
-                        if (handCompleted.contains(p.getUniqueId() + ":" + key)) continue;
-                        revokeAll(p, key, "高频定时器撤销：进场前未获得且非独立完成的成就（插件发的/捡的/手穿的装备或药水触发的都撤）");
+                        revokeAll(p, key, "高频定时器撤销：进场前未获得的成就（插件发的/捡的/手穿的装备或药水触发的都撤）");
                     }
                 }
             }
         }
-        // ===== 领地路径（PVP 同款快照模式） =====
+        // ===== 领地路径（2026-12-03 续8 新口径） =====
+        //   进场前已获得（快照有键=手打）→ 跳过；进场前未获得 + 身上有插件标记效果
+        //   → 无条件管辖（done=true 也撤——插件给的完成瞬间；done=false 也撤——
+        //   条目写丢/重授）。不再查历史豁免表（获得过一次就再也不撤销的 bug 元凶）。
         if (landPreExisting.containsKey(uid)) {
             String land = playerCurrentLand.get(uid);
             if (land == null || !hasPluginMarkedEffects(p)) {
@@ -456,7 +424,6 @@ public class AchievementEffectGuard implements Listener {
                 if (preExisting != null) {
                     for (String key : List.of(ADV_KEY_ALL_POTIONS, ADV_KEY_ALL_EFFECTS)) {
                         if (preExisting.contains(key)) continue;      // 进场前已有（手打过）→ 不碰
-                        if (handCompleted.contains(p.getUniqueId() + ":" + key)) continue;  // 独立完成 → 永久豁免
                         revokeAll(p, key, "领地高频定时器撤销：进入领地前未获得的成就（插件给药水效果触发的都撤）");
                     }
                 }
@@ -523,9 +490,6 @@ public class AchievementEffectGuard implements Listener {
             if (t == null) continue;
             set.add(normalizeEffectId(t));
         }
-        // ★ 2026-12-03 续6：记时间戳——窗口内的 grant/done 视为插件触发（可撤），
-        //   窗口外视为手动（永久豁免）。所有插件贴效果路径都经此方法。
-        lastPluginEffectApplyTs.put(uid, System.currentTimeMillis());
     }
 
     /**
@@ -556,7 +520,6 @@ public class AchievementEffectGuard implements Listener {
             if (it.next().startsWith(uid + ":")) it.remove();
         }
         lastCheckTs.remove(uid);
-        lastPluginEffectApplyTs.remove(uid);   // ★ 2026-12-03 续6：效果应用时间戳随退出清理
         lastGateLogState.remove(uid);   // ★ 2026-12-02 续6：门卫日志状态指纹随退出清理
         lastSnapLogState.keySet().removeIf(k -> k.startsWith(uid + "|"));  // ★ 快照日志去重表随退出清理
         for (java.util.Iterator<String> it = armorRevokeCooldown.iterator(); it.hasNext(); ) {
@@ -649,21 +612,14 @@ public class AchievementEffectGuard implements Listener {
         Player p = event.getPlayer();
         if (p == null || !p.isOnline()) return;
 
-        // ① 药水类两条（原有）：身上带插件给的效果就撤
+        // ① 药水类两条（原有）：在领地 + 快照没有（进场前未获得）+ 身上有插件标记
+        //   效果 → 撤（2026-12-03 续8 新口径：插件给的无条件撤销，不查历史豁免表）。
         if (isGuardedAdvancement(key)) {
             // ★ 2026-12-03：领地快照模式（PVP 同款）——进入领地前未获得 → 撤
             String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
             Set<String> landPre = landPreExisting.get(p.getUniqueId());
             if (landPre == null) return;   // 不在领地 → 不撤
             if (landPre.contains(plainKey)) return;   // 进场前已有（手打过）→ 不撤
-            if (handCompleted.contains(p.getUniqueId() + ":" + plainKey)) return;   // 独立完成 → 不撤
-            // ★ 2026-12-03 续6：手动授予（不在插件效果应用窗口内）→ 永久豁免+快照加键。
-            //   生产实锤：插件触发完成被正确撤销后玩家 /advancement grant 重授，
-            //   旧实现当作弊静默撤销（revokedLogged 节流吞日志）→ 条目写丢 → 循环复发。
-            if (!isPluginTriggeredNow(p)) {
-                recordManualCompletion(p, plainKey);
-                return;
-            }
             if (hasPluginMarkedEffects(p)) {
                 revokeAll(p, key, "criterion 授予时检测到插件来源效果（领地快照：进场前未获得）");
                 revokeCriterionNow(p, key, event.getCriterion(), "grant 阶段直接撤当前 criterion");
@@ -782,99 +738,18 @@ public class AchievementEffectGuard implements Listener {
         //   已有→跳过，没有→高频无条件清。进场前已拿的成就即便此刻又 Done，
         //   高频定时器也不会碰（不在快照清理范围）。
 
-        // 药水类两条：身上带插件给的效果 → 压制播报 + 尽力撤销
+        // 药水类两条（2026-12-03 续8 用户新口径）：
+        //   「已达成的跳过，未达成/插件给的全部无条件管辖。成就必须手打，
+        //    插件给的无条件撤销」——判定 = 当前状态，不查历史豁免表：
+        //   在领地 + 快照没有（进场前未获得）+ 身上有插件标记效果（分支B）
+        //     → 压制播报 + 无条件撤销（done=true 也撤——插件给的完成瞬间）；
+        //   快照有（进场前已获得=手打）/ 无插件标记效果（自己喝药凑的）/ 不在领地
+        //     → 播报放行，成就保留（已达成跳过）。
         if (isGuardedAdvancement(key)) {
             String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
             Set<String> preExisting = landPreExisting.get(p.getUniqueId());
-            if (preExisting != null && !preExisting.contains(plainKey)) {
-                // ★ 在领地 + 快照没有（进场前未获得）
-                // ★ 2026-12-03 续2：先查 handCompleted 豁免——玩家在领地外完成过成就
-                //   （条目写丢 isDone=false）→ 豁免表有 → 绝不撤
-                if (handCompleted.contains(p.getUniqueId() + ":" + plainKey)) {
-                    return;
-                }
-                // ★ 2026-12-03 续6：手动完成（不在插件效果应用窗口内）→ 永久豁免+快照加键。
-                //   生产实锤：玩家在插件效果触发完成被撤销后手动 /advancement grant 重授，
-                //   旧实现当作弊压制+撤销 → 条目写丢 → 再进领地 done=false → 循环复发。
-                if (!isPluginTriggeredNow(p)) {
-                    recordManualCompletion(p, plainKey);
-                    return;
-                }
-                if (hasPluginMarkedEffects(p)) {
-                    // ★ 交集判定——插件标记的效果与成就要求清单取交集：
-                    //   非空 = 插件给的效果恰好补全成就 → 作弊 → 压制+撤销；
-                    //   空 = 玩家自己喝药水凑齐（插件效果只是清单外的附带增益）→ 独立完成 → 豁免
-                    java.util.Set<String> markedNow = pluginMarked.get(p.getUniqueId());
-                    boolean pluginInRequired = false;
-                    if (markedNow != null && !markedNow.isEmpty()) {
-                        java.util.Set<String> required = plainKey.equals(ADV_KEY_ALL_POTIONS)
-                                ? ADV_SET_ALL_POTIONS : ADV_SET_ALL_EFFECTS;
-                        for (String need : required) {
-                            if (markedNow.contains(need)) { pluginInRequired = true; break; }
-                        }
-                    }
-                    if (pluginInRequired) {
-                        // ★ 2026-12-03 续5：检查玩家当前是否在给予这些效果的领地里。
-                        //   在领地 = 插件效果来自当前领地 → 作弊 → 压制+撤销；
-                        //   不在领地（或领地不给这些效果）= 残留效果 → 玩家独立完成 → 豁免
-                        String currentLand = playerCurrentLand.get(p.getUniqueId());
-                        boolean inLandGivingEffects = false;
-                        if (currentLand != null) {
-                            // 查当前领地是否配置了这些效果
-                            AreaProtection.AreaConfig ac = plugin.areaProtection != null
-                                    ? plugin.areaProtection.getLand(currentLand) : null;
-                            if (ac != null && ac.giveEffects != null) {
-                                for (String[] eff : ac.giveEffects) {
-                                    PotionEffectType t = plugin.areaProtection.resolveEffectType(eff[0]);
-                                    if (t != null && markedNow.contains(normalizeEffectId(t))) {
-                                        inLandGivingEffects = true;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        if (inLandGivingEffects) {
-                            suppressAndRevoke(event, p, key, "领地成就完成：进入领地前未获得，插件给的效果凑成成就");
-                        } else {
-                            // 残留插件效果 → 玩家独立完成 → 永久豁免
-                            String exemptEntry = p.getUniqueId() + ":" + plainKey;
-                            if (handCompleted.add(exemptEntry)) {
-                                saveHandCompleted(exemptEntry);
-                            }
-                            plugin.getLogger().info("[成就防作弊] 玩家独立完成 " + key
-                                    + " 玩家=" + p.getName()
-                                    + "（完成时插件效果不在当前领地清单=残留）→ 永久豁免");
-                        }
-                    } else {
-                        // 插件给的效果不在成就清单 → 玩家独立完成 → 永久豁免
-                        String exemptEntry = p.getUniqueId() + ":" + plainKey;
-                        if (handCompleted.add(exemptEntry)) {
-                            saveHandCompleted(exemptEntry);
-                        }
-                        plugin.getLogger().info("[成就防作弊] 玩家独立完成 " + key
-                                + " 玩家=" + p.getName()
-                                + "（完成时插件给的效果不在成就清单）→ 永久豁免");
-                    }
-                } else {
-                    // ★ 2026-12-03 续3：玩家在领地内但没有插件效果 = 自己喝药水凑齐 → 独立完成 → 豁免
-                    //   旧实现直接 return 不记录 → 玩家在领地边缘自己完成成就（还没走出边界）
-                    //   → 不记录豁免 → 离开再返回 → tickPlayer 查不到豁免 → 错误撤销
-                    String exemptEntry = p.getUniqueId() + ":" + plainKey;
-                    if (handCompleted.add(exemptEntry)) {
-                        saveHandCompleted(exemptEntry);
-                    }
-                    plugin.getLogger().info("[成就防作弊] 玩家独立完成 " + key
-                            + " 玩家=" + p.getName()
-                            + "（完成时无插件效果）→ 永久豁免");
-                }
-                return;
-            }
-            // ★ 不在领地（preExisting==null）或快照有（手打过）→ 独立完成 → 永久豁免
-            //   玩家在领地外完成成就后返回领地，快照读到 isDone=false（条目写丢）
-            //   → 不记录豁免就会被错误撤销
-            String exemptEntry = p.getUniqueId() + ":" + plainKey;
-            if (handCompleted.add(exemptEntry)) {
-                saveHandCompleted(exemptEntry);
+            if (preExisting != null && !preExisting.contains(plainKey) && hasPluginMarkedEffects(p)) {
+                suppressAndRevoke(event, p, key, "领地成就完成：进入领地前未获得，插件给的效果凑成成就");
             }
             return;
         }
@@ -999,23 +874,15 @@ public class AchievementEffectGuard implements Listener {
             return;
         }
 
-        // ★ 2026-12-03：领地快照模式（PVP 同款）——进入领地前未获得 → 无条件撤销
+        // ★ 2026-12-03 续8 新口径：领地快照模式——进场前未获得（快照无键）
+        //   + 身上有插件标记效果（分支B）→ 无条件撤销（done=true 也撤）。
+        //   不再查历史豁免表（获得过一次就再也不撤销的 bug 元凶）。
         Set<String> landPre = landPreExisting.get(uid);
         if (landPre == null) return;   // 不在领地 → 不撤销
         for (String key : List.of(ADV_KEY_ALL_POTIONS, ADV_KEY_ALL_EFFECTS)) {
             String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
             if (landPre.contains(plainKey)) continue;   // 进场前已有（手打过）→ 不碰
-            if (handCompleted.contains(uid + ":" + plainKey)) continue;   // 独立完成 → 永久豁免
-            // 检查该成就要求的清单里是否有 live 里的效果
-            java.util.Set<String> required = plainKey.equals(ADV_KEY_ALL_POTIONS)
-                    ? ADV_SET_ALL_POTIONS : ADV_SET_ALL_EFFECTS;
-            List<String> hit = new ArrayList<>();
-            for (String need : required) {
-                if (live.contains(need)) hit.add(need);
-            }
-            if (!hit.isEmpty()) {
-                revokeAll(p, key, "领地快照撤销：进入领地前未获得，插件给的效果凑成成就");
-            }
+            revokeAll(p, key, "领地快照撤销：进入领地前未获得，插件给的效果触发（done=true 也撤）");
         }
     }
 
@@ -1042,15 +909,6 @@ public class AchievementEffectGuard implements Listener {
     private void revokeAll(Player p, String advKey, String reason) {
         Advancement adv = resolveAdvancement(advKey);
         if (adv == null) return;
-
-        // ★ 2026-12-02：独立完成豁免——玩家完成瞬间无插件效果 = 手打完成，永久不撤。
-        //   复发实锤：玩家主世界手打完成成就后，身上残留的插件效果（如进领地被加的
-        //   负面药水）触发 checkAndRevoke → live 非空 → 误撤 + 弹「从未真正获得过」提示。
-        //   豁免在 onAdvancementDone 完成瞬间登记（完成时无插件效果即手打）。
-        String plainKey = advKey.startsWith("minecraft:") ? advKey.substring("minecraft:".length()) : advKey;
-        if (handCompleted.contains(p.getUniqueId() + ":" + plainKey)) {
-            return;
-        }
 
         AdvancementProgress progress = p.getAdvancementProgress(adv);
         if (progress == null) return;
@@ -1095,17 +953,18 @@ public class AchievementEffectGuard implements Listener {
             progress.revokeCriteria(crit);
         }
 
-        // ★ 2026-12-03：玩家消息每次撤销都发（死循环撤销时玩家需要知道），日志只打一次
+        // ★ 2026-12-03 续8：日志+玩家提示都只在首次撤销时输出——tickPlayer 每秒高频撤销，
+        //   旧实现玩家消息每次都发 → 生产疯狂刷屏（用户实锤「不退出就一直刷」）。
+        //   首次之后全部静默（死循环撤销仍在进行，只是不再刷屏）。
         if (revokedLogged.add(p.getUniqueId() + ":" + advKey)) {
             plugin.getLogger().warning("[成就防作弊] 已撤销 " + advKey
                     + " 玩家=" + p.getName()
                     + " 原因=" + reason
                     + " 撤销条件数=" + revoked
                     + "（已完成才撤：进场前未获得且已达成的成就被重授/作弊触发）");
+            p.sendMessage("§c§l[成就防作弊] 成就 §e" + advDisplayName(advKey)
+                    + " §c已被重置。若你确已通过正常途径达成，请重新完成一次以恢复。");
         }
-        // ★ 玩家提示每次都发——死循环撤销时玩家需要看到消息（静默吊销=玩家不知道被撤了）
-        p.sendMessage("§c§l[成就防作弊] 成就 §e" + advDisplayName(advKey)
-                + " §c已被重置。若你确已通过正常途径达成，请重新完成一次以恢复。");
     }
 
     /**
