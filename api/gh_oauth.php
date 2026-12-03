@@ -88,7 +88,7 @@ $oauthFb = function ($cipher, $secret) {
     if (!hash_equals($expect, $mac)) return null;
     $raw = base64_decode($payload, true);
     if ($raw === false) return null;
-    $parts = explode("\u001F", $raw, 2);
+    $parts = explode(chr(0x1F), $raw, 2);   // ★ 2026-12-03：\u001F 在 PHP 双引号不是合法转义（字面6字符），必须 chr(0x1F)
     if (count($parts) < 2) return null;
     return [trim($parts[0]), trim($parts[1])];
 };

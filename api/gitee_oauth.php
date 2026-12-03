@@ -232,7 +232,7 @@ if ($creds === null && $action !== 'callback') {
             if (hash_equals($expect, $mac)) {
                 $raw = base64_decode($payload, true);
                 if ($raw !== false) {
-                    $pp = explode("\u001F", $raw, 2);
+                    $pp = explode(chr(0x1F), $raw, 2);   // ★ 2026-12-03：\u001F 在 PHP 双引号不是合法转义（字面6字符），必须 chr(0x1F)
                     if (count($pp) === 2) { $fbId = trim($pp[0]); $fbSec = trim($pp[1]); }
                 }
             }
