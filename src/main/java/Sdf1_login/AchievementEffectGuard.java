@@ -774,7 +774,7 @@ public class AchievementEffectGuard implements Listener {
                         boolean inLandGivingEffects = false;
                         if (currentLand != null) {
                             // 查当前领地是否配置了这些效果
-                            AreaConfig ac = plugin.areaProtection != null
+                            AreaProtection.AreaConfig ac = plugin.areaProtection != null
                                     ? plugin.areaProtection.getLand(currentLand) : null;
                             if (ac != null && ac.giveEffects != null) {
                                 for (String[] eff : ac.giveEffects) {
