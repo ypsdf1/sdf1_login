@@ -252,7 +252,11 @@ if ($creds === null && $action !== 'callback') {
         @error_log('[gitee_oauth.php] Gitee 凭证用 oauth.md 加签兜底（img.json 缺 gitee oauth 段）');
     }
 }
-if ($action !== 'callback' && $creds === null) {
+// ★ 2026-12-03 三次修复：旧门控「非 callback 且 creds 空 → 500」把 check_session
+//   （Java 轮询）也拦了——img.json 损毁态 creds=null → 轮询直接 500「未配置」终止，
+//   回调明明已写库 verified，Java 却永远拿不到。callback 的 creds 已从会话行取回、
+//   check_session 根本不需要 creds——只有 create_session（拼 auth_url）才必须非空。
+if ($action === 'create_session' && $creds === null) {
     error('Gitee OAuth 未配置（img.json 缺 gitee oauth 段）', 500);
 }
 

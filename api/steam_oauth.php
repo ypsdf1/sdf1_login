@@ -28,7 +28,15 @@ function success($data) {
     exit;
 }
 function getParam($key, $default = '') {
-    return isset($_GET[$key]) ? trim((string)$_GET[$key]) : $default;
+    $v = isset($_GET[$key]) ? trim((string)$_GET[$key]) : '';
+    // ★ 2026-12-03：PHP 解析 query string 时把参数名里的点规范化为下划线
+    //   （实测 openid.identity → $_GET['openid_identity']），Steam OpenID 回跳参数全带点，
+    //   按原名读永远空 → 报「参数缺失(identity)」。带点时兜底查规范化名。
+    if ($v === '' && strpos($key, '.') !== false) {
+        $alt = str_replace('.', '_', $key);
+        $v = isset($_GET[$alt]) ? trim((string)$_GET[$alt]) : '';
+    }
+    return $v !== '' ? $v : $default;
 }
 
 // ===== curl 封装（出网到 steamcommunity.com） =====
