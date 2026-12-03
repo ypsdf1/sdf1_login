@@ -6072,7 +6072,9 @@ public class WebManager {
                                     || existing.durationMinutes != cfg.durationMinutes
                                     || existing.shopMaxListings != cfg.shopMaxListings
                                     || existing.shopMinPrice != cfg.shopMinPrice
-                                    || !safeEq(existing.defaultPerms, cfg.defaultPerms);
+                                    || !safeEq(existing.defaultPerms, cfg.defaultPerms)
+                                    || existing.maxEffects != cfg.maxEffects
+                                    || existing.maxEffectLevel != cfg.maxEffectLevel;
                             if (isDifferent) {
                                 ugm.saveGroupConfigToDB(cfg);
                                 changed++;
