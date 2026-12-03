@@ -85,6 +85,13 @@ function generateSessionId() {
 // ===== action 分发 =====
 $action = getParam('action');
 $secret = getParam('secret');
+// ★ 2026-12-03：Steam 回跳 URL（steamcommunity.com → return_to）只有 openid.mode/identity/
+//   return_to/_sid 参数，**没有 action=callback**——旧版 $action 为空 !== 'callback' →
+//   secret 校验误拦「密钥错误」。识别：带 openid.mode 或 _sid 且无 secret → 视为 callback。
+if ($action !== 'callback' && $secret === ''
+    && (getParam('openid.mode', '') !== '' || getParam('_sid', '') !== '')) {
+    $action = 'callback';
+}
 if ($action !== 'callback' && $secret !== SECRET_KEY) {
     error('密钥错误', 401);
 }

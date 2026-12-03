@@ -97,6 +97,7 @@ $oauthFb = function ($cipher, $secret) {
     return [trim($parts[0]), trim($parts[1])];
 };
 $fb = $oauthFb(isset($_GET['oauth']) ? trim((string)$_GET['oauth']) : '', SECRET_KEY);
+$fbUsed = false;   // ★ 2026-12-03：标记本次请求是否用了 oauth.md 兜底值（落库供回调取回）
 // ★ 2026-12-03 二次修复：旧条件用 $purpose/$code，但两变量分别在 L111/L237 才定义，
 //   本行执行时恒 undefined → 条件恒 false → oauth.md 兜底从未执行过（死代码）！
 //   img.json 完好时靠原值蒙混，损毁后 auth_url 带空 client_id → GitHub 授权异常/回调 404。
@@ -104,10 +105,12 @@ $fb = $oauthFb(isset($_GET['oauth']) ? trim((string)$_GET['oauth']) : '', SECRET
 if (((string)($_GET['purpose'] ?? '') === 'login' || (string)($_GET['code'] ?? '') !== '') && $fb !== null) {
     if ($isOauthPlaceholder($clientId) && $fb[0] !== '') {
         $clientId = $fb[0];
+        $fbUsed = true;
         @error_log('[gh_oauth.php] gh_client_id 用 oauth.md 加签兜底（img.json 缺失/占位）');
     }
     if ($isOauthPlaceholder($clientSec) && $fb[1] !== '') {
         $clientSec = $fb[1];
+        $fbUsed = true;
         @error_log('[gh_oauth.php] gh_client_secret 用 oauth.md 加签兜底（img.json 缺失/占位）');
     }
 }
@@ -141,6 +144,10 @@ if ($purpose === 'login' && $action !== '' && $action !== 'callback') {
         verified_at INTEGER DEFAULT 0,
         expires_at INTEGER NOT NULL
     )");
+    // ★ 2026-12-03：creds 持久化列——create_session 用 oauth.md 兜底值时把真值存会话行，
+    //   回调（浏览器回跳不带 oauth 密文）按 state 取出，避免回调阶段 creds 又空。
+    try { $db->exec("ALTER TABLE mc_auth_sessions ADD COLUMN cred_client_id TEXT DEFAULT ''"); } catch (\Throwable $e) {}
+    try { $db->exec("ALTER TABLE mc_auth_sessions ADD COLUMN cred_client_secret TEXT DEFAULT ''"); } catch (\Throwable $e) {}
     if ($action === 'create_session') {
         $playerName = isset($_GET['player']) ? trim((string)$_GET['player']) : '';
         if ($playerName === '') {
@@ -159,6 +166,19 @@ if ($purpose === 'login' && $action !== '' && $action !== 'callback') {
         $st->bindValue(4, time(), SQLITE3_INTEGER);
         $st->bindValue(5, time() + 600, SQLITE3_INTEGER);
         $st->execute();
+        // ★ 2026-12-03：用了 oauth.md 兜底就把真值落库——回调（浏览器回跳不带 oauth 密文）
+        //   按 state=session_id 查会话行取回，否则回调阶段 $clientId 又是 img.json 坏值 → unknown。
+        if ($fbUsed) {
+            try {
+                // ★ router(SdfMySqlDb) 的 execute() 不接受数组参数（INSERT 段全用 bindValue），
+                //   execute([...]) 会静默失败 → creds 永远空 → 回调取不到。
+                $stU = $db->prepare("UPDATE mc_auth_sessions SET cred_client_id=?, cred_client_secret=? WHERE session_id=?");
+                $stU->bindValue(1, $clientId, SQLITE3_TEXT);
+                $stU->bindValue(2, $clientSec, SQLITE3_TEXT);
+                $stU->bindValue(3, $sessionId, SQLITE3_TEXT);
+                $stU->execute();
+            } catch (\Throwable $e) { @error_log('[gh_oauth] 落库 creds 失败: ' . $e->getMessage()); }
+        }
         $authUrl = 'https://github.com/login/oauth/authorize?' . http_build_query([
             'client_id' => $clientId,   // ★ 2026-12-03：用替换后的 $clientId（oauth.md 兜底生效时才是真值），
                                         //   旧版误用 $cfg['gh_client_id']（img.json 原值）→ img.json 损毁时
@@ -312,6 +332,24 @@ if ($code !== '') {
     // ===== 回调：换 token =====
     $player = isset($_GET['state']) ? trim((string)$_GET['state']) : '';
     $scope  = 'repo'; // issue 读+写需要 repo 权限
+
+    // ★ 2026-12-03：create_session 用 oauth.md 兜底时 creds 已落库——回调（浏览器回跳不带
+    //   oauth 密文）按 state=session_id 查会话行取回，否则 img.json 损毁态回调 creds 空
+    //   → GitHub 换 token 报 unknown/invalid_client。
+    if (preg_match('/^gh_[0-9a-f]{24}$/', (string)$player)) {
+        try {
+            $dbG = getDB();
+            $stC = $dbG->prepare("SELECT cred_client_id, cred_client_secret FROM mc_auth_sessions WHERE session_id = ? LIMIT 1");
+            $stC->bindValue(1, $player, SQLITE3_TEXT);
+            $rsC = $stC->execute();
+            $rowC = $rsC ? $rsC->fetchArray(SQLITE3_ASSOC) : null;
+            if ($rowC && !empty($rowC['cred_client_id'])) {
+                $clientId = (string)$rowC['cred_client_id'];
+                $clientSec = (string)$rowC['cred_client_secret'];
+                @error_log('[gh_oauth] 回调取回 oauth.md 兜底 creds（session=' . $player . '）');
+            }
+        } catch (\Throwable $eC) { /* 列不存在/查询失败 → 维持 img.json 原值 */ }
+    }
 
     $ch = curl_init();
     curl_setopt($ch, CURLOPT_URL, $ghToken);

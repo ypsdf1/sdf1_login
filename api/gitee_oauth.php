@@ -147,6 +147,13 @@ function ensureTable($db) {
             $db->exec("ALTER TABLE mc_auth_sessions ADD COLUMN $c TEXT DEFAULT ''");
         }
     }
+    // ★ 2026-12-03：creds 持久化列——create_session 用 oauth.md 兜底值时存真值，
+    //   回调（浏览器回跳不带 oauth 密文）按 state=session_id 取回，避免 invalid_client。
+    foreach (['cred_client_id','cred_client_secret'] as $c) {
+        if (!in_array($c, $names)) {
+            $db->exec("ALTER TABLE mc_auth_sessions ADD COLUMN $c TEXT DEFAULT ''");
+        }
+    }
 }
 
 function generateSessionId() {
@@ -220,6 +227,7 @@ $creds = loadGiteeCreds();
 //   img.json 缺 "gitee oauth" 段时，解密 Java 加签传来的 oauth 密文取 Gitee 真值。
 //   算法与 gh_oauth.php 完全一致（HMAC-SHA256，密钥=SECRET_KEY）：
 //     payload=base64("id\x1Fsecret"); mac=base64(hash_hmac('sha256',payload,secret,true)); oauth=payload.mac
+$fbUsed = false;   // ★ 2026-12-03：标记兜底是否生效（create_session 落库供回调取回）
 if ($creds === null && $action !== 'callback') {
     $cipher = trim((string)(isset($_GET['oauth']) ? $_GET['oauth'] : ''));
     $fbId = ''; $fbSec = '';
@@ -240,6 +248,7 @@ if ($creds === null && $action !== 'callback') {
     }
     if ($fbId !== '' && $fbSec !== '') {
         $creds = ['client_id' => $fbId, 'client_secret' => $fbSec];
+        $fbUsed = true;   // ★ 2026-12-03：标记兜底生效（create_session 落库供回调取回）
         @error_log('[gitee_oauth.php] Gitee 凭证用 oauth.md 加签兜底（img.json 缺 gitee oauth 段）');
     }
 }
@@ -275,6 +284,14 @@ switch ($action) {
             VALUES (?, ?, 'pending', 'gitee', ?, ?, ?)");
         $ip = $_SERVER['REMOTE_ADDR'] ?? '';
         $st->execute([$sessionId, $playerName, $ip, $now, $now + 600]);
+        // ★ 2026-12-03：用了 oauth.md 兜底就把真值落库——回调（浏览器回跳不带密文）按
+        //   state=session_id 查会话行取回，否则回调阶段 creds 空 → Gitee invalid_client。
+        if ($fbUsed) {
+            try {
+                $db->prepare("UPDATE mc_auth_sessions SET cred_client_id=?, cred_client_secret=? WHERE session_id=?")
+                    ->execute([$creds['client_id'], $creds['client_secret'], $sessionId]);
+            } catch (Throwable $e) { @error_log('[gitee_oauth] 落库 creds 失败: ' . $e->getMessage()); }
+        }
 
         $redirectUri = urlencode($callbackUrl);
         $authUrl = 'https://gitee.com/oauth/authorize?'
@@ -313,6 +330,12 @@ switch ($action) {
         if (time() > (int)$row['expires_at']) {
             $db->prepare("UPDATE mc_auth_sessions SET status='expired' WHERE session_id=?")->execute([$state]);
             error('会话已过期', 410);
+        }
+        // ★ 2026-12-03：create_session 用 oauth.md 兜底时 creds 已落库——回调（浏览器回跳
+        //   不带 oauth 密文）从会话行取回，否则 img.json 损毁态 creds 空 → invalid_client。
+        if (!empty($row['cred_client_id'])) {
+            $creds = ['client_id' => (string)$row['cred_client_id'], 'client_secret' => (string)$row['cred_client_secret']];
+            @error_log('[gitee_oauth] 回调取回 oauth.md 兜底 creds（session=' . $state . '）');
         }
         // 换 token
         $tokenUrl = 'https://gitee.com/oauth/token';
