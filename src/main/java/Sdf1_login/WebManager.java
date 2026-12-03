@@ -8399,6 +8399,19 @@ public class WebManager {
                         }
                         String status = data.get("status").getAsString();
                         invalidPolls[0] = 0;
+                        // ★ 2026-12-03 口径对齐：failed/expired 是终态——PHP 已明确拒绝（授权被拒/
+                        //   会话过期），立即终止轮询并告知玩家，旧版继续轮询 660s 才报「验证超时」，
+                        //   玩家不知道授权其实被拒了（与 PHP 口径不一致的根源）。
+                        if ("failed".equals(status) || "expired".equals(status)) {
+                            plugin.getLogger().info("[GitHub登录] 终态失败: " + status + " player=" + playerName);
+                            githubAuthSessions.remove(playerName);
+                            githubAuthPollers.remove(playerName);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证失败: 授权被拒绝或会话已过期，请重新发起");
+                            });
+                            cancelSafe(this);
+                            return;
+                        }
                         if ("verified".equals(status)) {
                             String ghAccount = data.has("gh_account") ? data.get("gh_account").getAsString() : "";
                             String ghEmail = data.has("gh_email") ? data.get("gh_email").getAsString() : "";
@@ -8613,6 +8626,18 @@ public class WebManager {
                         }
                         String status = data.get("status").getAsString();
                         invalidPolls[0] = 0;
+                        // ★ 2026-12-03 口径对齐：failed/expired 终态——PHP 已明确拒绝，立即终止
+                        //   并告知玩家（旧版轮询 660s 才超时，与 PHP 口径不一致）。
+                        if ("failed".equals(status) || "expired".equals(status)) {
+                            plugin.getLogger().info("[Gitee登录] 终态失败: " + status + " player=" + playerName);
+                            giteeAuthSessions.remove(playerName);
+                            giteeAuthPollers.remove(playerName);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证失败: 授权被拒绝或会话已过期，请重新发起");
+                            });
+                            cancelSafe(this);
+                            return;
+                        }
                         if ("verified".equals(status)) {
                             String ghAccount = data.has("gh_account") ? data.get("gh_account").getAsString() : "";
                             String ghEmail = data.has("gh_email") ? data.get("gh_email").getAsString() : "";
@@ -8812,6 +8837,18 @@ public class WebManager {
                         com.google.gson.JsonObject data = json.getAsJsonObject("data");
                         if (!data.has("status") || !data.get("status").isJsonPrimitive()) return;
                         String status = data.get("status").getAsString();
+                        // ★ 2026-12-03 口径对齐：failed/expired 终态——PHP 已明确拒绝，立即终止
+                        //   并告知玩家（旧版轮询 660s 才超时，与 PHP 口径不一致）。
+                        if ("failed".equals(status) || "expired".equals(status)) {
+                            plugin.getLogger().info("[Steam登录] 终态失败: " + status + " player=" + playerName);
+                            steamAuthSessions.remove(playerName);
+                            steamAuthPollers.remove(playerName);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证失败: 授权被拒绝或会话已过期，请重新发起");
+                            });
+                            cancelSafe(this);
+                            return;
+                        }
                         if ("verified".equals(status)) {
                             String steamId = data.has("gh_account") ? data.get("gh_account").getAsString() : "";
                             String sessionPlayer = data.has("player_name") ? data.get("player_name").getAsString() : "";
