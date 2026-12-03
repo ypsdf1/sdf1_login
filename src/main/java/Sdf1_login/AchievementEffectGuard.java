@@ -739,26 +739,21 @@ public class AchievementEffectGuard implements Listener {
 
         // 药水类两条：身上带插件给的效果 → 压制播报 + 尽力撤销
         if (isGuardedAdvancement(key)) {
-            if (hasPluginMarkedEffects(p)) {
-                // ★ 2026-12-03：领地快照模式（PVP 同款）——进入领地前未获得 → 无条件压制+撤销
-                String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
-                Set<String> preExisting = landPreExisting.get(p.getUniqueId());
-                if (preExisting != null && !preExisting.contains(plainKey)) {
-                    // 快照有 = 进场前手打过 → 不碰；快照没有 = 插件给的 → 无条件压制+撤销
+            String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
+            Set<String> preExisting = landPreExisting.get(p.getUniqueId());
+            if (preExisting != null && !preExisting.contains(plainKey)) {
+                // ★ 在领地 + 快照没有 = 插件给的效果触发的成就 → 无条件压制+撤销
+                if (hasPluginMarkedEffects(p)) {
                     suppressAndRevoke(event, p, key, "领地成就完成：进入领地前未获得，插件给的效果触发的成就");
-                    return;
                 }
-                // 无快照（不在领地）或快照有（手打过）→ 不压制
-                if (preExisting == null) return;
-            } else {
-                // ★ 2026-12-03：玩家没有插件效果 = 独立完成（自己喝药水凑齐）→ 永久豁免
-                //   旧实现直接 return 不记录豁免 → 玩家在领地外完成成就后返回领地，
-                //   快照读到 isDone=false（条目写丢）→ 不包含 key → 被错误撤销
-                String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
-                String exemptEntry = p.getUniqueId() + ":" + plainKey;
-                if (handCompleted.add(exemptEntry)) {
-                    saveHandCompleted(exemptEntry);
-                }
+                return;
+            }
+            // ★ 不在领地（preExisting==null）或快照有（手打过）→ 独立完成 → 永久豁免
+            //   玩家在领地外完成成就后返回领地，快照读到 isDone=false（条目写丢）
+            //   → 不记录豁免就会被错误撤销
+            String exemptEntry = p.getUniqueId() + ":" + plainKey;
+            if (handCompleted.add(exemptEntry)) {
+                saveHandCompleted(exemptEntry);
             }
             return;
         }
