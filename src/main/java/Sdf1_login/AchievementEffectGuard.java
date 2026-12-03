@@ -749,10 +749,9 @@ public class AchievementEffectGuard implements Listener {
                     return;
                 }
                 if (hasPluginMarkedEffects(p)) {
-                    // ★ 2026-12-03 续：交集判定——插件标记的效果与成就要求清单取交集：
+                    // ★ 交集判定——插件标记的效果与成就要求清单取交集：
                     //   非空 = 插件给的效果恰好补全成就 → 作弊 → 压制+撤销；
                     //   空 = 玩家自己喝药水凑齐（插件效果只是清单外的附带增益）→ 独立完成 → 豁免
-                    //   旧 f9d1449 重写时删掉此判定 → 玩家在领地内自己凑齐也被撤且不记录豁免
                     java.util.Set<String> markedNow = pluginMarked.get(p.getUniqueId());
                     boolean pluginInRequired = false;
                     if (markedNow != null && !markedNow.isEmpty()) {
@@ -774,6 +773,17 @@ public class AchievementEffectGuard implements Listener {
                                 + " 玩家=" + p.getName()
                                 + "（完成时插件给的效果不在成就清单）→ 永久豁免");
                     }
+                } else {
+                    // ★ 2026-12-03 续3：玩家在领地内但没有插件效果 = 自己喝药水凑齐 → 独立完成 → 豁免
+                    //   旧实现直接 return 不记录 → 玩家在领地边缘自己完成成就（还没走出边界）
+                    //   → 不记录豁免 → 离开再返回 → tickPlayer 查不到豁免 → 错误撤销
+                    String exemptEntry = p.getUniqueId() + ":" + plainKey;
+                    if (handCompleted.add(exemptEntry)) {
+                        saveHandCompleted(exemptEntry);
+                    }
+                    plugin.getLogger().info("[成就防作弊] 玩家独立完成 " + key
+                            + " 玩家=" + p.getName()
+                            + "（完成时无插件效果）→ 永久豁免");
                 }
                 return;
             }
