@@ -1159,7 +1159,7 @@ function fetchIpApiWithTimeout($url, $parser, $timeout = 3) {
     curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
     $response = curl_exec($ch);
     $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
+    // ★ 2026-12-03：删 curl_close（PHP8.5 deprecation 污染响应体）
     
     if ($httpCode !== 200 || empty($response)) return null;
     

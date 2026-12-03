@@ -288,7 +288,7 @@ function migGetAuthUrl($provider, $player, $secret) {
     ]);
     $resp = curl_exec($ch);
     $err = curl_error($ch);
-    curl_close($ch);
+    // ★ 2026-12-03：删 curl_close（PHP8.5 deprecation 污染响应体）
     if (!$resp) {
         debugLog("[migrate] OAuth 调用失败: $err");
         return '';
@@ -359,7 +359,7 @@ function migCheck($player) {
     ]);
     $resp = curl_exec($ch);
     $err = curl_error($ch);
-    curl_close($ch);
+    // ★ 2026-12-03：删 curl_close（PHP8.5 deprecation 污染响应体）
 
     if (!$resp) {
         debugLog("[migrate-check] $player OAuth 查询失败: $err");

@@ -46,7 +46,7 @@ function steamHttp($url, $postBody = null) {
     $body = curl_exec($ch);
     $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
     $err = curl_error($ch);
-    curl_close($ch);
+    // ★ 2026-12-03：删 curl_close（PHP8.5 deprecation 污染 JSON 响应体），$ch 出作用域自动关闭
     return ['http_code' => $code, 'body' => (string)$body, 'error' => $err];
 }
 
@@ -115,38 +115,22 @@ switch ($action) {
         $ip = $_SERVER['REMOTE_ADDR'] ?? '';
         $st->execute([$sessionId, $playerName, $ip, $now, $now + 600]);
 
-        // ① assoc 拿 handle（Steam OpenID 2.0 第一步）
-        $assocParams = [
-            'openid.ns'          => 'http://specs.openid.net/auth/2.0',
-            'openid.mode'        => 'associate',
-            'openid.return_to'   => $callbackUrl,
-            'openid.realm'       => $realm,
-            'openid.assoc_type'  => 'session',
-        ];
-        $assocUrl = 'https://steamcommunity.com/openid/login?' . http_build_query($assocParams);
-        $assoc = steamHttp($assocUrl);
-        $assocHandle = '';
-        if (preg_match('/openid\.assoc_handle\s*=\s*([a-zA-Z0-9_.\-]+)/', (string)$assoc['body'], $m)) {
-            $assocHandle = $m[1];
-        }
-        if ($assocHandle === '') {
-            @error_log('[steam_oauth] assoc 失败 http=' . $assoc['http_code'] . ' body=' . mb_substr((string)$assoc['body'], 0, 200));
-            $db->prepare("UPDATE mc_auth_sessions SET status='failed' WHERE session_id=?")->execute([$sessionId]);
-            error('Steam 关联握手失败（出网异常或 Steam 限流），请稍后重试', 503);
-        }
-        // ② 构造授权 URL（check_authentication 模式，identifier_select 让 Steam 回传玩家身份）
+        // ① Steam OpenID 是无状态简化版：不支持 associate（实测返回
+        //    error:Associations not supported），无需 assoc_handle。
+        //    旧版先做 assoc 拿 handle → 必然握手失败 → 503。跳过此步直接拼授权 URL。
+        // ② 构造授权 URL（checkid_setup 标准网页流程：浏览器跳 Steam 登录页，
+        //    Steam 回跳 return_to 带 openid.mode=id_res + identity；服务端再 check_authentication 二次验证）
         // ★ Steam OpenID 无 state 参数——把 session_id 附加在 return_to 尾部（Steam 会
         //   原样回传整个 return_to），callback 据此精确定位会话，避免多玩家并发串号。
         $returnToWithSid = $callbackUrl . (strpos($callbackUrl, '?') === false ? '?' : '&')
             . '_sid=' . urlencode($sessionId);
         $authParams = [
             'openid.ns'         => 'http://specs.openid.net/auth/2.0',
-            'openid.mode'       => 'check_authentication',
+            'openid.mode'       => 'checkid_setup',
             'openid.return_to'  => $returnToWithSid,
             'openid.realm'      => $realm,
             'openid.identity'   => 'http://specs.openid.net/auth/2.0/identifier_select',
             'openid.claimed_id' => 'http://specs.openid.net/auth/2.0/identifier_select',
-            'openid.assoc_handle' => $assocHandle,
         ];
         $authUrl = 'https://steamcommunity.com/openid/login?' . http_build_query($authParams);
         success([
@@ -157,12 +141,13 @@ switch ($action) {
         break;
 
     case 'callback':
-        // Steam 回跳：openid.mode=id_res + openid.identity + openid.assoc_handle + openid.return_to（含 _sid）
+        // Steam 回跳：openid.mode=id_res + openid.identity + openid.return_to（含 _sid）
+        // ★ Steam OpenID 无状态版不返回 assoc_handle（不支持 associate），只强制 identity
         $identity = getParam('openid.identity');
         $assocHandle = getParam('openid.assoc_handle');
         $returnTo = getParam('openid.return_to');
-        if ($identity === '' || $assocHandle === '') {
-            error('Steam 回调参数缺失（identity/assoc_handle）', 400);
+        if ($identity === '') {
+            error('Steam 回调参数缺失（identity）', 400);
         }
         // ★ 会话定位：优先从 return_to 解析 _sid（create_session 时拼入，Steam 原样回传）；
         //   解析不到（玩家手动打开回调页）再按玩家名查最新 pending 兜底。
@@ -185,13 +170,14 @@ switch ($action) {
             error('会话已过期', 410);
         }
         // ③ check_authentication 二次验证（Steam 返回 is:true 才有效）
+        // ★ 无状态版可省略 assoc_handle（Steam 不支持 associate，实测返回 is:true 正常）
         $checkParams = [
             'openid.ns'          => 'http://specs.openid.net/auth/2.0',
             'openid.mode'        => 'check_authentication',
             'openid.identity'    => $identity,
-            'openid.assoc_handle'=> $assocHandle,
             'openid.return_to'   => $returnTo !== '' ? $returnTo : $callbackUrl,
         ];
+        if ($assocHandle !== '') $checkParams['openid.assoc_handle'] = $assocHandle;
         $checkUrl = 'https://steamcommunity.com/openid/login?' . http_build_query($checkParams);
         $check = steamHttp($checkUrl);
         $body = (string)$check['body'];

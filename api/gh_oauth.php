@@ -40,7 +40,11 @@ $cfg = loadImgJson();
 //   否则玩家点 [绑定 GitHub] 时 gh_oauth.php 一进来就吐 HTML「未启用」→ Java 解析炸 → 完全静默。
 //   故：仅当「非 login 用途」且 gh_enabled=false 时才拦；login 用途放行（用 gh_client_id 走 OAuth）。
 $_purposeEarly = isset($_GET['purpose']) ? trim((string)$_GET['purpose']) : '';
-if (!$cfg['gh_enabled'] && $_purposeEarly !== 'login') {
+// ★ 2026-12-03：带 code 的是 OAuth 回调（浏览器从 GitHub 回跳，不带 purpose），
+//   工单开关 gh_enabled 不该门控 OAuth 回调——否则 img.json 损毁态（gh_enabled=false）
+//   回调直接 404「工单未启用」，OAuth 登录链断。工单同步与 OAuth 登录彻底解耦：
+//   仅拦「无 code 非 login 用途」的纯工单入口。
+if (!$cfg['gh_enabled'] && $_purposeEarly !== 'login' && (string)($_GET['code'] ?? '') === '') {
     header('Content-Type: text/html; charset=utf-8');
     echo '<meta charset="utf-8"><title>GitHub 工单同步未启用</title>'
        . '<p>GitHub issue 工单同步未启用（img.json 的 模式.type 需填 GitHub）。</p>'
@@ -524,7 +528,7 @@ if ($code !== '') {
             if (is_array($userObj) && !empty($userObj['login'])) {
                 $ghUser = (string)$userObj['login'];
             }
-            curl_close($chU);
+            // ★ 2026-12-03：删 curl_close（PHP8.5 deprecation 污染响应体）
         }
         // 拉 GitHub 主邮箱（只读 user:email scope）
         $ghEmail = '';
