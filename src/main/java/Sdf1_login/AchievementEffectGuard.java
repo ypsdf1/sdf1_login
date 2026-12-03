@@ -291,6 +291,35 @@ public class AchievementEffectGuard implements Listener {
 
     private static final long CHECK_COOLDOWN_MS = 1000L;
 
+    // ★ 2026-12-03 续6：手动授予/完成 vs 插件触发区分——
+    //   生产实锤（15:49 序列）：插件效果触发完成被正确撤销后，玩家手动
+    //   /advancement grant 重授 → grant 处理器把「快照无键+身上有插件效果」
+    //   当作弊撤销（revokedLogged 节流吞日志=静默）→ 条目写丢 → 再进领地
+    //   done=false → 插件效果再次凑成 → 循环复发。
+    //   修复：markPluginEffects 记时间戳，grant/done 事件落在效果应用窗口
+    //   （5 秒）内 = 插件触发 → 按规格撤销；窗口外 = 手动 → 永久豁免+快照加键。
+    /** 玩家最近一次被插件贴效果的时间戳 */
+    private final Map<UUID, Long> lastPluginEffectApplyTs = new HashMap<>();
+    /** 插件效果应用窗口：窗口内的 grant/done 视为插件触发 */
+    private static final long PLUGIN_TRIGGER_WINDOW_MS = 5000L;
+
+    /** 本次 grant/done 是否由插件效果应用直接触发（窗口内=true） */
+    private boolean isPluginTriggeredNow(Player p) {
+        Long ts = lastPluginEffectApplyTs.get(p.getUniqueId());
+        return ts != null && System.currentTimeMillis() - ts < PLUGIN_TRIGGER_WINDOW_MS;
+    }
+
+    /** 手动完成/授予登记：永久豁免 + 领地快照加键（tickPlayer/checkAndRevoke 均查豁免表） */
+    private void recordManualCompletion(Player p, String plainKey) {
+        String entry = p.getUniqueId() + ":" + plainKey;
+        if (handCompleted.add(entry)) saveHandCompleted(entry);
+        Set<String> snap = landPreExisting.get(p.getUniqueId());
+        if (snap != null) snap.add(plainKey);   // 快照加键：tickPlayer 查快照也跳过
+        plugin.getLogger().info("[成就防作弊] 手动完成/授予 " + plainKey
+                + " 玩家=" + p.getName()
+                + "（不在插件效果应用窗口内=手动）→ 永久豁免+快照加键");
+    }
+
     public AchievementEffectGuard(Main plugin) {
         this.plugin = plugin;
         // ★ 2026-12-02 续：handCompleted 落盘文件（重启后豁免不丢）
@@ -494,6 +523,9 @@ public class AchievementEffectGuard implements Listener {
             if (t == null) continue;
             set.add(normalizeEffectId(t));
         }
+        // ★ 2026-12-03 续6：记时间戳——窗口内的 grant/done 视为插件触发（可撤），
+        //   窗口外视为手动（永久豁免）。所有插件贴效果路径都经此方法。
+        lastPluginEffectApplyTs.put(uid, System.currentTimeMillis());
     }
 
     /**
@@ -524,6 +556,7 @@ public class AchievementEffectGuard implements Listener {
             if (it.next().startsWith(uid + ":")) it.remove();
         }
         lastCheckTs.remove(uid);
+        lastPluginEffectApplyTs.remove(uid);   // ★ 2026-12-03 续6：效果应用时间戳随退出清理
         lastGateLogState.remove(uid);   // ★ 2026-12-02 续6：门卫日志状态指纹随退出清理
         lastSnapLogState.keySet().removeIf(k -> k.startsWith(uid + "|"));  // ★ 快照日志去重表随退出清理
         for (java.util.Iterator<String> it = armorRevokeCooldown.iterator(); it.hasNext(); ) {
@@ -624,6 +657,13 @@ public class AchievementEffectGuard implements Listener {
             if (landPre == null) return;   // 不在领地 → 不撤
             if (landPre.contains(plainKey)) return;   // 进场前已有（手打过）→ 不撤
             if (handCompleted.contains(p.getUniqueId() + ":" + plainKey)) return;   // 独立完成 → 不撤
+            // ★ 2026-12-03 续6：手动授予（不在插件效果应用窗口内）→ 永久豁免+快照加键。
+            //   生产实锤：插件触发完成被正确撤销后玩家 /advancement grant 重授，
+            //   旧实现当作弊静默撤销（revokedLogged 节流吞日志）→ 条目写丢 → 循环复发。
+            if (!isPluginTriggeredNow(p)) {
+                recordManualCompletion(p, plainKey);
+                return;
+            }
             if (hasPluginMarkedEffects(p)) {
                 revokeAll(p, key, "criterion 授予时检测到插件来源效果（领地快照：进场前未获得）");
                 revokeCriterionNow(p, key, event.getCriterion(), "grant 阶段直接撤当前 criterion");
@@ -751,6 +791,13 @@ public class AchievementEffectGuard implements Listener {
                 // ★ 2026-12-03 续2：先查 handCompleted 豁免——玩家在领地外完成过成就
                 //   （条目写丢 isDone=false）→ 豁免表有 → 绝不撤
                 if (handCompleted.contains(p.getUniqueId() + ":" + plainKey)) {
+                    return;
+                }
+                // ★ 2026-12-03 续6：手动完成（不在插件效果应用窗口内）→ 永久豁免+快照加键。
+                //   生产实锤：玩家在插件效果触发完成被撤销后手动 /advancement grant 重授，
+                //   旧实现当作弊压制+撤销 → 条目写丢 → 再进领地 done=false → 循环复发。
+                if (!isPluginTriggeredNow(p)) {
+                    recordManualCompletion(p, plainKey);
                     return;
                 }
                 if (hasPluginMarkedEffects(p)) {
