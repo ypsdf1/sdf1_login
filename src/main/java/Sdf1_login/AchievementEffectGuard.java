@@ -182,6 +182,11 @@ public class AchievementEffectGuard implements Listener {
                 if (isDone(p, ADV_KEY_ALL_POTIONS)) snapshot.add(ADV_KEY_ALL_POTIONS);
                 if (isDone(p, ADV_KEY_ALL_EFFECTS)) snapshot.add(ADV_KEY_ALL_EFFECTS);
             }
+            // ★ 2026-12-03 续4：handCompleted 豁免表也加进快照——
+            //   玩家在领地外完成过成就（条目写丢 isDone=false）→ 豁免表有 → 快照也该有
+            //   否则 tickPlayer 查不到豁免 → 错误撤销
+            if (handCompleted.contains(uid + ":" + ADV_KEY_ALL_POTIONS)) snapshot.add(ADV_KEY_ALL_POTIONS);
+            if (handCompleted.contains(uid + ":" + ADV_KEY_ALL_EFFECTS)) snapshot.add(ADV_KEY_ALL_EFFECTS);
             landPreExisting.put(uid, snapshot);
         }
         logSnapshotIfChanged(uid, p, landName, snap);
