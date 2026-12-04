@@ -9801,7 +9801,8 @@ public class Main extends JavaPlugin
                 try { cfg.seed = Long.parseLong(val); } catch (NumberFormatException ignored) {}
                 break;
             case "tool": case "装备": cfg.forceEquip = parseFlagBool(val); break;
-            case "iteam": case "item": case "道具": cfg.itemsOn = parseFlagBool(val); break;
+            // ★ 2026-12-04 键名修正：item=物品（道具）；iteam 是笔误别名兼容
+            case "item": case "iteam": case "道具": cfg.itemsOn = parseFlagBool(val); break;
             case "block": case "bloack": case "方块": cfg.blockBreakPlace = parseFlagBool(val); break;
             case "air": case "徒手": cfg.bareHands = parseFlagBool(val); break;
             case "kill": case "击杀换装":
@@ -13213,7 +13214,7 @@ public class Main extends JavaPlugin
                 // ★ 2026-12-04：单指令旗标也参与补全（--start= --seed= … --type= 等，参数不分前后顺序）
                 List<String> flags = new ArrayList<>(Arrays.asList("public", "pub", "private", "pre"));
                 flags.add("--type="); flags.add("--start="); flags.add("--seed="); flags.add("--tool=");
-                flags.add("--iteam="); flags.add("--block="); flags.add("--card="); flags.add("--air=");
+                flags.add("--item="); flags.add("--iteam="); flags.add("--block="); flags.add("--card="); flags.add("--air=");
                 flags.add("--kill=");
                 return pvpTabDashed(flags, args[2]);
             }
