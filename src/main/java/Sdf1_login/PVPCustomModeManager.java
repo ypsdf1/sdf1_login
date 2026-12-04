@@ -252,6 +252,14 @@ public class PVPCustomModeManager {
     }
 
     /**
+     * 2026-12-04：单指令旗标预填——/pvp join custom --seed=123（未带 --start=true）时调用：
+     * 把旗标解析出的配置作为 CLI 菜单初始值，玩家二次确认/微调后点[开始游戏]。
+     */
+    public void presetConfig(Player p, CustomConfig preset) {
+        configs.put(p.getName(), preset);
+    }
+
+    /**
      * 设置单个配置项（点击 [是]/[否] 或 [+1]/[-1] 按钮触发）；渲染后返回菜单。
      * @return true=已处理；false=项名/值非法
      */

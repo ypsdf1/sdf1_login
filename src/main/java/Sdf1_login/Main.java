@@ -9815,7 +9815,13 @@ public class Main extends JavaPlugin
                             ? PVPCustomModeManager.ShieldMode.FREE
                             : PVPCustomModeManager.ShieldMode.OFF);
                 break;
-            case "start": case "直接开始": break; // 单指令模式本就直开，接受即可
+            case "start": case "直接开始": break; // --start=true 免确认直开（入口已识别）
+            case "type": case "房间类型":
+                cfg.roomType = val.equalsIgnoreCase("private") || val.equalsIgnoreCase("priv")
+                        || val.equalsIgnoreCase("pre") || val.equalsIgnoreCase("私人")
+                        ? PVPCustomModeManager.RoomType.PRIVATE
+                        : PVPCustomModeManager.RoomType.PUBLIC; // 不加/公开 = 公开房
+                break;
             default: break;
         }
     }
@@ -10325,37 +10331,34 @@ public class Main extends JavaPlugin
                     && args.length >= 2
                     && (args[1].equalsIgnoreCase("custom")
                         || args[1].equalsIgnoreCase("c"))) {
-                // ★ 2026-12-04 单指令直开（不经 CLI 菜单）：/pvp join custom [公开|私人] --seed=1 --tool=true ...
-                //   带 --key=value 旗标即直开房（pvp.md「支持一条指令配置」）；不带旗标走原 CLI 菜单。
+                // ★ 2026-12-04 单指令直开（不经 CLI 菜单）：/pvp join custom --start=true --seed=1 --tool=true ...
+                //   仅 --start=true 免确认直开（pvp.md「--start(直接开始)」）；其余旗标作为菜单初始配置预填，
+                //   仍弹 CLI 二次确认（玩家可在菜单里再调整）。
+                //   房间类型用 --type= 旗标（public/private 或 公开/私人），不加=公开房；参数不分前后顺序。
                 PVPCustomModeManager.CustomConfig quick = null;
-                int roomTypeIdx = -1;
+                boolean startFlag = false;
                 for (int i = 2; i < args.length; i++) {
                     String a = args[i];
                     if (a.startsWith("--") || a.startsWith("-")) {
                         if (quick == null) quick = new PVPCustomModeManager.CustomConfig();
                         applyPvpFlag(quick, a);
-                    } else if (roomTypeIdx == -1
-                            && (a.equalsIgnoreCase("public") || a.equalsIgnoreCase("pub")
-                                || a.equalsIgnoreCase("private") || a.equalsIgnoreCase("pre")
-                                || a.equalsIgnoreCase("公开") || a.equalsIgnoreCase("私人"))) {
-                        roomTypeIdx = i; // 房间类型旗标位置（args[2] 常见），稍后统一解析
+                        String bare = a.toLowerCase();
+                        while (bare.startsWith("-")) bare = bare.substring(1);
+                        if (bare.startsWith("start")) startFlag = true; // --start / --start=true 均免确认
                     }
                 }
-                if (quick != null) {
-                    // 房间类型：位置参数优先，否则默认公开
-                    PVPCustomModeManager.RoomType rt = PVPCustomModeManager.RoomType.PUBLIC;
-                    if (roomTypeIdx >= 0) {
-                        String t = args[roomTypeIdx];
-                        rt = t.equalsIgnoreCase("private") || t.equalsIgnoreCase("pre")
-                                || t.equalsIgnoreCase("私人") ? PVPCustomModeManager.RoomType.PRIVATE
-                                : PVPCustomModeManager.RoomType.PUBLIC;
-                        quick.roomType = rt;
-                    }
+                if (startFlag) {
                     // 徒手与强制装备是一对：air=true 自动补开 forceEquip
-                    if (quick.bareHands) quick.forceEquip = true;
-                    p.sendMessage(Component.text("§a§l单指令直开: " + quick.describe()));
-                    pvPArenaManager.joinArena(p, quick);
+                    if (quick != null && quick.bareHands) quick.forceEquip = true;
+                    PVPCustomModeManager.CustomConfig cfg = (quick != null) ? quick
+                            : new PVPCustomModeManager.CustomConfig();
+                    p.sendMessage(Component.text("§a§l单指令直开: " + cfg.describe()));
+                    pvPArenaManager.joinArena(p, cfg);
                     return true;
+                }
+                // 非 --start：旗标值预填进 CLI 菜单（玩家二次确认/微调后点[开始游戏]）
+                if (quick != null) {
+                    customModeManager.presetConfig(p, quick);
                 }
                 customModeManager.openCustomMenu(p);
                 return true;
@@ -13195,11 +13198,11 @@ public class Main extends JavaPlugin
             if (args.length == 3 && (sub0.equals("join") || sub0.equals("arena")
                     || sub0.equals("j"))
                     && (a1.equalsIgnoreCase("custom") || a1.equalsIgnoreCase("c"))) {
-                // ★ 2026-12-04：单指令旗标也参与补全（--seed=… --tool=… 等）
+                // ★ 2026-12-04：单指令旗标也参与补全（--start= --seed= … --type= 等，参数不分前后顺序）
                 List<String> flags = new ArrayList<>(Arrays.asList("public", "pub", "private", "pre"));
-                flags.add("--seed="); flags.add("--tool="); flags.add("--iteam=");
-                flags.add("--block="); flags.add("--card="); flags.add("--air=");
-                flags.add("--kill="); flags.add("--start=");
+                flags.add("--type="); flags.add("--start="); flags.add("--seed="); flags.add("--tool=");
+                flags.add("--iteam="); flags.add("--block="); flags.add("--card="); flags.add("--air=");
+                flags.add("--kill=");
                 return pvpTabDashed(flags, args[2]);
             }
             // ★ 第123批问题1：/pvp join password <密码> [model]
