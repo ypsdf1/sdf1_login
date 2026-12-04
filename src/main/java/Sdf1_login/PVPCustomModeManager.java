@@ -110,7 +110,8 @@ public class PVPCustomModeManager {
     /** 开启自定义配置流程：发标题 + 默认搭配 + 全部选项 + 底部俩按钮 */
     public void openCustomMenu(Player p) {
         String name = p.getName();
-        configs.put(name, new CustomConfig());
+        // ★ 2026-12-04：putIfAbsent——单指令旗标预填（presetConfig）后再开菜单时不被默认值覆盖
+        configs.putIfAbsent(name, new CustomConfig());
         renderMenu(p);
     }
 
@@ -171,7 +172,7 @@ public class PVPCustomModeManager {
             // ★ 第120批：同是/否按钮，拆成独立 Component 防 clickEvent 链式覆盖。
             Component btnPlus = Component.text("§a[+1] ")
                     .clickEvent(ClickEvent.suggestCommand(
-                            String.valueOf(Math.min(64, cfg.killsToSwap + 1))))
+                            String.valueOf(Math.max(2, Math.min(64, cfg.killsToSwap + 1)))))
                     .hoverEvent(HoverEvent.showText(Component.text("§e点击+1")));
             Component btnMinus = Component.text("§c[-1] ")
                     .clickEvent(ClickEvent.suggestCommand(
@@ -409,7 +410,7 @@ public class PVPCustomModeManager {
         switch (step) {
             case 0: return cfg.forceEquip ? "是" : "否";
             case 1: return cfg.itemsOn ? "是" : "否";
-            case 2: return String.valueOf(cfg.killsToSwap);
+            case 2: return cfg.killsToSwap <= 0 ? "关" : String.valueOf(cfg.killsToSwap);
             case 3: return cfg.blockBreakPlace ? "是" : "否";
             case 4:
                 switch (cfg.shieldMode) {
