@@ -8,8 +8,6 @@
   },
   "repo": {
     "url": "https://github.com/username/reponame",
-    "Client ID": "12345",
-    "Client secrets": "12345",
     "webhook_secret": "000000",
     "type": {
       "public": true,
@@ -114,5 +112,28 @@
       "2. 如果附件支持为true但api没配置自动退回false",
       "3. 记得在EasyImages2.0后台-图床安全里，开启API上传"
     ]
+  },
+  "oauth": {
+    "gitee": {
+      "Client ID": "12345",
+      "Client Secret": "abcde"
+    },
+    "github": {
+      "Client ID": "12345",
+      "Client secrets": "12345"
+    },
+    "discord": {
+      "客户端ID": "abcd",
+      "客户端密钥": "example"
+    },
+    "xiaomi": {
+      "appid": "1234",
+      "appkey": "example",
+      "appsecret": "0000"
+    },
+    "gitlab": {
+      "应用id": "",
+      "应用密码": ""
+    }
   }
 }
