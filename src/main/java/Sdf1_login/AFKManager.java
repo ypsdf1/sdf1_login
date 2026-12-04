@@ -5,6 +5,9 @@ import org.bukkit.Sound;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitRunnable;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import net.kyori.adventure.title.Title;
 
 import java.util.*;
 
@@ -72,10 +75,10 @@ public class AFKManager {
             afkTracking.put(uuid, true);
             long remain = timeout - idle;
 
-            // 已超时：踢出
+            // 已超时：踢出（12-04：kickPlayer(String) 已弃用，改 kick(Component)，§色码用 legacy 反序列化保持原视觉）
             if (remain <= 0) {
-                p.kickPlayer("§c§l你已挂机 "
-                        + fmtSec(idle) + "，被踢出");
+                p.kick(LegacyComponentSerializer.legacySection()
+                        .deserialize("§c§l你已挂机 " + fmtSec(idle) + "，被踢出"));
                 lastAction.remove(uuid);
                 lastStage.remove(uuid);
                 afkTracking.remove(uuid);
@@ -89,10 +92,11 @@ public class AFKManager {
                 if (stage < 3) {
                     lastStage.put(uuid, 3);
                 }
-                p.sendTitle(
-                        "§e§l挂机了 " + fmtSec(idle),
-                        "§c还剩 " + remain + " 秒踢出",
-                        0, 22, 3);
+                // 12-04：sendTitle(String...) 已弃用，改 showTitle(Title)（§色码经 legacy 反序列化）
+                p.showTitle(Title.title(
+                        LegacyComponentSerializer.legacySection().deserialize("§e§l挂机了 " + fmtSec(idle)),
+                        LegacyComponentSerializer.legacySection().deserialize("§c还剩 " + remain + " 秒踢出"),
+                        0, 22, 3));
                 playSound(p);
                 continue;
             }
@@ -108,10 +112,10 @@ public class AFKManager {
                                     + fmtSec(remain)
                                     + "§f踢出");
                 }
-                p.sendTitle(
-                        "§e§l挂机了 " + fmtSec(idle),
-                        "§c还剩 " + fmtSec(remain) + " 踢出",
-                        5, 25, 5);
+                p.showTitle(Title.title(
+                        LegacyComponentSerializer.legacySection().deserialize("§e§l挂机了 " + fmtSec(idle)),
+                        LegacyComponentSerializer.legacySection().deserialize("§c还剩 " + fmtSec(remain) + " 踢出"),
+                        5, 25, 5));
                 playSound(p);
                 continue;
             }
@@ -125,10 +129,10 @@ public class AFKManager {
                                 + "§f，还剩 §c"
                                 + fmtSec(remain)
                                 + "§f踢出");
-                p.sendTitle(
-                        "§e§l挂机了 " + fmtSec(idle),
-                        "§f还剩 " + fmtSec(remain) + " 踢出",
-                        10, 60, 20);
+                p.showTitle(Title.title(
+                        LegacyComponentSerializer.legacySection().deserialize("§e§l挂机了 " + fmtSec(idle)),
+                        LegacyComponentSerializer.legacySection().deserialize("§f还剩 " + fmtSec(remain) + " 踢出"),
+                        10, 60, 20));
                 for (int i = 0; i < 3; i++) {
                     final int delay = i * 10;
                     Bukkit.getScheduler().runTaskLater(

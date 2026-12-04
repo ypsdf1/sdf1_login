@@ -1,7 +1,5 @@
 package Sdf1_login;
 
-
-
 import org.bukkit.*;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -64,7 +62,6 @@ import com.mojang.brigadier.tree.ArgumentCommandNode;
 import com.mojang.brigadier.tree.CommandNode;
 import com.mojang.brigadier.tree.LiteralCommandNode;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
-
 
 public class Main extends JavaPlugin
         implements CommandExecutor, Listener,
@@ -4487,7 +4484,7 @@ public class Main extends JavaPlugin
                             clicked.getWorld().playSound(clicked.getLocation(), Sound.BLOCK_GRASS_HIT, 1, 1);
                             // ★ 第99批续：耕地消耗锄头 1 点耐久（对齐原版锄地行为，同压地分支）
                             org.bukkit.event.player.PlayerItemDamageEvent die =
-                                    new org.bukkit.event.player.PlayerItemDamageEvent(p, hand, 1);
+                                    new org.bukkit.event.player.PlayerItemDamageEvent(p, hand, 1, 1);
                             getServer().getPluginManager().callEvent(die);
                             if (!die.isCancelled() && die.getDamage() > 0
                                     && hand.getItemMeta() instanceof org.bukkit.inventory.meta.Damageable dm) {
@@ -4524,7 +4521,7 @@ public class Main extends JavaPlugin
                             //   我们 setCancelled(true) 手动改方块，吞掉了原版交互 → 原版扣耐久不再触发，必须手动补。
                             //   走 PlayerItemDamageEvent：让其它插件（耐久保护/豁免）照常介入。
                             org.bukkit.event.player.PlayerItemDamageEvent die =
-                                    new org.bukkit.event.player.PlayerItemDamageEvent(p, hand, 1);
+                                    new org.bukkit.event.player.PlayerItemDamageEvent(p, hand, 1, 1);
                             getServer().getPluginManager().callEvent(die);
                             if (!die.isCancelled() && die.getDamage() > 0) {
                                 int dmg = die.getDamage();
@@ -4562,7 +4559,7 @@ public class Main extends JavaPlugin
                                 clicked.getWorld().playSound(clicked.getLocation(), Sound.BLOCK_WOOD_HIT, 1, 1);
                                 // ★ 第99批续：去皮消耗斧头 1 点耐久（对齐原版去皮行为，同压地分支）
                                 org.bukkit.event.player.PlayerItemDamageEvent die =
-                                        new org.bukkit.event.player.PlayerItemDamageEvent(p, hand, 1);
+                                        new org.bukkit.event.player.PlayerItemDamageEvent(p, hand, 1, 1);
                                 getServer().getPluginManager().callEvent(die);
                                 if (!die.isCancelled() && die.getDamage() > 0
                                         && hand.getItemMeta() instanceof org.bukkit.inventory.meta.Damageable dm) {
@@ -4761,7 +4758,7 @@ public class Main extends JavaPlugin
                     int each = 1; // 每方块消耗 1 点耐久
                     int total = each * broken;
                     org.bukkit.event.player.PlayerItemDamageEvent die =
-                            new org.bukkit.event.player.PlayerItemDamageEvent(p, hand, total);
+                            new org.bukkit.event.player.PlayerItemDamageEvent(p, hand, total, total);
                     org.bukkit.Bukkit.getPluginManager().callEvent(die);
                     if (!die.isCancelled() && die.getDamage() > 0) {
                         int dmg = die.getDamage();
