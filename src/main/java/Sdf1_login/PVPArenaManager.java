@@ -1944,19 +1944,16 @@ public class PVPArenaManager implements Listener {
         plugin.getLogger().info("[PVP] 玩家 " + playerName + " 离开PVP竞技场"
                 + (isDisconnect ? "（断线）" : ""));
 
-        // ★ 12-04 修复（用户实测：直开房 block=true 仍不能破坏方块）：
-        //   全局自定义旗标（noBuildGlobal/bareHandsGlobal/customModeOwner 等）此前只在
-        //   世界删除（deletePVPWorld→resetMatchLock）时重置——私人房离场后保留 5 分钟
-        //   不删图（等其他人 /tpahere 加入），期间上一局的「破坏方块=禁止」泄漏到下一局：
-        //   生产实锤 16:21 私人房 block=false → noBuildGlobal=true → 16:24 公开房
-        //   block=true 仍被全局拦截（配置明明=是）。
-        //   现：所有 PVP 世界都无人时立即重置本局状态（世界删不删是另一套逻辑，
-        //   私人房 5 分钟保留不受影响）；房内还有人的局绝不重置（那局还在打）。
+        // ★ 12-04（用户口径：所有房间玩家离场即解散；私人房空闲5分钟才送客）：
+        //   公开竞技场玩家全离场 → 世界立即删（scheduleWorldDeletionIfEmpty）→ resetMatchLock，
+        //   本处兜底重置无副作用；但私人房保留期（等 /tpahere 加入）世界里无人 ≠ 局结束，
+        //   此时 resetMatchLock 会清掉房主配好的 customCfg——保留期内有人加入就拿不到配置。
+        //   故：还有保留中的私人房（privateRooms 非空）→ 局还在，不重置。
         boolean anyPvpWorldAlive = false;
         for (World w : Bukkit.getWorlds()) {
             if (isPVPWorld(w) && !w.getPlayers().isEmpty()) { anyPvpWorldAlive = true; break; }
         }
-        if (!anyPvpWorldAlive) resetMatchLock();
+        if (!anyPvpWorldAlive && privateRooms.isEmpty()) resetMatchLock();
 
         // 注：世界"无人即删"的判定已统一移至 onPlayerChangedWorld / onPlayerQuit 中、
         //     在玩家【实际离开世界后】再调用 scheduleWorldDeletionIfEmpty()，
@@ -3933,6 +3930,14 @@ public class PVPArenaManager implements Listener {
      */
     public void joinArena(Player player, PVPCustomModeManager.CustomConfig cfg) {
         if (cfg != null) {
+            // ★ 12-04 局边界修正（用户口径：所有房间玩家离场即解散，私人房空闲5分钟才送客）：
+            //   全局自定义旗标（noBuildGlobal/bareHandsGlobal/customModeOwner）只在世界删除时
+            //   重置，私人房保留期不删图 → 上一局 block=false 泄漏到下一局 block=true
+            //   （生产实锤 16:21→16:24）。joinArena=开新局入口，在此处先把旧局全局旗标清零，
+            //   再按新 cfg 重新设置——局边界才是重置点，而非玩家离场（离场时私人房可能还在保留）。
+            noBuildGlobal = false;
+            bareHandsGlobal = false;
+            customModeOwner = null;
             customCfg.put(player.getName(), cfg);
             plugin.getLogger().info("[PVP] 自定义模式加入: " + player.getName()
                     + " 配置=" + cfg.describe());
@@ -4836,6 +4841,9 @@ public class PVPArenaManager implements Listener {
     public void createPasswordRoom(Player owner, String pwd,
                                    PVPCustomModeManager.CustomConfig cfg) {
         String name = owner.getName();
+        // ★ 12-04：与 joinArena 私人分支同口径——保留期内开新房先解散旧房
+        //   （私人房离场后保留 5 分钟，期间再开新房撞「请勿重复创建」挡板）。
+        dissolvePrivateRoomForRecreate(name);
         if (privateRooms.containsKey(name)) {
             owner.sendMessage("§c你已创建私人房间，请勿重复创建");
             return;
