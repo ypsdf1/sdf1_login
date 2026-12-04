@@ -9809,12 +9809,14 @@ public class Main extends JavaPlugin
 
     // ===== PVP 单指令直开旗标（2026-12-04，pvp.md「支持一条指令配置」） =====
 
-    /** 单指令直开旗标解析：--key=value / -key=value（Linux CLI 风格）
+    /** 单指令直开旗标解析：--key=value / -key=value / key=value（Linux CLI 风格）
      *  键：seed/tool/iteam/block(容错bloack)/card/air/kill/start；值同 CLI 菜单口径 */
     private void applyPvpFlag(PVPCustomModeManager.CustomConfig cfg, String flag) {
         int eq = flag.indexOf('=');
         if (eq < 0) return; // 无值旗标（如 --start）忽略：单指令模式本来就是直开
-        String key = flag.substring(flag.startsWith("--") ? 2 : 1, eq).trim().toLowerCase();
+        // ★ 12-04 三轮修复：正确处理无杠前缀的 key=value（如 start=true）
+        int skip = flag.startsWith("--") ? 2 : (flag.startsWith("-") ? 1 : 0);
+        String key = flag.substring(skip, eq).trim().toLowerCase();
         String val = flag.substring(eq + 1).trim();
         switch (key) {
             case "seed":
@@ -10365,25 +10367,26 @@ public class Main extends JavaPlugin
             if (isJoinCmd && args.length >= 2
                     && (a1.equalsIgnoreCase("custom") || a1.equalsIgnoreCase("c"))) {
                 // ★ 2026-12-04 单指令直开（不经 CLI 菜单）：/pvp join custom --start=true --seed=1 --tool=true ...
-                //   仅 --start（裸）或 --start=true 免确认直开（12-04 口径：--start=false 不免确认）；
-                //   其余旗标作为菜单初始配置预填，仍弹 CLI 二次确认（玩家可在菜单里再调整）。
+                //   12-04 三轮口径（用户明令）：必须显式 --start=true 才免确认直开
+                //   （等价写法 start=true / -start=true，剥杠后同形）；裸 --start 不免确认，
+                //   落入 CLI 菜单二次确认；--start=false 旗标照常预填。
+                //   其余旗标作为菜单初始配置预填（玩家可在菜单里再调整）。
                 //   房间类型用 --type= 旗标（public/private 或 公开/私人），不加=公开房；参数不分前后顺序。
                 PVPCustomModeManager.CustomConfig quick = null;
                 boolean startFlag = false;
                 for (int i = 2; i < args.length; i++) {
                     String a = args[i];
-                    if (a.startsWith("--") || a.startsWith("-")) {
+                    // ★ 12-04 三轮修复：也接受无杠前缀的 key=value（如 start=true）
+                    boolean isFlag = a.startsWith("--") || a.startsWith("-") || a.contains("=");
+                    if (isFlag) {
                         if (quick == null) quick = new PVPCustomModeManager.CustomConfig();
                         applyPvpFlag(quick, a);
                         String bare = a.toLowerCase();
                         while (bare.startsWith("-")) bare = bare.substring(1);
-                        // ★ 12-04 二轮修复（用户实测 --start=false 也免确认）：
-                        //   仅 --start（裸）或 --start=true 免确认；--start=false 不免确认，
-                        //   旗标照常预填进 CLI 菜单走二次确认。
-                        if (bare.equals("start")) startFlag = true;
-                        else if (bare.startsWith("start=")) {
-                            String v = bare.substring(6);
-                            if (v.isEmpty() || "true".equals(v) || "是".equals(v)) startFlag = true;
+                        // ★ 12-04 三轮修复：仅显式 start=true 免确认（裸 --start 落入菜单）
+                        if (bare.startsWith("start=")) {
+                            String v = bare.substring(6).trim();
+                            if ("true".equalsIgnoreCase(v)) startFlag = true;
                         }
                     }
                 }
