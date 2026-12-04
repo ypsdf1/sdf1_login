@@ -302,7 +302,9 @@ public class CustomScreenManager implements Listener {
     private String stripJsonBlock(String raw) {
         if (raw == null) return null;
         // 删除 ```json ... ``` 块（含围栏行），保留其余正文
-        String stripped = raw.replaceAll("(?s)```\\s*json\\s*\\n[\\s\\S]*?```", "");
+        // ★ 12-04：闭围栏缺失时剥到文末（容错缺尾围栏——生产实锤 jia_nan.md，
+        //   否则 JSON 配置会泄漏进玩家视野的 GUI 正文/书里）。
+        String stripped = raw.replaceAll("(?s)```\\s*json\\s*\\n[\\s\\S]*?(?:```|$)", "");
         // 清理剥离后多余的空行（连续 3 个以上换行压成 2 个）
         stripped = stripped.replaceAll("\\n{3,}", "\n\n");
         return stripped.trim();
@@ -1457,7 +1459,12 @@ public class CustomScreenManager implements Listener {
         //   JSON 块的 deny 来自 markdown 内嵌 json 块（已在 parseActionConfig 阶段正确读入 actions.denyAction），
         //   不应被 用户协议/action.json 的 deny 值覆盖（15f 漏改根因：JSON 块 deny:kick 被 action.json del 覆盖 → 按用户协议处置）。
         String oldDeny = actions.denyAction;
-        if (!jsonBlockSource) {
+        // ★ 12-04 口径根治：action.json 只属于「用户协议」——自定义通知（公告/自定义屏幕/*.md）
+        //   的 deny 只来自其 markdown 内嵌 JSON 块，绝不重读 用户协议/action.json 覆盖。
+        //   旧条件 !jsonBlockSource 在 JSON 块识别失败（缺闭围栏/坏 JSON）时为 false，
+        //   自定义通知被 用户协议/action.json 的 deny 覆盖（生产实锤：通知 rm 被 action.json 的 kick 覆盖）。
+        boolean isAgreement = ps != null && ps.pendingFile != null && ps.pendingFile.contains(AGREEMENT_DIR);
+        if (isAgreement && !jsonBlockSource) {
             try {
                 File diagJson = new File(plugin.getDataFolder(), AGREEMENT_DIR + "/action.json");
                 if (diagJson.exists()) {
@@ -1479,7 +1486,8 @@ public class CustomScreenManager implements Listener {
                 plugin.getLogger().warning("[自定义屏幕][诊断] 读取 action.json 失败: " + ex.getMessage() + "，沿用弹窗时刻值 " + oldDeny);
             }
         } else {
-            plugin.getLogger().info("[自定义屏幕][诊断] JSON 块场景，沿用 markdown 内嵌 json 块的 deny 值: " + oldDeny + "（不重读 action.json）");
+            plugin.getLogger().info("[自定义屏幕][诊断] 非用户协议场景（" + (ps != null && ps.pendingFile != null ? new File(ps.pendingFile).getName() : "?")
+                    + "），沿用弹窗时刻 deny 值: " + oldDeny + "（不重读 action.json）");
         }
         String action = normalizeAction(actions.denyAction);
         // ★ 11-30：deny 动作空（JSON 块未配 deny/deny.action）→ 不执行任何处置动作，只落拒签回执单。
@@ -1636,15 +1644,18 @@ public class CustomScreenManager implements Listener {
         config.acceptAction = "";
         config.denyAction = "kick"; // 默认踢出
 
-        // 尝试提取 json 块
-        Pattern jsonPattern = Pattern.compile("```json\\s*\\n(\\{.*?\\})\\s*\\n```", Pattern.DOTALL);
-        Matcher m = jsonPattern.matcher(content);
-        if (m.find()) {
-            String json = m.group(1);
+        // ★ 12-04 根治：JSON 块识别不再依赖「开围栏+JSON+闭围栏」三件套正则——
+        //   生产实锤 jia_nan.md：开围栏后 JSON 缺逗号 + 缺闭围栏 ``` → 旧正则整体不命中
+        //   → fromJsonBlock=false → 拒签回退去读 用户协议/action.json 的 deny=kick，
+        //   自定义通知的 rm（删号）被用户协议配置覆盖。
+        //   改为：找 ```json 开围栏 → 取到闭围栏或文末 → 平衡花括号提取（嵌套 deny 对象
+        //   不再被非贪婪正则在第一个 } 处截断——模板嵌套格式此前必解析失败落默认 kick）。
+        String json = extractEmbeddedJson(content);
+        if (json != null) {
             parseJsonConfig(json, config);
-            // ★ 12-01 复发根治：命中内嵌 json 块（哪怕块为空 {} / deny 缺失 / deny 空），
-            //   就标记来源为 JSON 块——executeDenyAction 据此跳过 action.json 重读，
-            //   deny 为空时走"拒签落盘不处置"，绝不被 用户协议/action.json 的 del 覆盖。
+            // ★ 12-01 复发根治 + 12-04 强化：命中内嵌 json 围栏（哪怕块为空 {} / deny 缺失 /
+            //   deny 空 / JSON 语法残缺修复失败），就标记来源为 JSON 块——
+            //   executeDenyAction 据此绝不被 用户协议/action.json 覆盖。
             config.fromJsonBlock = true;
         } else {
             // 用户协议场景：从 action.json 文件读取
@@ -1655,8 +1666,8 @@ public class CustomScreenManager implements Listener {
                 File actionJson = new File(plugin.getDataFolder(), AGREEMENT_DIR + "/action.json");
                 boolean loaded = false;
                 try {
-                    String json = new String(Files.readAllBytes(actionJson.toPath()));
-                    parseJsonConfig(json, config);
+                    String rawJson = new String(Files.readAllBytes(actionJson.toPath()));
+                    parseJsonConfig(rawJson, config);
                     loaded = true;
                     plugin.getLogger().info("[自定义屏幕] 已加载 action.json: " + actionJson.getAbsolutePath()
                             + "（deny=" + config.denyAction + ", accept=" + config.acceptAction + "）");
@@ -1684,31 +1695,108 @@ public class CustomScreenManager implements Listener {
         return config;
     }
 
+    /**
+     * ★ 12-04：从 markdown 提取 ```json 围栏块内的 JSON 文本（null = 全文没有 json 围栏）。
+     * ① 大小写不敏感找 ```json 开围栏（容忍 ```JSON / 围栏后空白）；
+     * ② 闭围栏 ``` 找不到时取到文末（容错缺尾围栏——生产实锤 jia_nan.md）；
+     * ③ 平衡花括号提取（嵌套 deny 对象完整保留，不再被正则截断）。
+     */
+    private String extractEmbeddedJson(String content) {
+        if (content == null) return null;
+        int fence = indexOfJsonFence(content);
+        if (fence < 0) return null;
+        int bodyStart = content.indexOf('\n', fence);
+        bodyStart = (bodyStart < 0) ? content.length() : bodyStart + 1;
+        int close = content.indexOf("```", bodyStart);
+        String body = (close < 0) ? content.substring(bodyStart) : content.substring(bodyStart, close);
+        return extractBalancedJson(body);
+    }
+
+    /** 大小写不敏感找 ```json 开围栏（围栏后须跟空白换行，防止误匹配正文里的裸词）。 */
+    private int indexOfJsonFence(String content) {
+        String lower = content.toLowerCase();
+        int pos = lower.indexOf("```json");
+        while (pos >= 0) {
+            int j = pos + 7;
+            while (j < content.length() && Character.isWhitespace(content.charAt(j))) j++;
+            if (j >= content.length() || content.charAt(j) == '\n' || content.charAt(j) == '\r') {
+                return pos;
+            }
+            pos = lower.indexOf("```json", pos + 7);
+        }
+        return -1;
+    }
+
+    /** 平衡花括号提取：从第一个 { 起配对扫描（尊重字符串内转义），depth 归零处截取。 */
+    private String extractBalancedJson(String body) {
+        int start = body.indexOf('{');
+        if (start < 0) return null;
+        int depth = 0;
+        boolean inStr = false;
+        for (int i = start; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if (inStr) {
+                if (c == '\\') { i++; continue; }
+                if (c == '"') inStr = false;
+            } else {
+                if (c == '"') inStr = true;
+                else if (c == '{') depth++;
+                else if (c == '}') {
+                    depth--;
+                    if (depth == 0) return body.substring(start, i + 1);
+                }
+            }
+        }
+        return null; // 花括号不平衡
+    }
+
     private void parseJsonConfig(String json, ActionConfig config) {
         try {
-            com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
-            // accept
-            if (obj.has("accept")) {
-                com.google.gson.JsonElement el = obj.get("accept");
-                if (el.isJsonPrimitive()) {
-                    config.acceptAction = el.getAsString();
-                } else if (el.isJsonObject()) {
-                    com.google.gson.JsonObject ao = el.getAsJsonObject();
-                    if (ao.has("action")) config.acceptAction = ao.get("action").getAsString();
-                }
+            parseJsonObject(json, config);
+            return;
+        } catch (Exception ex) {
+            plugin.getLogger().warning("[自定义屏幕] JSON 配置解析失败: " + ex.getMessage()
+                    + "（原文: " + json.replace("\n", "\\n").replace("\r", "") + "），尝试容错修复…");
+        }
+        // ★ 12-04 容错：成员字符串之间缺逗号（生产实锤 jia_nan.md "accept":"" 后缺逗号）
+        //   ——补上成员间缺失逗号再试一次；修复成功则正常生效，失败保持默认值并大声留痕。
+        String fixed = json.replaceAll("(\"(?:[^\"\\\\]|\\\\.)*\"\\s*)(\\s*\\n\\s*\")", "$1,$2");
+        if (!fixed.equals(json)) {
+            try {
+                parseJsonObject(fixed, config);
+                plugin.getLogger().info("[自定义屏幕] JSON 容错修复成功（已补成员间缺失逗号）");
+                return;
+            } catch (Exception ex2) {
+                plugin.getLogger().warning("[自定义屏幕] JSON 容错修复后仍解析失败: " + ex2.getMessage()
+                        + "（deny 保持默认 kick，请检查 JSON 语法）");
             }
-            // deny
-            if (obj.has("deny")) {
-                com.google.gson.JsonElement el = obj.get("deny");
-                if (el.isJsonPrimitive()) {
-                    // ★ 125 续7：解析即归一化（trim+别名），保证 GUI 文案与 executeDenyAction 判定一致
-                    config.denyAction = normalizeAction(el.getAsString());
-                } else if (el.isJsonObject()) {
-                    com.google.gson.JsonObject dobj = el.getAsJsonObject();
-                    if (dobj.has("action")) config.denyAction = normalizeAction(dobj.get("action").getAsString());
-                }
+        }
+    }
+
+    /** 解析单个 JSON 对象到 config（严格模式，异常向上抛由 parseJsonConfig 兜底）。 */
+    private void parseJsonObject(String json, ActionConfig config) {
+        com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+        // accept
+        if (obj.has("accept")) {
+            com.google.gson.JsonElement el = obj.get("accept");
+            if (el.isJsonPrimitive()) {
+                config.acceptAction = el.getAsString();
+            } else if (el.isJsonObject()) {
+                com.google.gson.JsonObject ao = el.getAsJsonObject();
+                if (ao.has("action")) config.acceptAction = ao.get("action").getAsString();
             }
-        } catch (Exception ignored) {}
+        }
+        // deny
+        if (obj.has("deny")) {
+            com.google.gson.JsonElement el = obj.get("deny");
+            if (el.isJsonPrimitive()) {
+                // ★ 125 续7：解析即归一化（trim+别名），保证 GUI 文案与 executeDenyAction 判定一致
+                config.denyAction = normalizeAction(el.getAsString());
+            } else if (el.isJsonObject()) {
+                com.google.gson.JsonObject dobj = el.getAsJsonObject();
+                if (dobj.has("action")) config.denyAction = normalizeAction(dobj.get("action").getAsString());
+            }
+        }
     }
 
     // ==================== 聊天命令支持（Java 版 TextDialog 后续确认）====================
