@@ -9787,6 +9787,76 @@ public class Main extends JavaPlugin
         return result;
     }
 
+    // ===== PVP 单指令直开旗标（2026-12-04，pvp.md「支持一条指令配置」） =====
+
+    /** 单指令直开旗标解析：--key=value / -key=value（Linux CLI 风格）
+     *  键：seed/tool/iteam/block(容错bloack)/card/air/kill/start；值同 CLI 菜单口径 */
+    private void applyPvpFlag(PVPCustomModeManager.CustomConfig cfg, String flag) {
+        int eq = flag.indexOf('=');
+        if (eq < 0) return; // 无值旗标（如 --start）忽略：单指令模式本来就是直开
+        String key = flag.substring(flag.startsWith("--") ? 2 : 1, eq).trim().toLowerCase();
+        String val = flag.substring(eq + 1).trim();
+        switch (key) {
+            case "seed":
+                try { cfg.seed = Long.parseLong(val); } catch (NumberFormatException ignored) {}
+                break;
+            case "tool": case "装备": cfg.forceEquip = parseFlagBool(val); break;
+            case "iteam": case "道具": cfg.itemsOn = parseFlagBool(val); break;
+            case "block": case "bloack": case "方块": cfg.blockBreakPlace = parseFlagBool(val); break;
+            case "air": case "徒手": cfg.bareHands = parseFlagBool(val); break;
+            case "kill": case "击杀换装":
+                try { cfg.killsToSwap = Math.max(2, Integer.parseInt(val)); } catch (NumberFormatException ignored) {}
+                break;
+            case "card": case "盾牌":
+                cfg.shieldMode = val.equalsIgnoreCase("on") || val.equalsIgnoreCase("开")
+                        || val.equalsIgnoreCase("true") || val.equalsIgnoreCase("1")
+                        ? PVPCustomModeManager.ShieldMode.ON
+                        : (val.equalsIgnoreCase("free") || val.equalsIgnoreCase("自由")
+                            ? PVPCustomModeManager.ShieldMode.FREE
+                            : PVPCustomModeManager.ShieldMode.OFF);
+                break;
+            case "start": case "直接开始": break; // 单指令模式本就直开，接受即可
+            default: break;
+        }
+    }
+
+    /** 旗标布尔解析（与 CLI 菜单 parseBool 同口径） */
+    private boolean parseFlagBool(String val) {
+        if (val == null) return false;
+        String t = val.toLowerCase();
+        return t.equals("是") || t.equals("y") || t.equals("yes") || t.equals("开")
+                || t.equals("on") || t.equals("1") || t.equals("true");
+    }
+
+    /** 2026-12-04：剥掉子命令头的 --/-（/pvp join --custom → custom） */
+    private static String dashStrip(String s) {
+        if (s == null) return "";
+        while (s.startsWith("--")) s = s.substring(2);
+        while (s.startsWith("-")) s = s.substring(1);
+        return s;
+    }
+
+    /** 2026-12-04：双杠感知补全——用户输 -- 给 -- 前缀建议，输 - 给单杠建议，否则原样 */
+    private List<String> pvpTabDashed(List<String> plain, String typed) {
+        if (typed != null && typed.startsWith("--")) {
+            List<String> r = new ArrayList<>();
+            String p = typed.substring(2).toLowerCase();
+            for (String s : plain) {
+                if (s.toLowerCase().startsWith(p)) r.add("--" + s);
+            }
+            return r;
+        }
+        if (typed != null && typed.startsWith("-")) {
+            List<String> r = new ArrayList<>();
+            String p = typed.substring(1).toLowerCase();
+            for (String s : plain) {
+                if (s.toLowerCase().startsWith(p)) r.add("-" + s);
+            }
+            return r;
+        }
+        return filterTab(plain, typed);
+    }
+
     // ===== Commands =====
     @Override
     public boolean onCommand(CommandSender sender,
@@ -10227,6 +10297,14 @@ public class Main extends JavaPlugin
                 return true;
             }
             Player p = (Player) sender;
+            // ★ 2026-12-04 Linux CLI 风格：子命令可带 --/− 打头（/pvp --version ≡ /pvp version）
+            if (args.length > 0) {
+                String a0 = args[0];
+                while (a0.startsWith("--") || a0.startsWith("-")) {
+                    a0 = a0.substring(a0.startsWith("--") ? 2 : 1);
+                }
+                args[0] = a0;
+            }
 
             // PVP练习测试场：/pvp test 打开设置面板（强制选装追踪）
             if (args.length > 0 && args[0].equalsIgnoreCase("test")) {
@@ -10247,6 +10325,38 @@ public class Main extends JavaPlugin
                     && args.length >= 2
                     && (args[1].equalsIgnoreCase("custom")
                         || args[1].equalsIgnoreCase("c"))) {
+                // ★ 2026-12-04 单指令直开（不经 CLI 菜单）：/pvp join custom [公开|私人] --seed=1 --tool=true ...
+                //   带 --key=value 旗标即直开房（pvp.md「支持一条指令配置」）；不带旗标走原 CLI 菜单。
+                PVPCustomModeManager.CustomConfig quick = null;
+                int roomTypeIdx = -1;
+                for (int i = 2; i < args.length; i++) {
+                    String a = args[i];
+                    if (a.startsWith("--") || a.startsWith("-")) {
+                        if (quick == null) quick = new PVPCustomModeManager.CustomConfig();
+                        applyPvpFlag(quick, a);
+                    } else if (roomTypeIdx == -1
+                            && (a.equalsIgnoreCase("public") || a.equalsIgnoreCase("pub")
+                                || a.equalsIgnoreCase("private") || a.equalsIgnoreCase("pre")
+                                || a.equalsIgnoreCase("公开") || a.equalsIgnoreCase("私人"))) {
+                        roomTypeIdx = i; // 房间类型旗标位置（args[2] 常见），稍后统一解析
+                    }
+                }
+                if (quick != null) {
+                    // 房间类型：位置参数优先，否则默认公开
+                    PVPCustomModeManager.RoomType rt = PVPCustomModeManager.RoomType.PUBLIC;
+                    if (roomTypeIdx >= 0) {
+                        String t = args[roomTypeIdx];
+                        rt = t.equalsIgnoreCase("private") || t.equalsIgnoreCase("pre")
+                                || t.equalsIgnoreCase("私人") ? PVPCustomModeManager.RoomType.PRIVATE
+                                : PVPCustomModeManager.RoomType.PUBLIC;
+                        quick.roomType = rt;
+                    }
+                    // 徒手与强制装备是一对：air=true 自动补开 forceEquip
+                    if (quick.bareHands) quick.forceEquip = true;
+                    p.sendMessage(Component.text("§a§l单指令直开: " + quick.describe()));
+                    pvPArenaManager.joinArena(p, quick);
+                    return true;
+                }
                 customModeManager.openCustomMenu(p);
                 return true;
             }
@@ -10266,7 +10376,7 @@ public class Main extends JavaPlugin
                     if (customModeManager.setOption(p, args[2], args[3])) {
                         return true;
                     }
-                    p.sendMessage("§c用法: /pvp custom set <force|items|kills|build|shield|bare> <是|否|数字>");
+                    p.sendMessage("§c用法: /pvp custom set <force|items|kills|build|shield|bare|room|seed> <是|否|数字|随机>");
                     return true;
                 }
                 p.sendMessage("§c用法: /pvp custom set <项> <值> | /pvp custom reset | /pvp custom start");
@@ -13060,53 +13170,69 @@ public class Main extends JavaPlugin
         //   第2层按子命令分流：join/arena/j → 模式；custom → 菜单按钮命令；
         //   stats → 在线玩家；delete/on/off/tempban → 区域名；leave/exit/test/equip/adjust → see。
         if (cmd.getName().equalsIgnoreCase("pvp")) {
+            // ★ 2026-12-04 Linux CLI 风格补全：子命令可带 --/- 打头（--join ≡ join），
+            //   补全建议与用户输入同风格（输 -- 给 -- 前缀建议，输 - 给 - 前缀建议）。
+            String sub0 = args[0].toLowerCase();
+            while (sub0.startsWith("--")) sub0 = sub0.substring(2);
+            while (sub0.startsWith("-")) sub0 = sub0.substring(1);
             if (args.length == 1) {
-                return filterTab(Arrays.asList(
+                return pvpTabDashed(Arrays.asList(
                         "join", "arena", "j", "custom", "c", "password", "ps",
                         "create", "stats", "list", "delete",
                         "tool", "on", "off", "tempban",
                         "leave", "exit", "test", "equip",
                         "adjust", "see"), args[0]);
             }
-            String sub0 = args[0].toLowerCase();
+            // 各级 args 里的子命令也可能带杠（/pvp join --custom）：统一剥杠再比对
+            String a1 = dashStrip(args[1]);
             if (args.length == 2 && (sub0.equals("join") || sub0.equals("arena")
                     || sub0.equals("j"))) {
-                return filterTab(Arrays.asList(
+                return pvpTabDashed(Arrays.asList(
                         "custom", "c", "default", "d", "private", "pre",
                         "public", "pub", "password", "ps"), args[1]);
             }
             // ★ 第123批问题1：/pvp join custom <房间类型>（传参即定初始类型，默认公开）
             if (args.length == 3 && (sub0.equals("join") || sub0.equals("arena")
                     || sub0.equals("j"))
-                    && (args[1].equalsIgnoreCase("custom") || args[1].equalsIgnoreCase("c"))) {
-                return filterTab(Arrays.asList("public", "pub", "private", "pre"), args[2]);
+                    && (a1.equalsIgnoreCase("custom") || a1.equalsIgnoreCase("c"))) {
+                // ★ 2026-12-04：单指令旗标也参与补全（--seed=… --tool=… 等）
+                List<String> flags = new ArrayList<>(Arrays.asList("public", "pub", "private", "pre"));
+                flags.add("--seed="); flags.add("--tool="); flags.add("--iteam=");
+                flags.add("--block="); flags.add("--card="); flags.add("--air=");
+                flags.add("--kill="); flags.add("--start=");
+                return pvpTabDashed(flags, args[2]);
             }
             // ★ 第123批问题1：/pvp join password <密码> [model]
             if ((sub0.equals("join") || sub0.equals("arena") || sub0.equals("j"))
-                    && (args[1].equalsIgnoreCase("password") || args[1].equalsIgnoreCase("ps"))) {
+                    && (a1.equalsIgnoreCase("password") || a1.equalsIgnoreCase("ps"))) {
                 if (args.length == 3) {
                     // 密码为自由文本，空串时给个占位提示即可（非空前缀不匹配时自然无补全）
                     return args[2].isEmpty()
                             ? Arrays.asList("<密码>") : list;
                 }
                 if (args.length == 4) {
-                    return filterTab(Arrays.asList("default", "d", "custom", "c"), args[3]);
+                    return pvpTabDashed(Arrays.asList("default", "d", "custom", "c"), args[3]);
                 }
             }
             // /pvp custom <子命令>：菜单按钮命令的补全
             if (sub0.equals("custom") || sub0.equals("c")) {
                 if (args.length == 2) {
-                    return filterTab(Arrays.asList("set", "reset", "start"), args[1]);
+                    return pvpTabDashed(Arrays.asList("set", "reset", "start"), args[1]);
                 }
                 if (args.length == 3 && args[1].equalsIgnoreCase("set")) {
-                    // ★ 第123批问题1：补上 room（房间类型）选项
-                    return filterTab(Arrays.asList(
-                            "force", "items", "kills", "build", "shield", "bare", "room"), args[2]);
+                    // ★ 第123批问题1：补上 room（房间类型）选项 + 2026-12-04 seed
+                    return pvpTabDashed(Arrays.asList(
+                            "force", "items", "kills", "build", "shield", "bare", "room", "seed"), args[2]);
                 }
                 // ★ 第123批问题1：shield 三态专用值
                 if (args.length == 4 && args[1].equalsIgnoreCase("set")
                         && args[2].equalsIgnoreCase("shield")) {
                     return filterTab(Arrays.asList("关", "自由", "开"), args[3]);
+                }
+                // ★ 2026-12-04 seed 专用值：数字或「随机」
+                if (args.length == 4 && args[1].equalsIgnoreCase("set")
+                        && args[2].equalsIgnoreCase("seed")) {
+                    return filterTab(Arrays.asList("随机"), args[3]);
                 }
                 // ★ 第123批问题1：room 房间类型专用值
                 if (args.length == 4 && args[1].equalsIgnoreCase("set")

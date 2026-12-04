@@ -410,18 +410,23 @@ public class PVPArenaManager implements Listener {
      *     ② 周边区块由 preGenerateSpawnChunksAsync 同步分批预生成（每 tick 一行，不冻服）。主线程仅承担单次 createWorld(NORMAL)。
      */
     private World createPVPWorld() {
+        return createPVPWorld(null);
+    }
+
+    /** 2026-12-04：seed 非 null=指定种子（地形确定）；null=随机（防背图现状） */
+    private World createPVPWorld(Long seed) {
         long t0 = System.currentTimeMillis();
 
         // 随机新世界名（彻底绕开旧目录残留冲突）
         deleteWorldFolderIfExists(pvpWorldName);
         this.pvpWorldName = PVP_WORLD_NAME + "_" + Long.toUnsignedString(worldSeedRandom.nextLong());
 
-        long seed = worldSeedRandom.nextLong();
+        long seedVal = (seed != null) ? seed : worldSeedRandom.nextLong();
         WorldCreator c = new WorldCreator(pvpWorldName);
         c.environment(World.Environment.NORMAL);
         // ★ 真实自然地形：丘陵/水域/洞穴/树木由 Minecraft 生成（非人造）
         c.type(WorldType.NORMAL);
-        c.seed(seed);
+        c.seed(seedVal);
         // ★ 关键性能：关闭村庄/神庙/矿洞等结构生成。结构生成是每次 createWorld 出生点搜索时
         //   单个区块被拖到十几秒卡死的主因。hill/water/cave/tree 等自然地形特征不受影响，
         //   仍保持"真实自然地形"，只是不再生成人造结构。
@@ -429,7 +434,7 @@ public class PVPArenaManager implements Listener {
         // 注意：Paper 26.x 已移除 WorldCreator.keepSpawnInMemory(boolean)；
         // World.setKeepSpawnInMemory 自 1.21.9 起失效（vanilla 移除 spawn chunks 概念），不再调用。
 
-        plugin.getLogger().info("[PVP] 生成PVP竞技场世界 " + pvpWorldName + " 种子=" + seed + " (NORMAL真实自然地形, 主线程同步createWorld)");
+        plugin.getLogger().info("[PVP] 生成PVP竞技场世界 " + pvpWorldName + " 种子=" + seedVal + " (NORMAL真实自然地形, 主线程同步createWorld)");
         World pvpWorld = Bukkit.createWorld(c);
         long dt = System.currentTimeMillis() - t0;
         if (pvpWorld == null) {
@@ -448,7 +453,7 @@ public class PVPArenaManager implements Listener {
             plugin.getLogger().info("[PVP] 创建竞技场会话 #" + currentSessionId + " (world=" + pvpWorldName + ")");
         }
 
-        plugin.getLogger().info("[PVP] PVP竞技场世界就绪 种子=" + seed + " 耗时=" + dt + "ms（NORMAL真实自然地形, 出生点已固化）");
+        plugin.getLogger().info("[PVP] PVP竞技场世界就绪 种子=" + seedVal + " 耗时=" + dt + "ms（NORMAL真实自然地形, 出生点已固化）");
         return pvpWorld;
     }
 
@@ -3966,9 +3971,10 @@ public class PVPArenaManager implements Listener {
         //   不再冻结命令执行线程。注意 createWorld 仍必须在主线程（触发 WorldInitEvent），
         //   故用 runTask 而非 runTaskAsynchronously；自然地形生成的 Watchdog 提示为 Paper 已知良性提示。
         final Player fp = player;
+        final Long fSeed = (cfg != null) ? cfg.seed : null;
         Bukkit.getScheduler().runTask(plugin, () -> {
             if (!fp.isOnline()) return;
-            World w = createPVPWorld();
+            World w = createPVPWorld(fSeed);
             if (w == null) {
                 fp.sendMessage("§c§l[PVP] 竞技场世界加载失败，请联系管理员");
                 return;
@@ -4961,9 +4967,12 @@ public class PVPArenaManager implements Listener {
         owner.sendMessage("§a§l正在生成私人PVP房间，请稍候...");
         final Player fOwner = owner;
         final String fName = wName;
+        // ★ 2026-12-04：指定种子（customCfg 里房主配置的 seed；无配置=随机）
+        final Long fSeed = customCfg.containsKey(name)
+                ? customCfg.get(name).seed : null;
         Bukkit.getScheduler().runTask(plugin, () -> {
             if (!fOwner.isOnline()) return;
-            World w = createPrivateWorld(fName);
+            World w = createPrivateWorld(fName, fSeed);
             if (w == null) {
                 fOwner.sendMessage("§c§l[PVP] 私人房间创建失败，请联系管理员");
                 return;
@@ -4989,11 +4998,16 @@ public class PVPArenaManager implements Listener {
 
     /** 创建私人房间世界（与公共竞技场同口径：真实自然地形+无结构+固化出生点） */
     private World createPrivateWorld(String wName) {
-        long seed = worldSeedRandom.nextLong();
+        return createPrivateWorld(wName, null);
+    }
+
+    /** 2026-12-04：seed 非 null=指定种子（地形确定）；null=随机 */
+    private World createPrivateWorld(String wName, Long seed) {
+        long seedVal = (seed != null) ? seed : worldSeedRandom.nextLong();
         WorldCreator c = new WorldCreator(wName);
         c.environment(World.Environment.NORMAL);
         c.type(WorldType.NORMAL);
-        c.seed(seed);
+        c.seed(seedVal);
         c.generateStructures(false);
         World w = Bukkit.createWorld(c);
         if (w == null) {
@@ -5003,7 +5017,7 @@ public class PVPArenaManager implements Listener {
         forceSafeSpawn(w);
         preGenerateSpawnChunksAsync(w, 2);
         reapplyWorldRules(w);
-        plugin.getLogger().info("[PVP私人房间] 世界就绪: " + wName + " 种子=" + seed);
+        plugin.getLogger().info("[PVP私人房间] 世界就绪: " + wName + " 种子=" + seedVal);
         return w;
     }
 

@@ -43,7 +43,7 @@ public class PVPCustomModeManager {
 
     /** 配置项中文名（CLI 菜单展示用） */
     public static final String[] OPTION_NAMES = {
-            "强制装备", "道具开启", "击杀换装", "破坏放置方块", "盾牌模式", "徒手模式", "房间类型"
+            "强制装备", "道具开启", "击杀换装", "破坏放置方块", "盾牌模式", "徒手模式", "房间类型", "指定种子"
     };
 
     /** 盾牌三态（第121批）：关=禁盾/自由=中间值(玩家自选装不装)/开=强制装盾 */
@@ -65,6 +65,8 @@ public class PVPCustomModeManager {
         public boolean bareHands = DEF_BARE_HANDS;
         /** 第121批续16：房间类型。默认 PUBLIC（现状），选 PRIVATE 走独立私人房世界（5分钟清场+/tpahere邀请） */
         public RoomType roomType = RoomType.PUBLIC;
+        /** 2026-12-04 指定种子：null=随机（防背图现状）；非 null=固定种子（地形确定，适合练固定图/复现对局） */
+        public Long seed = null;
 
         public String describe() {
             // ★ 第120批：统一「是/否」用词，与 CLI 展示和按钮标签一致；盾牌改三态文案
@@ -74,7 +76,8 @@ public class PVPCustomModeManager {
                     + " 破坏放置方块=" + (blockBreakPlace ? "是" : "否")
                     + " 盾牌模式=" + shieldModeLabel()
                     + " 徒手模式=" + (bareHands ? "是" : "否")
-                    + " 房间类型=" + roomTypeLabel();
+                    + " 房间类型=" + roomTypeLabel()
+                    + " 种子=" + (seed == null ? "随机" : String.valueOf(seed));
         }
 
         /** 盾牌三态文案：关/自由/开 */
@@ -208,6 +211,14 @@ public class PVPCustomModeManager {
                             "/pvp custom set " + OPTION_KEYS[step] + " 私人"))
                     .hoverEvent(HoverEvent.showText(Component.text("§e私人房间：独立 pvp_private_<房主> 世界 + 5 分钟清场 + /tpahere 邀请")));
             line = line.append(btnPublic).append(btnPrivate);
+        } else if (step == 7) {
+            // ★ 2026-12-04 指定种子：显示当前种子（随机/数字），[随机]一键恢复随机；
+            //   指定具体数字走 /pvp custom set seed <数字>（聊天框输入，回车生效）
+            Component btnRandom = Component.text("§b[随机] ")
+                    .clickEvent(ClickEvent.runCommand(
+                            "/pvp custom set seed 随机"))
+                    .hoverEvent(HoverEvent.showText(Component.text("§e恢复随机地形（防背图）")));
+            line = line.append(btnRandom);
         } else {
             // 是/否项（step 0/1/3/5）：按钮点击即执行 /pvp custom set <项> <值>，直接切换（不拉起聊天栏）
             // ★ 第120批根因：原写法 line.append(text("[是]").clickEvent(on).hover(...).append(text("[否]")).clickEvent(off))
@@ -230,7 +241,7 @@ public class PVPCustomModeManager {
 
     /** 配置项命令键（/pvp custom set <键> <值> 用） */
     private static final String[] OPTION_KEYS = {
-            "force", "items", "kills", "build", "shield", "bare", "room"
+            "force", "items", "kills", "build", "shield", "bare", "room", "seed"
     };
 
     /** 取消整个流程（不进入PVP） */
@@ -283,6 +294,7 @@ public class PVPCustomModeManager {
             case 4: cfg.shieldMode = parseShieldMode(val); break;
             case 5: cfg.bareHands = parseBool(val); break;
             case 6: cfg.roomType = parseRoomType(val); break;
+            case 7: cfg.seed = parseSeed(val); break;
             default: return false;
         }
         renderMenu(p);
@@ -337,6 +349,21 @@ public class PVPCustomModeManager {
         return RoomType.PUBLIC; // 公开/public/0 及未识别
     }
 
+    /** 2026-12-04 指定种子解析：随机/空 → null（随机地形）；数字串 → 固定种子 */
+    private Long parseSeed(String val) {
+        if (val == null) return null;
+        String t = val.trim();
+        if (t.isEmpty() || t.equalsIgnoreCase("随机") || t.equalsIgnoreCase("random")
+                || t.equalsIgnoreCase("r")) {
+            return null;
+        }
+        try {
+            return Long.parseLong(t);
+        } catch (NumberFormatException e) {
+            return null; // 非数字按随机处理（setOption 入口已有 hex 日志可抓原始值）
+        }
+    }
+
     /** 恢复出厂默认搭配 */
     public void reset(Player p) {
         configs.put(p.getName(), new CustomConfig());
@@ -385,6 +412,7 @@ public class PVPCustomModeManager {
                 }
             case 5: return cfg.bareHands ? "是" : "否";
             case 6: return cfg.roomTypeLabel();
+            case 7: return cfg.seed == null ? "随机" : String.valueOf(cfg.seed);
             default: return "?";
         }
     }
