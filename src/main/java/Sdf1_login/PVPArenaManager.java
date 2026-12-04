@@ -1267,11 +1267,10 @@ public class PVPArenaManager implements Listener {
      *   硬性条件只有一个：世界里没有 1 个玩家了就删。"
      *   旧实现只查公共世界 {@code pvpWorldName}，私人房世界（pvp_private_*）永远删不掉；
      *   现改为遍历所有 PVP 世界（公共 pvp_arena_* + 全部 pvp_private_*）逐个判定。
-     * ★ 第123批再续4（2026-11-15 用户要求）：私人房间成员下线≠送客。私人房只有
-     *   ① 房主离场（见 forceLeaveArena）② 空场超 5 分钟无人加入（joinPrivateArena
-     *   的 PRIVATE_ROOM_TIMEOUT_MS 计时）才解散。本方法的「完全空场立即删」只对
-     *   公共竞技场生效；私人房完全空场时若 5 分钟计时还没到，继续保留（房主可能
-     *   短暂掉线重连、成员可能马上回来），计时到点由 joinPrivateArena 的计时器清场。
+     * ★ 第123批再续4（2026-11-15 用户要求）：私人房间成员下线≠送客。
+     * ★ 12-04 口径修正（用户定调）：保留期 = 房主【在世界内】的空闲时段——房主在世界内
+     *   5 分钟没退场没邀请才送客（joinPrivateArena 计时器）；房主退场=世界空=立即解散删图，
+     *   与公开房同口径（「房主在线但人已离开世界」不再是保留理由）。
      */
     private void checkWorldEmptyAndDelete() {
         for (World w : new ArrayList<>(Bukkit.getWorlds())) {
@@ -1290,17 +1289,15 @@ public class PVPArenaManager implements Listener {
                 continue;
             }
             if (isPrivateRoomWorld(w.getName())) {
-                // ★ 私人房完全空场：不立即删（成员下线≠送客）。房主在线（断线重连中）
-                //   或 5 分钟计时未到 → 保留；房主已离线 → 房主离场路径已解散，这里只是兜底。
+                // ★ 12-04 口径修正（用户定调）：所有房间玩家离场就解散删图删配置；
+                //   私人房的「保留期」= 房主【在世界内】的空闲时段（房主在世界内 5 分钟
+                //   没退场没邀请才送客，由 joinPrivateArena 计时器管）。世界已空 = 房主
+                //   已退场 = 局已结束 → 立即解散，不再因「房主在线」保留（房主在线但
+                //   人已离开世界 = 已退场，保留逻辑不成立）。
                 String owner = privateRoomOwners.get(w.getName());
-                if (owner != null && Bukkit.getPlayerExact(owner) != null) {
-                    plugin.getLogger().info("[PVP] 私人房间 " + w.getName()
-                            + " 已无玩家，但房主 " + owner + " 仍在线，保留房间（5分钟无人加入才送客）");
-                    continue;
-                }
                 if (owner != null) {
                     plugin.getLogger().info("[PVP] 私人房间 " + w.getName()
-                            + " 已无玩家且房主离线，执行解散删图（房主: " + owner + "）");
+                            + " 已无玩家（房主已退场），立即解散删图（房主: " + owner + "）");
                     dissolvePrivateRoom(owner, null);
                 } else {
                     plugin.getLogger().info("[PVP] 私人房间 " + w.getName()
@@ -3929,6 +3926,12 @@ public class PVPArenaManager implements Listener {
      * cfg 为 null 时等同默认搭配（即原 /pvp join 行为）。
      */
     public void joinArena(Player player, PVPCustomModeManager.CustomConfig cfg) {
+        // ★ 12-04（用户定调）：已在竞技场内的玩家不需要再 join——保留期内房主就在
+        //   私人房世界里，再跑 join 命令逻辑不成立（世界没空，不存在「开新房」）。
+        if (isPVPWorld(player.getWorld())) {
+            player.sendMessage("§e你已在PVP竞技场内，无需加入（离场用 /pvp leave）");
+            return;
+        }
         if (cfg != null) {
             // ★ 12-04 局边界修正（用户口径：所有房间玩家离场即解散，私人房空闲5分钟才送客）：
             //   全局自定义旗标（noBuildGlobal/bareHandsGlobal/customModeOwner）只在世界删除时
@@ -3950,10 +3953,9 @@ public class PVPArenaManager implements Listener {
             }
             // ★ 第121批续16：房间类型=私人 → 路由到 joinPrivateArena（独立世界 + 5分钟清场 + /tpahere 邀请）
             //   cfg 已在上方写入 customCfg 与 customModeOwner 认定，自定义模式在私人房也生效。
+            //   12-04 口径修正：保留期内房主就在世界里，join 入口已被「已在场内」检查挡住，
+            //   无需再「先解散旧房」（房主退场后世界空会立即解散，旧房不会残留）。
             if (cfg.roomType == PVPCustomModeManager.RoomType.PRIVATE) {
-                // ★ 12-04：直开私人房前先解散保留期内的旧房（私人房离场后保留 5 分钟，
-                //   期间再跑直开命令会被「请勿重复创建」挡死——用户实测 bug）。
-                dissolvePrivateRoomForRecreate(player.getName());
                 joinPrivateArena(player);
                 return;
             }
@@ -4841,9 +4843,6 @@ public class PVPArenaManager implements Listener {
     public void createPasswordRoom(Player owner, String pwd,
                                    PVPCustomModeManager.CustomConfig cfg) {
         String name = owner.getName();
-        // ★ 12-04：与 joinArena 私人分支同口径——保留期内开新房先解散旧房
-        //   （私人房离场后保留 5 分钟，期间再开新房撞「请勿重复创建」挡板）。
-        dissolvePrivateRoomForRecreate(name);
         if (privateRooms.containsKey(name)) {
             owner.sendMessage("§c你已创建私人房间，请勿重复创建");
             return;
@@ -5017,12 +5016,13 @@ public class PVPArenaManager implements Listener {
             privateRooms.put(name, fName);
             privateRoomOwners.put(fName, name);
             privateRoomCreatedAt.put(fName, System.currentTimeMillis());
-            // 5 分钟无其他人加入 → 清客+删图
+            // 5 分钟无人加入 → 送客+删图（12-04 口径：保留期=房主在世界内的空闲时段——
+            //   房主在世界内 5 分钟既没退场也没邀请人 → 送客解散；有人加入则房间继续）
             BukkitTask t = Bukkit.getScheduler().runTaskLater(plugin, () -> {
                 World w2 = Bukkit.getWorld(fName);
                 if (w2 == null) return; // 已删
                 if (w2.getPlayers().size() <= 1) {
-                    plugin.getLogger().info("[PVP私人房间] " + fName + " 创建超5分钟无其他玩家加入，执行清客+删图");
+                    plugin.getLogger().info("[PVP私人房间] " + fName + " 房主在世界内超5分钟无其他玩家加入，执行送客+删图");
                     dissolvePrivateRoom(name, null);
                 }
             }, PRIVATE_ROOM_TIMEOUT_MS / 50L);
@@ -5036,19 +5036,6 @@ public class PVPArenaManager implements Listener {
     /** 创建私人房间世界（与公共竞技场同口径：真实自然地形+无结构+固化出生点） */
     private World createPrivateWorld(String wName) {
         return createPrivateWorld(wName, null);
-    }
-
-    /**
-     * ★ 12-04：直开私人房前清理保留期内的旧房。
-     * 私人房离场后保留 5 分钟（等 /tpahere 邀请），期间房主再跑直开命令会被
-     * 「你已创建私人房间，请勿重复创建」挡死（用户实测 bug）——直开语义就是开新房，
-     * 先解散旧房（房内其他人遣返回出生点）再让 joinPrivateArena 建新世界。
-     */
-    public void dissolvePrivateRoomForRecreate(String ownerName) {
-        if (!privateRooms.containsKey(ownerName)) return; // 无旧房，无需处理
-        plugin.getLogger().info("[PVP私人房间] 直开新房：房主 " + ownerName
-                + " 保留期内仍有旧房，先解散旧房再开新房");
-        dissolvePrivateRoom(ownerName, ownerName); // excludeName=房主本人（他马上进新房，不发遣返消息）
     }
 
     /** 2026-12-04：seed 非 null=指定种子（地形确定）；null=随机 */
