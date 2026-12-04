@@ -1792,12 +1792,22 @@ public class PVPArenaManager implements Listener {
      */
     private void scheduleKickTimeout(String playerName) {
         cancelKickTimeout(playerName); // 先取消已有的（防止重复注册）
-        BukkitTask task = Bukkit.getScheduler().runTaskLater(plugin, () -> {
+        // ★ 12-04 计时修复（用户实测 tick 调整 → 超时失真）：旧实现
+        //   EQUIPMENT_SELECT_TIMEOUT_SECONDS * 20L = tick 计数，服务器 tick 速率
+        //   不是恒定 20/s（实测 1 tick/秒时 60 秒超时拉长成 20 分钟，玩家一直赖在
+        //   PVP 房间）。改为读系统真实时间截止点 deadline，轮询任务只到点检查，
+        //   tick 快慢不干涉时长。
+        final long deadline = System.currentTimeMillis()
+                + EQUIPMENT_SELECT_TIMEOUT_SECONDS * 1000L;
+        // holder 数组绕开 javac「lambda 自引用被声明变量」DA 限制
+        final BukkitTask[] taskBox = new BukkitTask[1];
+        taskBox[0] = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            if (System.currentTimeMillis() < deadline) return; // 未到点
+            if (kickTimeoutTasks.remove(playerName) != null) taskBox[0].cancel();
             if (inPVPArena.contains(playerName) && !equipmentConfirmed.contains(playerName)) {
                 Player p = Bukkit.getPlayerExact(playerName);
                 plugin.getLogger().info("[PVP] 超时遣返: " + playerName
                         + " 进入PVP超过 " + EQUIPMENT_SELECT_TIMEOUT_SECONDS + "秒未确认装备");
-                kickTimeoutTasks.remove(playerName);
                 // 超时未确认：还原原背包并送走
                 if (p != null && p.isOnline()) {
                     restoreInventory(p);
@@ -1825,8 +1835,8 @@ public class PVPArenaManager implements Listener {
                     p.playSound(p.getLocation(), Sound.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
                 }
             }
-        }, EQUIPMENT_SELECT_TIMEOUT_SECONDS * 20L); // convert seconds to ticks
-        kickTimeoutTasks.put(playerName, task);
+        }, 20L, 20L); // 轮询周期 1 秒（判定全交给 deadline，tick 快慢不干涉时长）
+        kickTimeoutTasks.put(playerName, taskBox[0]);
     }
 
     /**
@@ -5018,15 +5028,24 @@ public class PVPArenaManager implements Listener {
             privateRoomCreatedAt.put(fName, System.currentTimeMillis());
             // 5 分钟无人加入 → 送客+删图（12-04 口径：保留期=房主在世界内的空闲时段——
             //   房主在世界内 5 分钟既没退场也没邀请人 → 送客解散；有人加入则房间继续）
-            BukkitTask t = Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            // ★ 12-04 计时修复（用户实测 20:39:29 开房 → 20:42:11 送客，5 分钟只跑了 2 分 42 秒）：
+            //   旧实现 PRIVATE_ROOM_TIMEOUT_MS / 50L = 6000 tick 计数——服务器 tick 速率
+            //   不是恒定 20/s，tick 计时就把「5 分钟」跑飞。改为读系统真实时间截止点
+            //   （deadline = now + 5min），轮询任务只负责到点检查，tick 快慢不干涉时长。
+            final long deadline = System.currentTimeMillis() + PRIVATE_ROOM_TIMEOUT_MS;
+            // holder 数组绕开 javac「lambda 自引用被声明变量」DA 限制
+            final BukkitTask[] tBox = new BukkitTask[1];
+            tBox[0] = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+                if (System.currentTimeMillis() < deadline) return; // 未到点，继续等
+                if (privateRoomTasks.remove(fName) != null) tBox[0].cancel();
                 World w2 = Bukkit.getWorld(fName);
                 if (w2 == null) return; // 已删
                 if (w2.getPlayers().size() <= 1) {
                     plugin.getLogger().info("[PVP私人房间] " + fName + " 房主在世界内超5分钟无其他玩家加入，执行送客+删图");
                     dissolvePrivateRoom(name, null);
                 }
-            }, PRIVATE_ROOM_TIMEOUT_MS / 50L);
-            privateRoomTasks.put(fName, t);
+            }, 20L, 20L); // 每 1 秒轮询一次真实时间
+            privateRoomTasks.put(fName, tBox[0]);
             finalizeJoin(fOwner, w);
             fOwner.sendMessage("§6§l[PVP] 私人房间已创建: " + fName
                     + " §7（用 /tpahere <玩家名> 邀请加入；5分钟无人加入将自动清客删图）");

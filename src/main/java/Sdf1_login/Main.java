@@ -307,7 +307,7 @@ public class Main extends JavaPlugin
 
     // 待删除的玩家名（仅保留最后一个）
     private String pendingDeleteName = null;
-    private BukkitRunnable pendingDeleteTask = null;
+    private BukkitTask pendingDeleteTask = null;
 
     // ★ 2026-12-02：/getop help 求助推送冷却（玩家名 → 上次发送时间戳，60 秒内不可重复）
     private final java.util.Map<String, Long> getopHelpCooldown = new java.util.HashMap<>();
@@ -452,6 +452,29 @@ public class Main extends JavaPlugin
                         .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(
                                 net.kyori.adventure.text.Component.text("§e" + reason)))
                         .clickEvent(net.kyori.adventure.text.event.ClickEvent.suggestCommand(suggestText)));
+    }
+
+    // ==================== 12-04 OAuth 占位（discord / xiaomi / gitlab） ====================
+    // 管理面板可见三个新平台入口，点击提示「[名字]账号授权开发中」（固定前半句）
+    // + 幽默轮换后半句。PHP 后端 OAuth 流程落地后替换为真实链路（WebManager.startXxxAuth）。
+    private static final String[] OAUTH_DEV_TIPS = {
+            "§7  请耐心等候~",
+            "§7  一起期待吧",
+            "§7  工程师正在赶工，稍安勿躁",
+            "§7  进度条已画好，正在填充…",
+            "§7  咖啡已续杯，这事就快成了",
+            "§7  已经在路上了，再等等嘛",
+            "§7  摸鱼中，但真的在做",
+            "§7  再等等，给你留了个位置",
+            "§7  快了快了，就差临门一脚",
+            "§7  已在工位，键盘都敲热了",
+            "§7  排期中，前排已为你预留",
+            "§7  别催啦，再催要糊了（但确实在做）",
+    };
+
+    /** 占位提示的幽默后半句：每次点击随机轮换，不顶死同一句 */
+    private static String oauthDevTip() {
+        return OAUTH_DEV_TIPS[new java.util.Random().nextInt(OAUTH_DEV_TIPS.length)];
     }
 
     /** ★ 第30批：判断玩家是否被拉黑（未初始化时返回 false） */
@@ -11262,6 +11285,10 @@ public class Main extends JavaPlugin
                     p.sendMessage(loginClickableAction("🐱", "绑定 GitHub", "/mslogin bind-github"));
                     p.sendMessage(loginClickableAction("🐧", "绑定 Gitee", "/mslogin bind-gitee"));
                     p.sendMessage(loginClickableAction("🎮", "绑定 Steam", "/mslogin bind-steam"));
+                    // ★ 12-04 OAuth 占位：Discord/小米/GitLab 面板可见，点击提示「[名字]账号授权开发中」+ 幽默轮换
+                    p.sendMessage(loginClickableAction("💬", "绑定 Discord", "/mslogin bind-discord"));
+                    p.sendMessage(loginClickableAction("📱", "绑定 小米", "/mslogin bind-xiaomi"));
+                    p.sendMessage(loginClickableAction("🦊", "绑定 GitLab", "/mslogin bind-gitlab"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
                     p.sendMessage(loginClickableAction("✂", "解绑 微软", "/mslogin unbind-ms"));
                     p.sendMessage(loginClickableAction("✂", "解绑 GitHub", "/mslogin unbind-github"));
@@ -11327,10 +11354,18 @@ public class Main extends JavaPlugin
                     return true;
                 }
                 if (args.length < 3) {
-                    p.sendMessage("§c用法: §f/mslogin bind <ms|github|gitee|steam>");
+                    p.sendMessage("§c用法: §f/mslogin bind <ms|github|gitee|steam>（Discord/小米/GitLab 开发中）");
                     return true;
                 }
                 String msTarget = args[2].toLowerCase();
+                // ★ 12-04 OAuth 占位：discord/xiaomi/gitlab 面板可见 → 点击提示开发中（固定前半句+幽默轮换后半句）
+                if (msTarget.equals("discord") || msTarget.equals("xiaomi") || msTarget.equals("gitlab")) {
+                    String devLabel = msTarget.equals("discord") ? "Discord"
+                            : msTarget.equals("xiaomi") ? "小米" : "GitLab";
+                    p.sendMessage("§e§l[第三方登录] §e" + devLabel + "账号授权开发中");
+                    p.sendMessage(oauthDevTip());
+                    return true;
+                }
                 if (webManager == null) {
                     p.sendMessage("§cWeb后端未启用，无法绑定");
                     return true;
@@ -11360,7 +11395,7 @@ public class Main extends JavaPlugin
                     }
                     webManager.startSteamAuth(p);
                 } else {
-                    p.sendMessage("§c未知绑定目标: " + msTarget + "，请选 ms / github / gitee / steam");
+                    p.sendMessage("§c未知绑定目标: " + msTarget + "，请选 ms / github / gitee / steam（Discord/小米/GitLab 正在开发中）");
                     return true;
                 }
                 p.sendMessage("§a已发起 " + msTarget + " 绑定，请按聊天链接完成授权。授权成功后自动写入凭证并登录");
@@ -11962,36 +11997,40 @@ public class Main extends JavaPlugin
                         "[Sdf1_login] 取消旧待删除: " + old);
             }
             pendingDeleteName = target;
-            pendingDeleteTask = new BukkitRunnable() {
-                @Override
-                public void run() {
-                    String name = pendingDeleteName;
-                    pendingDeleteName = null;
-                    pendingDeleteTask = null;
-                    if (name == null) return;
-                    // ★ 精准匹配：TEST 与 test 是两个人，只删完全相等的那条
-                    int deleted = db.deleteUser(name);
-                    if (webManager != null && deleted > 0) {
-                        webManager.deleteWebUser(name);
-                    }
-                    if (deleted <= 0) {
-                        String twin = db.findSimilarUserNameIgnoreCase(name);
-                        getLogger().warning(
-                                "[Sdf1_login] 未删除（精准匹配）: " + name
-                                        + (twin != null
-                                        ? "，仅存在大小写不同的账号 " + twin : "，账号不存在"));
-                        return;
-                    }
-                    getLogger().info(
-                            "[Sdf1_login] 已删除: " + name);
-                    // ★ 只踢名字完全相同的在线玩家，避免误伤大小写不同的账号
-                    Player tp = Bukkit.getPlayerExact(name);
-                    if (tp != null && tp.isOnline())
-                        tp.kickPlayer(
-                                "§c账号已被管理员删除");
+            // ★ 墙钟 deadline + 轮询：tick 快慢不干涉 60 秒确认窗口时长
+            //   （旧 runTaskLater(1200L) 按 tick 计数，1 tick/秒服务器上 60 秒拖成 20 分钟）
+            final long deleteDeadline = System.currentTimeMillis() + 60_000L;
+            // holder 数组绕开 javac 对「lambda 自引用被声明变量」的 DA 限制
+            final BukkitTask[] deleteTaskBox = new BukkitTask[1];
+            deleteTaskBox[0] = getServer().getScheduler().runTaskTimer(this, () -> {
+                if (System.currentTimeMillis() < deleteDeadline) return;
+                deleteTaskBox[0].cancel();
+                String name = pendingDeleteName;
+                pendingDeleteName = null;
+                pendingDeleteTask = null;
+                if (name == null) return;
+                // ★ 精准匹配：TEST 与 test 是两个人，只删完全相等的那条
+                int deleted = db.deleteUser(name);
+                if (webManager != null && deleted > 0) {
+                    webManager.deleteWebUser(name);
                 }
-            };
-            pendingDeleteTask.runTaskLater(this, 1200L);
+                if (deleted <= 0) {
+                    String twin = db.findSimilarUserNameIgnoreCase(name);
+                    getLogger().warning(
+                            "[Sdf1_login] 未删除（精准匹配）: " + name
+                                    + (twin != null
+                                    ? "，仅存在大小写不同的账号 " + twin : "，账号不存在"));
+                    return;
+                }
+                getLogger().info(
+                        "[Sdf1_login] 已删除: " + name);
+                // ★ 只踢名字完全相同的在线玩家，避免误伤大小写不同的账号
+                Player tp = Bukkit.getPlayerExact(name);
+                if (tp != null && tp.isOnline())
+                    tp.kickPlayer(
+                            "§c账号已被管理员删除");
+            }, 20L, 20L);
+            pendingDeleteTask = deleteTaskBox[0];
             sender.sendMessage("§e§l[删除确认] 目标: §c"
                     + target);
             sender.sendMessage("§760秒后执行，"

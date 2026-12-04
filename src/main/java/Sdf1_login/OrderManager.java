@@ -12,6 +12,7 @@ import org.bukkit.inventory.meta.BookMeta;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.scheduler.BukkitTask;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
@@ -48,7 +49,7 @@ public class OrderManager implements Listener {
     // ===== 退货申请确认 =====
     private final Map<UUID, Long> returnConfirmWaiting =
             new HashMap<>(); // uuid -> orderId
-    private static final int RETURN_CONFIRM_TIMEOUT = 600; // 30秒
+    // 退货确认窗口超时改墙钟 deadline（见 askReturnConfirm），不再用 tick 计数
 
 
     private static class PendingReturn {
@@ -1032,22 +1033,22 @@ public class OrderManager implements Listener {
         p.sendMessage("§730秒内未操作自动取消");
         p.sendMessage("");
 
-        // 30秒超时
+        // 30秒超时（★ 墙钟 deadline + 轮询：tick 快慢不干涉窗口时长）
         final UUID uuid = p.getUniqueId();
         final long oid = r.orderId;
-        new BukkitRunnable() {
-            @Override
-            public void run() {
-                Long waiting = returnConfirmWaiting.get(uuid);
-                if (waiting != null && waiting == oid) {
-                    returnConfirmWaiting.remove(uuid);
-                    Player pl = Bukkit.getPlayer(uuid);
-                    if (pl != null && pl.isOnline()) {
-                        pl.sendMessage("§7退货退款申请已超时取消");
-                    }
+        // holder 数组绕开 javac「lambda 自引用被声明变量」DA 限制
+        final BukkitTask[] timeoutBox = new BukkitTask[1];
+        timeoutBox[0] = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            Long waiting = returnConfirmWaiting.get(uuid);
+            if (waiting != null && waiting == oid) {
+                returnConfirmWaiting.remove(uuid);
+                timeoutBox[0].cancel();
+                Player pl = Bukkit.getPlayer(uuid);
+                if (pl != null && pl.isOnline()) {
+                    pl.sendMessage("§7退货退款申请已超时取消");
                 }
             }
-        }.runTaskLater(plugin, RETURN_CONFIRM_TIMEOUT);
+        }, 20L, 20L);
     }
 
     /**

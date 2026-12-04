@@ -4,6 +4,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.scheduler.BukkitTask;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -622,20 +623,20 @@ public class TwoFactorManager {
         p.sendMessage("§7  请在 §e30秒 §7内聊天输入: §fconfirm");
         p.sendMessage("§c  输入其它任何内容或超时 = 取消解绑（动态码保持有效）");
 
-        // 30 秒超时自动取消
-        new BukkitRunnable() {
-            @Override
-            public void run() {
-                Long d = removeConfirmUntil.get(uuid);
-                if (d != null && d == deadline) {
-                    removeConfirmUntil.remove(uuid);
-                    Player pl = Bukkit.getPlayer(uuid);
-                    if (pl != null && pl.isOnline()) {
-                        pl.sendMessage("§7[2FA] 解绑确认已超时，操作取消");
-                    }
+        // 30 秒超时自动取消（★ 墙钟 deadline + 轮询：tick 快慢不干涉窗口时长）
+        // holder 数组绕开 javac「lambda 自引用被声明变量」DA 限制
+        final BukkitTask[] timeoutBox = new BukkitTask[1];
+        timeoutBox[0] = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            Long d = removeConfirmUntil.get(uuid);
+            if (d != null && d == deadline) {
+                removeConfirmUntil.remove(uuid);
+                timeoutBox[0].cancel();
+                Player pl = Bukkit.getPlayer(uuid);
+                if (pl != null && pl.isOnline()) {
+                    pl.sendMessage("§7[2FA] 解绑确认已超时，操作取消");
                 }
             }
-        }.runTaskLater(plugin, REMOVE_WINDOW_MS / 50L);
+        }, 20L, 20L);
     }
 
     /** onChat 调用：该玩家是否处于解绑确认窗口 */
@@ -757,15 +758,17 @@ public class TwoFactorManager {
             return;
         }
 
-        BukkitRunnable task = new BukkitRunnable() {
-            @Override
-            public void run() {
-                executeForceRemove(key, target);
-            }
-        };
-        int taskId = task.runTaskLater(plugin, FORCE_COOLDOWN_MS / 50L).getTaskId();
-        forcePending.put(key, new ForcePending(
-                System.currentTimeMillis() + FORCE_COOLDOWN_MS, taskId));
+        // ★ 墙钟 deadline + 轮询：tick 快慢不干涉冷静期时长（旧 runTaskLater 按 tick 计数，
+        //   1 tick/秒服务器上 30 秒会拖成 15 分钟）
+        final long deadline = System.currentTimeMillis() + FORCE_COOLDOWN_MS;
+        // holder 数组绕开 javac「lambda 自引用被声明变量」DA 限制
+        final BukkitTask[] taskBox = new BukkitTask[1];
+        taskBox[0] = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            if (System.currentTimeMillis() < deadline) return;
+            taskBox[0].cancel();
+            executeForceRemove(key, target);
+        }, 20L, 20L);
+        forcePending.put(key, new ForcePending(deadline, taskBox[0].getTaskId()));
 
         sender.sendMessage("§e§l[2FA] §e已进入 30 秒冷静期：将强制解除玩家 " + target + " 的二次验证");
         sender.sendMessage("§7  到期后自动执行（冷静期内不销毁任何数据）");

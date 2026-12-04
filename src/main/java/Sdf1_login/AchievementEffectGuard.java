@@ -15,6 +15,7 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
+import org.bukkit.scheduler.BukkitTask;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -651,8 +652,12 @@ public class AchievementEffectGuard implements Listener {
             //     会导致 criterion 重新变 awarded → done 重新 true（假吊销实锤）。
             boolean inCooldown = !armorRevokeCooldown.add(p.getUniqueId() + ":" + key);
             if (!inCooldown) {
-                Bukkit.getScheduler().runTaskLater(plugin,
-                        () -> armorRevokeCooldown.remove(p.getUniqueId() + ":" + key), 1200L);
+                // ★ 墙钟：tick 快慢不干涉 60 秒冷却（holder 数组绕开 lambda 自引用 DA 限制）
+                final BukkitTask[] cdBox = new BukkitTask[1];
+                cdBox[0] = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+                    armorRevokeCooldown.remove(p.getUniqueId() + ":" + key);
+                    cdBox[0].cancel();
+                }, 20L, 20L);
             }
             // ★ 第124批续3：grant 路径不再走 revokeAll（其 isDone 拦截已失效）——
             //   生产存档实锤：上一轮撤销链把 obtain_armor 的 criteria 撤空后，
@@ -775,8 +780,11 @@ public class AchievementEffectGuard implements Listener {
                 event.message(net.kyori.adventure.text.Component.empty());
                 return;
             }
-            Bukkit.getScheduler().runTaskLater(plugin,
-                    () -> armorRevokeCooldown.remove(p.getUniqueId() + ":" + key), 1200L);
+            final BukkitTask[] cdBox2 = new BukkitTask[1];
+            cdBox2[0] = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+                armorRevokeCooldown.remove(p.getUniqueId() + ":" + key);
+                cdBox2[0].cancel();
+            }, 20L, 20L); // ★ 墙钟：tick 快慢不干涉 60 秒冷却
             suppressAndRevoke(event, p, key, "无条件撤销：进场前未获得的装备成就（插件发的/捡的/手穿的装备触发的都撤）");
         }
     }

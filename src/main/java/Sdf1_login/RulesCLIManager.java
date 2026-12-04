@@ -190,10 +190,18 @@ public class RulesCLIManager implements Listener {
 
     private void restartCliTimer(Player p) {
         cancelCliTimer(p);
-        BukkitTask task = Bukkit.getScheduler().runTaskLater(plugin,
-                () -> { cliActive.remove(p.getName()); cancelCliTimer(p); },
-                CLI_TIMEOUT_MS / 50L);
-        cliTimer.put(p.getUniqueId(), task);
+        // ★ 12-04 计时修复：CLI_TIMEOUT_MS / 50L 是 tick 计数（1 tick/秒时 15 秒
+        //   超时拉长成 12.5 分钟）。改为读系统真实时间截止点 + 轮询检查。
+        final long deadline = System.currentTimeMillis() + CLI_TIMEOUT_MS;
+        // holder 数组绕开 javac「lambda 自引用被声明变量」DA 限制
+        final BukkitTask[] taskBox = new BukkitTask[1];
+        taskBox[0] = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            if (System.currentTimeMillis() < deadline) return; // 未到点
+            if (cliTimer.remove(p.getUniqueId()) != null) taskBox[0].cancel();
+            cliActive.remove(p.getName());
+            cancelCliTimer(p);
+        }, 20L, 20L); // 每秒轮询
+        cliTimer.put(p.getUniqueId(), taskBox[0]);
     }
 
     private void cancelCliTimer(Player p) {

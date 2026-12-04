@@ -299,7 +299,12 @@ public class GarbageManager implements Listener {
                 updateBossBars(remain);
             }
         };
-        cleanupTask.runTaskTimer(plugin, 20L, 20L);
+        // ★ 12-04 计时修复（用户实测 tick 调整 → 清理时机失真）：周期 20 tick 在
+        //   1 tick/秒服务器上 = 20 秒才检查一次。改为 5 tick（正常 0.25 秒轮询，
+        //   1 tick/秒时 5 秒内照样触发）——清理判定 remainSeconds() 全程读系统真实
+        //   时间（roundStartMs + interval - now），「下次清理时间」广播也读系统时间，
+        //   tick 快慢只影响轮询粒度，不影响时长准确性。
+        cleanupTask.runTaskTimer(plugin, 5L, 5L);
     }
 
     /**

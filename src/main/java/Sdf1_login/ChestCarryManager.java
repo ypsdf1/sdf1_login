@@ -22,6 +22,7 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.scheduler.BukkitTask;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -67,8 +68,8 @@ public class ChestCarryManager implements Listener {
     private static final long WINDOW_TICKS = 40L;
     private static final long WINDOW_MS = 2000L;
 
-    /** 接管后该位置的掉落抑制时长（tick）：setDropItems 之外的第二道保险 */
-    private static final long DROP_SUPPRESS_TICKS = 60L;
+    /** 接管后该位置的掉落抑制时长（毫秒）：setDropItems 之外的第二道保险 */
+    private static final long DROP_SUPPRESS_MS = 3_000L;
 
     /** PDC key 的小包装（避免与 block data 的 Chest 类名混淆的命名负担） */
     private static final class NamespacedKeyRef {
@@ -929,11 +930,17 @@ public class ChestCarryManager implements Listener {
         return n.equals("CHEST") || (n.endsWith("_CHEST") && !n.equals("ENDER_CHEST"));
     }
 
-    /** 登记一个待抑制掉落的位置（tick 后自动放行，避免误伤其它掉落） */
+    /** 登记一个待抑制掉落的位置（3 秒后自动放行，避免误伤其它掉落） */
     private void markSuppressDrop(Location loc) {
         suppressDrops.add(loc);
-        plugin.getServer().getScheduler().runTaskLater(plugin,
-                () -> suppressDrops.remove(loc), DROP_SUPPRESS_TICKS);
+        // ★ 墙钟 deadline + 轮询：tick 快慢不干涉 3 秒抑制窗口
+        final long deadline = System.currentTimeMillis() + DROP_SUPPRESS_MS;
+        // holder 数组绕开 javac「lambda 自引用被声明变量」DA 限制
+        final BukkitTask[] tBox = new BukkitTask[1];
+        tBox[0] = plugin.getServer().getScheduler().runTaskTimer(plugin, () -> {
+            if (System.currentTimeMillis() < deadline) return;
+            if (suppressDrops.remove(loc)) tBox[0].cancel();
+        }, 20L, 20L);
     }
 
     /**
