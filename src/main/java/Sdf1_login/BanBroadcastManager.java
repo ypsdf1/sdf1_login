@@ -612,11 +612,18 @@ public class BanBroadcastManager implements Listener {
             delaySec = minInterval + (span > 0 ? rnd.nextInt(span + 1) : 0);
             lastDelaySec = delaySec;
         }
-        long delayTicks = Math.max(20L, delaySec * 20L);
+        // ★ 12-04 三轮修复（用户实测「间隔变成好几倍」根因）：runTaskLater 按 tick 计数
+        //   —— 1 tick/秒的服务器上 delaySec*20 tick = delaySec*20 秒，100~350 秒的
+        //   播报间隔被拉成 200~7000 秒。改为墙钟 deadline + 短周期轮询：
+        //   tick 快慢只影响轮询粒度，不影响间隔时长（同领地/垃圾站/PVP 的统一口径）。
+        final long deadline = System.currentTimeMillis() + delaySec * 1000L;
+        final BukkitRunnable[] box = new BukkitRunnable[1];
         timerRunning = true;
-        new BukkitRunnable() {
+        box[0] = new BukkitRunnable() {
             @Override
             public void run() {
+                if (System.currentTimeMillis() < deadline) return;
+                box[0].cancel();
                 timerRunning = false;
                 if (!plugin.isEnabled()) return;
                 // ★ 服务器没人就停机：全员下线是定时器的两个停止条件之一（另一个是关服），
@@ -636,7 +643,8 @@ public class BanBroadcastManager implements Listener {
                 }
                 scheduleNext();
             }
-        }.runTaskLater(plugin, delayTicks);
+        };
+        box[0].runTaskTimer(plugin, 20L, 20L);
     }
 
     // ==================== 播报 ====================

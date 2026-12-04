@@ -8070,6 +8070,12 @@ public class WebManager {
                                 + "&secret=" + secret;
                         String response = doGet(url);
                         if (response == null) return;
+                        // ★ 12-04 三轮修复（终态刷屏根因）：回调竞态 ——
+                        //   多轮 run() 在 dead 置位前各自提交了 HTTP 请求（每 2 秒一轮，
+                        //   HTTP 响应慢于轮询周期时必然重叠），这些迟到回调若不检查 dead，
+                        //   会在 verified/failed/expired 终态之后继续打日志刷屏。
+                        //   终态后一律丢弃响应，与 run() 顶部死旗守卫形成双保险。
+                        if (dead[0]) return;
                         // ★ fail-closed：非JSON / 结构不符 一律视为"无效响应"，绝不判为通过
                         com.google.gson.JsonObject json;
                         try {

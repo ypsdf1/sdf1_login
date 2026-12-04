@@ -78,6 +78,15 @@ public class GarbageManager implements Listener {
     private int lastSpamSec = -1;
 
     /**
+     * ★ 12-04 三轮修复：上次绘制血条的秒值。
+     *   轮询周期 5 tick：20 tps 下 0.25 秒一轮，每轮都重绘 boss bar = 每秒 4 次
+     *   刷屏（用户二轮反馈「调快以后一秒动好几下」）；1 tps 下 5 秒才刷一次
+     *   又太卡（「进度条半天动一下」）。改为秒值变化才重绘 ——
+     *   任何 tps 下血条都恰好「1 秒动一下」。
+     */
+    private int lastBossSec = -1;
+
+    /**
      * ★ 第30批：顶部血条（玩家 UUID → BossBar）
      */
     private final Map<UUID, BossBar> bossBars = new HashMap<>();
@@ -302,12 +311,18 @@ public class GarbageManager implements Listener {
                     roundStartMs = 0L;
                     announcedMask = 0;
                     lastSpamSec = -1; // ★ 12-04：倒计时广播去重状态复位
+                    lastBossSec = -1; // ★ 12-04：血条去重状态复位（新一轮从满格重绘）
                     return;
                 }
                 // ★ 第30批：顶部血条常驻倒计时（软提醒）
                 // ★ 第32批：血条只受 垃圾站_启用 控制，与启发式开关解耦
                 // ★ 第34批：remain 取自墙钟唯一时间源，与广播/抢救打印同源
-                updateBossBars(remain);
+                // ★ 12-04 三轮修复：血条按秒去重（lastBossSec）—— 秒值不变不重绘，
+                //   任何 tps 下都恰好「1 秒动一下」，不再随轮询周期快慢而刷屏/卡顿
+                if (remain != lastBossSec) {
+                    lastBossSec = remain;
+                    updateBossBars(remain);
+                }
             }
         };
         // ★ 12-04 计时修复（用户实测 tick 调整 → 清理时机失真）：周期 20 tick 在
