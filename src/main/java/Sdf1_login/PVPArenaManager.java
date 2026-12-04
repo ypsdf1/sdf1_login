@@ -700,11 +700,11 @@ public class PVPArenaManager implements Listener {
         //   (vanilla 移除 spawn chunks 概念，调用为纯 no-op)，保留注释仅供追溯。
     }
 
-    // ★ 插件语义"和平模式"：PVP 世界难度继承主世界（原生和平会强制回血+不消耗饱食度，
-    //   杀敌极困难），由本任务每 tick 实时剔除玩家周边 32 格内的敌对生物，达到和平效果。
-    //   周期必须 1 tick：苦力怕引信 30 tick（1.5 秒），2 秒周期足够它引爆，残血玩家危险。
-    //   日志静默：成功不吭声；只有抛异常才 severe 报哪里出了问题。
-    //   复用 AreaProtection 的 HOSTILE_TYPES 判定口径（isHostile 私有，此处独立维护同一份词表）。
+        // ★ 插件语义"和平模式"：PVP 世界难度继承主世界（原生和平会强制回血+不消耗饱食度，
+        //   杀敌极困难），由本任务每 tick 剔除玩家周边 30×30（±15 格）内的敌对生物，达到和平效果。
+        //   周期必须 1 tick：苦力怕引信 30 tick（1.5 秒），2 秒周期足够它引爆，残血玩家危险。
+        //   日志静默：成功不吭声；只有抛异常才 severe 报哪里出了问题。
+        //   复用 AreaProtection 的 HOSTILE_TYPES 判定口径（isHostile 私有，此处独立维护同一份词表）。
     private static final Set<String> PVP_HOSTILE_TYPES = new HashSet<>(Arrays.asList(
             "ZOMBIE", "ZOMBIE_VILLAGER", "HUSK", "DROWNED",
             "SKELETON", "STRAY", "BOGGED", "WITHER_SKELETON",
@@ -767,14 +767,19 @@ public class PVPArenaManager implements Listener {
     private void startPeacefulMobCleanupTask() {
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             try {
-                World w = Bukkit.getWorld(pvpWorldName);
-                if (w == null || w.getPlayers().isEmpty()) return;
-                final double RADIUS = 32.0;
-                for (Player p : w.getPlayers()) {
-                    for (Entity ent : w.getNearbyEntities(p.getLocation(), RADIUS, RADIUS, RADIUS)) {
-                        if (shouldRemoveForPeaceful(w, ent)) {
-                            ent.remove();
-                            pvpNeutralHitPending.remove(ent); // 问题①：清掉标记，避免残留
+                // ★ 12-04 修复：和平清理覆盖【所有 PVP 世界】（公共竞技场 pvp_arena* +
+                //   私人房 pvp_private_*）——此前只扫 pvpWorldName（公共竞技场），
+                //   私人房世界从未进入扫描范围 → 私人房和平模式完全失效（用户实测）。
+                //   现按 isPVPWorld 口径遍历全部已加载世界，与进/离场判定同源。
+                for (World w : Bukkit.getWorlds()) {
+                    if (!isPVPWorld(w) || w.getPlayers().isEmpty()) continue;
+                    // ★ 12-04：半径 30×30（±15 格，以玩家自身为中心），用户口径
+                    for (Player p : w.getPlayers()) {
+                        for (Entity ent : w.getNearbyEntities(p.getLocation(), 15.0, 15.0, 15.0)) {
+                            if (shouldRemoveForPeaceful(w, ent)) {
+                                ent.remove();
+                                pvpNeutralHitPending.remove(ent); // 问题①：清掉标记，避免残留
+                            }
                         }
                     }
                 }
@@ -1938,6 +1943,20 @@ public class PVPArenaManager implements Listener {
 
         plugin.getLogger().info("[PVP] 玩家 " + playerName + " 离开PVP竞技场"
                 + (isDisconnect ? "（断线）" : ""));
+
+        // ★ 12-04 修复（用户实测：直开房 block=true 仍不能破坏方块）：
+        //   全局自定义旗标（noBuildGlobal/bareHandsGlobal/customModeOwner 等）此前只在
+        //   世界删除（deletePVPWorld→resetMatchLock）时重置——私人房离场后保留 5 分钟
+        //   不删图（等其他人 /tpahere 加入），期间上一局的「破坏方块=禁止」泄漏到下一局：
+        //   生产实锤 16:21 私人房 block=false → noBuildGlobal=true → 16:24 公开房
+        //   block=true 仍被全局拦截（配置明明=是）。
+        //   现：所有 PVP 世界都无人时立即重置本局状态（世界删不删是另一套逻辑，
+        //   私人房 5 分钟保留不受影响）；房内还有人的局绝不重置（那局还在打）。
+        boolean anyPvpWorldAlive = false;
+        for (World w : Bukkit.getWorlds()) {
+            if (isPVPWorld(w) && !w.getPlayers().isEmpty()) { anyPvpWorldAlive = true; break; }
+        }
+        if (!anyPvpWorldAlive) resetMatchLock();
 
         // 注：世界"无人即删"的判定已统一移至 onPlayerChangedWorld / onPlayerQuit 中、
         //     在玩家【实际离开世界后】再调用 scheduleWorldDeletionIfEmpty()，
@@ -3927,6 +3946,9 @@ public class PVPArenaManager implements Listener {
             // ★ 第121批续16：房间类型=私人 → 路由到 joinPrivateArena（独立世界 + 5分钟清场 + /tpahere 邀请）
             //   cfg 已在上方写入 customCfg 与 customModeOwner 认定，自定义模式在私人房也生效。
             if (cfg.roomType == PVPCustomModeManager.RoomType.PRIVATE) {
+                // ★ 12-04：直开私人房前先解散保留期内的旧房（私人房离场后保留 5 分钟，
+                //   期间再跑直开命令会被「请勿重复创建」挡死——用户实测 bug）。
+                dissolvePrivateRoomForRecreate(player.getName());
                 joinPrivateArena(player);
                 return;
             }
@@ -5006,6 +5028,19 @@ public class PVPArenaManager implements Listener {
     /** 创建私人房间世界（与公共竞技场同口径：真实自然地形+无结构+固化出生点） */
     private World createPrivateWorld(String wName) {
         return createPrivateWorld(wName, null);
+    }
+
+    /**
+     * ★ 12-04：直开私人房前清理保留期内的旧房。
+     * 私人房离场后保留 5 分钟（等 /tpahere 邀请），期间房主再跑直开命令会被
+     * 「你已创建私人房间，请勿重复创建」挡死（用户实测 bug）——直开语义就是开新房，
+     * 先解散旧房（房内其他人遣返回出生点）再让 joinPrivateArena 建新世界。
+     */
+    public void dissolvePrivateRoomForRecreate(String ownerName) {
+        if (!privateRooms.containsKey(ownerName)) return; // 无旧房，无需处理
+        plugin.getLogger().info("[PVP私人房间] 直开新房：房主 " + ownerName
+                + " 保留期内仍有旧房，先解散旧房再开新房");
+        dissolvePrivateRoom(ownerName, ownerName); // excludeName=房主本人（他马上进新房，不发遣返消息）
     }
 
     /** 2026-12-04：seed 非 null=指定种子（地形确定）；null=随机 */
