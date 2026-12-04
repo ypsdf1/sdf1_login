@@ -1718,8 +1718,9 @@ public class CustomScreenManager implements Listener {
         int pos = lower.indexOf("```json");
         while (pos >= 0) {
             int j = pos + 7;
-            while (j < content.length() && Character.isWhitespace(content.charAt(j))) j++;
-            if (j >= content.length() || content.charAt(j) == '\n' || content.charAt(j) == '\r') {
+            // ★ 只跳空格/tab（不能跳 \r\n——换行被吃光就没法确认围栏行结束，探针实测此 bug）
+            while (j < content.length() && (content.charAt(j) == ' ' || content.charAt(j) == '\t')) j++;
+            if (j < content.length() && (content.charAt(j) == '\n' || content.charAt(j) == '\r')) {
                 return pos;
             }
             pos = lower.indexOf("```json", pos + 7);
