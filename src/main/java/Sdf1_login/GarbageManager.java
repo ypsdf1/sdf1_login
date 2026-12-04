@@ -71,6 +71,13 @@ public class GarbageManager implements Listener {
     private int announcedMask = 0;
 
     /**
+     * ★ 12-04 二轮修复：上次广播过「§cX...」倒计时的秒值。
+     *   轮询周期 5 tick（0.25 秒）时 remain 不变也每轮都广播 → 刷屏
+     *   （用户截图：每秒 6+ 行「垃圾站 4/3/2/1」）。改为秒值变化才播。
+     */
+    private int lastSpamSec = -1;
+
+    /**
      * ★ 第30批：顶部血条（玩家 UUID → BossBar）
      */
     private final Map<UUID, BossBar> bossBars = new HashMap<>();
@@ -284,13 +291,17 @@ public class GarbageManager implements Listener {
                         if (!enabled) return;   // 本轮已被热停 → 不再往下跑
                     }
                 }
-                if (remain <= 5 && remain > 0)
+                // ★ 12-04 二轮修复：秒值变化才广播（此前每轮询都播 → 5 tick 轮询下刷屏）
+                if (remain <= 5 && remain > 0 && remain != lastSpamSec) {
+                    lastSpamSec = remain;
                     broadcast("§e§l[垃圾站] §c" + remain + "§f...");
+                }
                 if (remain == 0) {
                     doCleanup();
                     // ★ 第34批：新一轮开始 —— 清墙钟起点与节点位图
                     roundStartMs = 0L;
                     announcedMask = 0;
+                    lastSpamSec = -1; // ★ 12-04：倒计时广播去重状态复位
                     return;
                 }
                 // ★ 第30批：顶部血条常驻倒计时（软提醒）

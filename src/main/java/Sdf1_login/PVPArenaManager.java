@@ -299,7 +299,7 @@ public class PVPArenaManager implements Listener {
         //   仅 OFF 模式生效；FREE/ON 交还原版，不误伤。范围仅 PVP 世界。
         Bukkit.getScheduler().runTaskTimer(plugin, this::enforceShieldConfiscationScan, 20L, 20L);
 
-        // ★ 插件语义"和平模式"：剔除 PVP 世界玩家周边的敌对生物（每 2 秒），
+        // ★ 插件语义"和平模式"：剔除 PVP 世界玩家周边的敌对生物（墙钟 1 秒 1 次），
         //   代替原生 Difficulty.PEACEFUL（原生和平会强制回血+不消耗饱食度，杀敌困难）。
         startPeacefulMobCleanupTask();
     }
@@ -689,7 +689,7 @@ public class PVPArenaManager implements Listener {
         // ★ 难度继承主世界（2026-11-10 用户要求）：PVP 世界难度跟随主世界，
         //   不再硬编码 NORMAL。主世界若为 PEACEFUL 则落 NORMAL ——
         //   原生和平会强制回血+不消耗饱食度，杀敌极困难；
-        //   "和平效果"由下方 startPeacefulMobCleanupTask 每 tick 剔除敌对生物实现。
+        //   "和平效果"由下方 startPeacefulMobCleanupTask 墙钟 1 秒 1 次剔除敌对生物实现。
         World main = Bukkit.getWorlds().isEmpty() ? null : Bukkit.getWorlds().get(0);
         Difficulty inherited = main != null ? main.getDifficulty() : Difficulty.NORMAL;
         w.setDifficulty(inherited == Difficulty.PEACEFUL ? Difficulty.NORMAL : inherited);
@@ -701,8 +701,7 @@ public class PVPArenaManager implements Listener {
     }
 
         // ★ 插件语义"和平模式"：PVP 世界难度继承主世界（原生和平会强制回血+不消耗饱食度，
-        //   杀敌极困难），由本任务每 tick 剔除玩家周边 30×30（±15 格）内的敌对生物，达到和平效果。
-        //   周期必须 1 tick：苦力怕引信 30 tick（1.5 秒），2 秒周期足够它引爆，残血玩家危险。
+        //   杀敌极困难），由本任务墙钟 1 秒 1 次剔除玩家周边 50×50（±25 格）内敌对生物。
         //   日志静默：成功不吭声；只有抛异常才 severe 报哪里出了问题。
         //   复用 AreaProtection 的 HOSTILE_TYPES 判定口径（isHostile 私有，此处独立维护同一份词表）。
     private static final Set<String> PVP_HOSTILE_TYPES = new HashSet<>(Arrays.asList(
@@ -765,7 +764,14 @@ public class PVPArenaManager implements Listener {
     }
 
     private void startPeacefulMobCleanupTask() {
+        // ★ 12-04 二轮修复（用户实测私人房「约 2 秒一次」）：旧 1L,1L 按 tick 计数——
+        //   tick 速率非恒定时扫描间隔漂移。统一墙钟口径：轮询 20 tick（20tps 时 1 秒），
+        //   到点判定 elapsed >= 1000ms 才真正扫描，tick 快慢不干涉「1 秒 1 次」。
+        final long[] lastSweepMs = {0L};
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            long now = System.currentTimeMillis();
+            if (now - lastSweepMs[0] < 1000L) return; // 未到 1 秒
+            lastSweepMs[0] = now;
             try {
                 // ★ 12-04 修复：和平清理覆盖【所有 PVP 世界】（公共竞技场 pvp_arena* +
                 //   私人房 pvp_private_*）——此前只扫 pvpWorldName（公共竞技场），
@@ -773,9 +779,9 @@ public class PVPArenaManager implements Listener {
                 //   现按 isPVPWorld 口径遍历全部已加载世界，与进/离场判定同源。
                 for (World w : Bukkit.getWorlds()) {
                     if (!isPVPWorld(w) || w.getPlayers().isEmpty()) continue;
-                    // ★ 12-04：半径 30×30（±15 格，以玩家自身为中心），用户口径
+                    // ★ 12-04 二轮：半径 50×50（±25 格，以玩家自身为中心），用户口径
                     for (Player p : w.getPlayers()) {
-                        for (Entity ent : w.getNearbyEntities(p.getLocation(), 15.0, 15.0, 15.0)) {
+                        for (Entity ent : w.getNearbyEntities(p.getLocation(), 25.0, 25.0, 25.0)) {
                             if (shouldRemoveForPeaceful(w, ent)) {
                                 ent.remove();
                                 pvpNeutralHitPending.remove(ent); // 问题①：清掉标记，避免残留
@@ -793,7 +799,7 @@ public class PVPArenaManager implements Listener {
                 Entity e2 = it.next();
                 if (e2 == null || e2.isDead()) it.remove();
             }
-        }, 1L, 1L);
+        }, 20L, 20L);
     }
 
     /**
@@ -2238,7 +2244,7 @@ public class PVPArenaManager implements Listener {
     /**
      * ★ 第123批再续11g 问题①：玩家命中中立生物（转敌对）即时标待清。
      * 修复铁傀儡懒作为：getTargetEntity 对铁傀儡不可靠，玩家打中立生物命中即标记，
-     * 下一 tick 清理任务（startPeacefulMobCleanupTask 每 tick 扫）直接 remove。
+     * 下一 tick 清理任务（startPeacefulMobCleanupTask 墙钟 1 秒 1 次扫）直接 remove。
      * 驯服狼（isTamed）不标（它不会威胁 PVP）；纯敌对生物本就被无条件清，无需标。
      */
     @EventHandler

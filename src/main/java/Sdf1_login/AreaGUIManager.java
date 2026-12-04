@@ -1050,8 +1050,10 @@ public class AreaGUIManager implements Listener {
             } else if (raw == 33) {
                 // ★ 领地改名
                 p.closeInventory();
-                areaProtect.pendingEffectInput.put(p.getUniqueId(),
-                        new String[]{landName, "rename_land"});
+                // ★ 12-04：走 setPendingEffectInput（内部挂 10 秒墙钟超时），
+                //   此前裸 put 无超时——玩家开着改名窗口永久占用输入状态
+                areaProtect.setPendingEffectInput(p.getUniqueId(),
+                        landName, "rename_land", 1);
                 p.sendMessage(AreaCLIManager.header("领地改名: " + landName));
                 long[] cooldownInfo = areaProtect.getRenameCooldown(p);
                 if (cooldownInfo != null) {

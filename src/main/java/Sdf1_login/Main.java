@@ -10365,8 +10365,8 @@ public class Main extends JavaPlugin
             if (isJoinCmd && args.length >= 2
                     && (a1.equalsIgnoreCase("custom") || a1.equalsIgnoreCase("c"))) {
                 // ★ 2026-12-04 单指令直开（不经 CLI 菜单）：/pvp join custom --start=true --seed=1 --tool=true ...
-                //   仅 --start=true 免确认直开（pvp.md「--start(直接开始)」）；其余旗标作为菜单初始配置预填，
-                //   仍弹 CLI 二次确认（玩家可在菜单里再调整）。
+                //   仅 --start（裸）或 --start=true 免确认直开（12-04 口径：--start=false 不免确认）；
+                //   其余旗标作为菜单初始配置预填，仍弹 CLI 二次确认（玩家可在菜单里再调整）。
                 //   房间类型用 --type= 旗标（public/private 或 公开/私人），不加=公开房；参数不分前后顺序。
                 PVPCustomModeManager.CustomConfig quick = null;
                 boolean startFlag = false;
@@ -10377,7 +10377,14 @@ public class Main extends JavaPlugin
                         applyPvpFlag(quick, a);
                         String bare = a.toLowerCase();
                         while (bare.startsWith("-")) bare = bare.substring(1);
-                        if (bare.startsWith("start")) startFlag = true; // --start / --start=true 均免确认
+                        // ★ 12-04 二轮修复（用户实测 --start=false 也免确认）：
+                        //   仅 --start（裸）或 --start=true 免确认；--start=false 不免确认，
+                        //   旗标照常预填进 CLI 菜单走二次确认。
+                        if (bare.equals("start")) startFlag = true;
+                        else if (bare.startsWith("start=")) {
+                            String v = bare.substring(6);
+                            if (v.isEmpty() || "true".equals(v) || "是".equals(v)) startFlag = true;
+                        }
                     }
                 }
                 if (startFlag) {

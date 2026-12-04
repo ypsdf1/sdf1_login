@@ -110,6 +110,9 @@ public class AreaProtection implements Listener {
     private final Map<java.util.UUID, String> pendingAddMemberInput = new ConcurrentHashMap<>();
     // ★ 效果管理待处理输入：UUID → [landName, inputType]
     public final Map<java.util.UUID, String[]> pendingEffectInput = new ConcurrentHashMap<>();
+    // ★ 12-04：效果输入超时任务表：UUID → BukkitTask（重开面板先掐旧任务，防超时堆叠）
+    private final Map<java.util.UUID, org.bukkit.scheduler.BukkitTask> effectInputTimeoutTasks =
+            new ConcurrentHashMap<>();
     // ★ 违禁品没收暂存（2026-10-11 违禁品管理面板）：UUID → (领地名 → 被没收物品)
     //   玩家进入领地被没收时暂存；退出领地时若 returnOnLeave=true 则归还，否则清空（不退）
     public final Map<java.util.UUID, java.util.Map<String, java.util.List<org.bukkit.inventory.ItemStack>>> confiscatedStore
@@ -120,6 +123,9 @@ public class AreaProtection implements Listener {
             new NamespacedKey("sdf1_login", "conf_batch");
     // ★ 过户领地待输入新所有者：UUID → [landName]
     public final Map<java.util.UUID, String[]> pendingTransferInput = new ConcurrentHashMap<>();
+    // ★ 12-04：过户输入超时任务表（同效果输入口径：墙钟 10 秒 + 防堆叠）
+    private final Map<java.util.UUID, org.bukkit.scheduler.BukkitTask> transferInputTimeoutTasks =
+            new ConcurrentHashMap<>();
     // ★ 用户组配置编辑待输入：UUID → [groupName, field("price"|"maxlands"|"priority")]
     public final Map<java.util.UUID, String[]> pendingGroupEditInput = new ConcurrentHashMap<>();
     // ★ 领地改名冷却：UUID → 改名时间戳列表（自然滚动窗口，1小时限5次）
@@ -10269,7 +10275,8 @@ public class AreaProtection implements Listener {
                     return true;
                 }
                 // 记录待输入状态
-                pendingTransferInput.put(p.getUniqueId(), new String[]{areaName});
+                // ★ 12-04：挂 10 秒墙钟超时（此前裸 put 无超时）
+                armTransferInputTimeout(p.getUniqueId(), areaName);
                 p.sendMessage("§e请在聊天栏输入新所有者名称（输入 §c取消§e）");
                 p.sendMessage("§7§l───────────────────────────────");
                 return true;
@@ -12225,10 +12232,24 @@ public class AreaProtection implements Listener {
      * ★ 2026-12-02：等待输入统一挂 10 秒超时（用户要求：10 秒内无输入或输入取消/cancel 则退出监听）。
      *   超时自动清空 pendingEffectInput 并提示玩家，避免开着面板挂机占用输入状态；
      *   玩家正常输入时 handleEffectInput 已 remove，超时任务发现 data==null 直接跳过，不会误伤。
+     * ★ 12-04 计时修复（用户实测「10 秒窗口变成 1 秒」）：
+     *   ① 旧实现 runTaskLater(200L) 按 tick 计数——服务器 tick 速率非恒定 20/s 时长失真，
+     *      且旧任务不取消：连续开多个面板时旧超时任务会提前把新窗口打死（堆叠 bug，
+     *      表现就是「窗口变成 1 秒」）。改为墙钟 deadline + 轮询（tick 快慢不干涉时长），
+     *      重开面板先掐旧任务（防堆叠）。
      */
+    private static final long EFFECT_INPUT_WINDOW_MS = 10_000L;
     private void armEffectInputTimeout(java.util.UUID uuid, String landName, String inputType, int subPage) {
+        // 防堆叠：掐掉该玩家上一个未触发的超时任务（连续开面板场景）
+        org.bukkit.scheduler.BukkitTask oldTask = effectInputTimeoutTasks.remove(uuid);
+        if (oldTask != null) oldTask.cancel();
         pendingEffectInput.put(uuid, new String[]{landName, inputType, String.valueOf(subPage)});
-        org.bukkit.Bukkit.getScheduler().runTaskLater(plugin, () -> {
+        final long deadline = System.currentTimeMillis() + EFFECT_INPUT_WINDOW_MS;
+        final org.bukkit.scheduler.BukkitTask[] box = new org.bukkit.scheduler.BukkitTask[1];
+        box[0] = org.bukkit.Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            if (System.currentTimeMillis() < deadline) return; // 未到点
+            if (effectInputTimeoutTasks.remove(uuid) != box[0]) return; // 已被新任务替换/取消
+            box[0].cancel();
             String[] data = pendingEffectInput.remove(uuid);
             if (data == null) return; // 玩家已正常输入并处理完毕
             org.bukkit.entity.Player pp = org.bukkit.Bukkit.getPlayer(uuid);
@@ -12241,7 +12262,32 @@ public class AreaProtection implements Listener {
                 plugin.areaCLIManager.showLandManage(pp, data[0], 1);
             }
             // 其他类型（清效果/增益等）超时静默退出，玩家重新打开面板即可
-        }, 200L); // 200 ticks = 10 秒
+        }, 20L, 20L); // 每 1 秒轮询（判定全交给 deadline，tick 快慢不干涉时长）
+        effectInputTimeoutTasks.put(uuid, box[0]);
+    }
+
+    /**
+     * ★ 12-04：过户输入窗口挂 10 秒墙钟超时（此前过户裸 put 无任何超时——
+     *   玩家开着过户窗口永久占用输入状态，输入取消/超时都不退出监听）。
+     *   口径与效果输入一致：deadline 真实时间 + 轮询 + 防堆叠。
+     */
+    private void armTransferInputTimeout(java.util.UUID uuid, String areaName) {
+        org.bukkit.scheduler.BukkitTask oldTask = transferInputTimeoutTasks.remove(uuid);
+        if (oldTask != null) oldTask.cancel();
+        pendingTransferInput.put(uuid, new String[]{areaName});
+        final long deadline = System.currentTimeMillis() + EFFECT_INPUT_WINDOW_MS;
+        final org.bukkit.scheduler.BukkitTask[] box = new org.bukkit.scheduler.BukkitTask[1];
+        box[0] = org.bukkit.Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            if (System.currentTimeMillis() < deadline) return; // 未到点
+            if (transferInputTimeoutTasks.remove(uuid) != box[0]) return;
+            box[0].cancel();
+            pendingTransferInput.remove(uuid);
+            org.bukkit.entity.Player pp = org.bukkit.Bukkit.getPlayer(uuid);
+            if (pp != null && pp.isOnline()) {
+                pp.sendMessage(Component.text("§e§l[输入超时] §f10 秒无输入或已取消，退出过户输入监听"));
+            }
+        }, 20L, 20L);
+        transferInputTimeoutTasks.put(uuid, box[0]);
     }
 
     /**
@@ -12282,6 +12328,7 @@ public class AreaProtection implements Listener {
             String effName = message.trim();
             if (effName.isEmpty()) {
                 p.sendMessage("§c§l[添加清除效果] §f效果名不能为空");
+                armEffectInputTimeout(p, landName, inputType, subPage);
                 return true;
             }
             // ★ 验证效果名是否有效
@@ -12291,6 +12338,7 @@ public class AreaProtection implements Listener {
                 p.sendMessage("§7支持的中文名: 缓慢、挖掘疲劳、瞬间伤害、反胃、失明、饥饿、虚弱、中毒、凋零、飘浮、霉运、黑暗、蓄风、盘丝、渗浆、寄生");
                 p.sendMessage("§7中性: 不祥之兆、袭击之兆、试炼之兆");
                 p.sendMessage("§7正面: 迅捷、急迫、力量、瞬间治疗、跳跃提升、生命恢复、抗性提升、抗火、水下呼吸、隐身、夜视、发光、生命提升、伤害吸收、饱和、幸运、村庄英雄、缓降、潮涌能量、海豚的恩惠");
+                armEffectInputTimeout(p, landName, inputType, subPage);
                 return true;
             }
             if (!land.clearEffects.contains(effName)) {
@@ -12305,6 +12353,7 @@ public class AreaProtection implements Listener {
             String[] parts = message.trim().split("\\s+");
             if (parts.length < 1) {
                 p.sendMessage("§c§l[添加增益效果] §f请输入: 效果名 [等级] [秒数]");
+                armEffectInputTimeout(p, landName, inputType, subPage);
                 return true;
             }
             String effName = parts[0].trim();
@@ -12315,6 +12364,7 @@ public class AreaProtection implements Listener {
                 if (parts.length >= 3) effDur = Integer.parseInt(parts[2]);
             } catch (NumberFormatException ignored) {
                 p.sendMessage("§c§l[添加增益效果] §f等级和秒数必须是数字");
+                armEffectInputTimeout(p, landName, inputType, subPage);
                 return true;
             }
             // ★ 验证等级和秒数范围（等级上限按「该效果生存可获取上限 + 用户组配置」，2026-10-04 任务4）
@@ -12323,10 +12373,12 @@ public class AreaProtection implements Listener {
                 p.sendMessage("§c§l[添加增益效果] §f§e" + effName + " §f等级范围: 1~" + maxLvAdd);
                 p.sendMessage("§7上限说明: " + effName + " 生存模式最高可获得 " + getSurvivalMaxLevel(effName) + " 级");
                 p.sendMessage("§7你当前领地可用上限 " + maxLvAdd + " 级（受用户组配置约束）");
+                armEffectInputTimeout(p, landName, inputType, subPage);
                 return true;
             }
             if (effDur < 1 || effDur > 3600) {
                 p.sendMessage("§c§l[添加增益效果] §f持续时间范围: 1~3600秒");
+                armEffectInputTimeout(p, landName, inputType, subPage);
                 return true;
             }
             // ★ 验证效果名是否有效
@@ -12334,13 +12386,15 @@ public class AreaProtection implements Listener {
             if (resolved == null) {
                 p.sendMessage("§c§l[添加增益效果] §f无效的效果名: §e" + effName);
                 p.sendMessage("§7推荐增益: 迅捷、急迫、力量、瞬间治疗、跳跃提升、生命恢复、抗性提升、抗火、水下呼吸、隐身、夜视、发光、生命提升、伤害吸收、饱和、幸运、村庄英雄、缓降、潮涌能量、海豚的恩惠");
+                armEffectInputTimeout(p, landName, inputType, subPage);
                 return true;
             }
             // ★ 检查是否已存在同名增益
             for (String[] existing : land.giveEffects) {
                 if (existing[0].equals(effName)) {
                     p.sendMessage("§e§l[添加增益效果] §f增益 §e" + effName + " §f已存在，先移除旧的再添加");
-                    return true;
+                    armEffectInputTimeout(p, landName, inputType, subPage);
+                return true;
                 }
             }
             // ★ 数量上限（2026-10-04 任务3）：普通玩家 5 个，用户组可覆盖
@@ -12349,6 +12403,7 @@ public class AreaProtection implements Listener {
             if (land.giveEffects.size() + land.badEffects.size() >= maxEffCnt) {
                 p.sendMessage("§c§l[添加增益效果] §f效果已达上限 §e"
                         + maxEffCnt + " §f个（增益+负面合计，按用户组配置），请先移除再添加");
+                armEffectInputTimeout(p, landName, inputType, subPage);
                 return true;
             }
             String[] effRecord = {effName, String.valueOf(effLv), String.valueOf(effDur)};
@@ -12364,6 +12419,7 @@ public class AreaProtection implements Listener {
             try { idx = Integer.parseInt(parts[2]); } catch (Exception e) { return true; }
             if (idx < 1 || idx > land.giveEffects.size()) {
                 p.sendMessage("§c序号超出范围");
+                armEffectInputTimeout(p, landName, inputType, subPage);
                 return true;
             }
             if (message.trim().equalsIgnoreCase("取消")) {
@@ -12376,7 +12432,8 @@ public class AreaProtection implements Listener {
                 int newLevel;
                 try { newLevel = Integer.parseInt(message.trim()); } catch (Exception e) {
                     p.sendMessage("§c请输入有效数字");
-                    return true;
+                    armEffectInputTimeout(p, landName, inputType, subPage);
+                return true;
                 }
                 int maxLvEdit = getEffectLevelCap(eff[0], land.owner);
                 if (newLevel < 1 || newLevel > maxLvEdit) {
@@ -12384,7 +12441,8 @@ public class AreaProtection implements Listener {
                     p.sendMessage("§7上限说明: " + eff[0] + " 生存模式最高可获得 "
                             + getSurvivalMaxLevel(eff[0]) + " 级");
                     p.sendMessage("§7你当前领地可用上限 " + maxLvEdit + " 级（受用户组配置约束）");
-                    return true;
+                    armEffectInputTimeout(p, landName, inputType, subPage);
+                return true;
                 }
                 if (eff.length < 2) { String[] tmp = new String[3]; System.arraycopy(eff, 0, tmp, 0, eff.length); eff = tmp; land.giveEffects.set(idx - 1, eff); }
                 eff[1] = String.valueOf(newLevel);
@@ -12393,9 +12451,11 @@ public class AreaProtection implements Listener {
                 int newDur;
                 try { newDur = Integer.parseInt(message.trim()); } catch (Exception e) {
                     p.sendMessage("§c请输入有效数字");
-                    return true;
+                    armEffectInputTimeout(p, landName, inputType, subPage);
+                return true;
                 }
-                if (newDur < 1 || newDur > 86400) { p.sendMessage("§c时长范围1~86400秒"); return true; }
+                if (newDur < 1 || newDur > 86400) { p.sendMessage("§c时长范围1~86400秒"); armEffectInputTimeout(p, landName, inputType, subPage);
+                return true; }
                 if (eff.length < 3) { String[] tmp = new String[3]; System.arraycopy(eff, 0, tmp, 0, Math.min(eff.length, 3)); eff = tmp; land.giveEffects.set(idx - 1, eff); }
                 eff[2] = String.valueOf(newDur);
                 p.sendMessage("§a§l[编辑增益] §f已将 §e" + eff[0] + " §f时长修改为 " + newDur + "秒");
@@ -12412,6 +12472,7 @@ public class AreaProtection implements Listener {
             try { idx = Integer.parseInt(parts[2]); } catch (Exception e) { return true; }
             if (idx < 1 || idx > land.badEffects.size()) {
                 p.sendMessage("§c序号超出范围");
+                armEffectInputTimeout(p, landName, inputType, subPage);
                 return true;
             }
             if (message.trim().equalsIgnoreCase("取消")) {
@@ -12424,7 +12485,8 @@ public class AreaProtection implements Listener {
                 int newLevel;
                 try { newLevel = Integer.parseInt(message.trim()); } catch (Exception e) {
                     p.sendMessage("§c请输入有效数字");
-                    return true;
+                    armEffectInputTimeout(p, landName, inputType, subPage);
+                return true;
                 }
                 int maxLvEdit = getEffectLevelCap(eff[0], land.owner);
                 if (newLevel < 1 || newLevel > maxLvEdit) {
@@ -12432,7 +12494,8 @@ public class AreaProtection implements Listener {
                     p.sendMessage("§7上限说明: " + eff[0] + " 生存模式最高可获得 "
                             + getSurvivalMaxLevel(eff[0]) + " 级");
                     p.sendMessage("§7你当前领地可用上限 " + maxLvEdit + " 级（受用户组配置约束）");
-                    return true;
+                    armEffectInputTimeout(p, landName, inputType, subPage);
+                return true;
                 }
                 if (eff.length < 2) { String[] tmp = new String[3]; System.arraycopy(eff, 0, tmp, 0, eff.length); eff = tmp; land.badEffects.set(idx - 1, eff); }
                 eff[1] = String.valueOf(newLevel);
@@ -12441,9 +12504,11 @@ public class AreaProtection implements Listener {
                 int newDur;
                 try { newDur = Integer.parseInt(message.trim()); } catch (Exception e) {
                     p.sendMessage("§c请输入有效数字");
-                    return true;
+                    armEffectInputTimeout(p, landName, inputType, subPage);
+                return true;
                 }
-                if (newDur < 1 || newDur > 86400) { p.sendMessage("§c时长范围1~86400秒"); return true; }
+                if (newDur < 1 || newDur > 86400) { p.sendMessage("§c时长范围1~86400秒"); armEffectInputTimeout(p, landName, inputType, subPage);
+                return true; }
                 if (eff.length < 3) { String[] tmp = new String[3]; System.arraycopy(eff, 0, tmp, 0, Math.min(eff.length, 3)); eff = tmp; land.badEffects.set(idx - 1, eff); }
                 eff[2] = String.valueOf(newDur);
                 p.sendMessage("§c§l[编辑负面] §f已将 §e" + eff[0] + " §f时长修改为 " + newDur + "秒");
@@ -12555,6 +12620,7 @@ public class AreaProtection implements Listener {
             p.sendMessage("§c玩家名格式无效：仅允许英文字母、数字和下划线（3-16位）");
             p.sendMessage("§7请重新输入（或输入 §c取消§7）");
             pendingTransferInput.put(p.getUniqueId(), data); // 恢复等待状态
+            armTransferInputTimeout(p.getUniqueId(), data[0]); // ★ 12-04：恢复窗口重新计时（10 秒墙钟）
             return true;
         }
 
