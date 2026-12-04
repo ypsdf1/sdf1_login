@@ -9801,19 +9801,30 @@ public class Main extends JavaPlugin
                 try { cfg.seed = Long.parseLong(val); } catch (NumberFormatException ignored) {}
                 break;
             case "tool": case "装备": cfg.forceEquip = parseFlagBool(val); break;
-            case "iteam": case "道具": cfg.itemsOn = parseFlagBool(val); break;
+            case "iteam": case "item": case "道具": cfg.itemsOn = parseFlagBool(val); break;
             case "block": case "bloack": case "方块": cfg.blockBreakPlace = parseFlagBool(val); break;
             case "air": case "徒手": cfg.bareHands = parseFlagBool(val); break;
             case "kill": case "击杀换装":
-                try { cfg.killsToSwap = Math.max(2, Integer.parseInt(val)); } catch (NumberFormatException ignored) {}
+                // ★ 2026-12-04：false/0/关/否 = 关闭击杀换装（killsToSwap=0，下游 >0 才换装）；
+                //   数字 = 换装阈值（夹 2~64）
+                String kv = val.toLowerCase();
+                if (kv.equals("false") || kv.equals("0") || kv.equals("关") || kv.equals("否")
+                        || kv.equals("off") || kv.equals("no")) {
+                    cfg.killsToSwap = 0;
+                } else {
+                    try { cfg.killsToSwap = Math.max(2, Integer.parseInt(val)); } catch (NumberFormatException ignored) {}
+                }
                 break;
             case "card": case "盾牌":
-                cfg.shieldMode = val.equalsIgnoreCase("on") || val.equalsIgnoreCase("开")
-                        || val.equalsIgnoreCase("true") || val.equalsIgnoreCase("1")
-                        ? PVPCustomModeManager.ShieldMode.ON
-                        : (val.equalsIgnoreCase("free") || val.equalsIgnoreCase("自由")
-                            ? PVPCustomModeManager.ShieldMode.FREE
-                            : PVPCustomModeManager.ShieldMode.OFF);
+                // ★ 2026-12-04：三态显式——true/开/on=强制使用，false/关/off=强制不使用，free/自由=自由
+                String cv = val.toLowerCase();
+                if (cv.equals("true") || cv.equals("1") || cv.equals("on") || cv.equals("开")) {
+                    cfg.shieldMode = PVPCustomModeManager.ShieldMode.ON;
+                } else if (cv.equals("free") || cv.equals("自由")) {
+                    cfg.shieldMode = PVPCustomModeManager.ShieldMode.FREE;
+                } else {
+                    cfg.shieldMode = PVPCustomModeManager.ShieldMode.OFF;
+                }
                 break;
             case "start": case "直接开始": break; // --start=true 免确认直开（入口已识别）
             case "type": case "房间类型":
@@ -10325,12 +10336,13 @@ public class Main extends JavaPlugin
             }
 
             // ★ PVP自定义模式（pvp.md 第一关）：/pvp join custom|c → CLI 菜单
-            if (args.length > 0
-                    && (args[0].equalsIgnoreCase("join")
-                        || args[0].equalsIgnoreCase("arena"))
-                    && args.length >= 2
-                    && (args[1].equalsIgnoreCase("custom")
-                        || args[1].equalsIgnoreCase("c"))) {
+            // ★ 2026-12-04：args[1] 也剥杠（/pvp join --custom ≡ /pvp join custom）
+            String a1raw = (args.length >= 2) ? args[1] : "";
+            String a1 = dashStrip(a1raw);
+            boolean isJoinCmd = args.length > 0 && (args[0].equalsIgnoreCase("join")
+                    || args[0].equalsIgnoreCase("arena") || args[0].equalsIgnoreCase("j"));
+            if (isJoinCmd && args.length >= 2
+                    && (a1.equalsIgnoreCase("custom") || a1.equalsIgnoreCase("c"))) {
                 // ★ 2026-12-04 单指令直开（不经 CLI 菜单）：/pvp join custom --start=true --seed=1 --tool=true ...
                 //   仅 --start=true 免确认直开（pvp.md「--start(直接开始)」）；其余旗标作为菜单初始配置预填，
                 //   仍弹 CLI 二次确认（玩家可在菜单里再调整）。

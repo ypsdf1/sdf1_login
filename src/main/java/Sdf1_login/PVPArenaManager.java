@@ -2324,7 +2324,9 @@ public class PVPArenaManager implements Listener {
             //   5杀：16箭 + 1搭桥蛋 + 1火焰弹 + 替换全身装备(头盔胸甲裤子靴子)
             //   自定义模式"道具开启=关"时击杀不发任何道具
             int newKills = pvpKills.get(kName);
+            // ★ 2026-12-04：killsToSwap=0（--kill=false 关闭击杀换装）→ 永不换装（MAX_VALUE 让取模永不命中）
             int swapN = customKillsToSwap.getOrDefault(kName, 5);
+            if (swapN <= 0) swapN = Integer.MAX_VALUE;
             int cyclePos = newKills % swapN;
             boolean itemsOn = (cfg == null) || cfg.itemsOn;
 
