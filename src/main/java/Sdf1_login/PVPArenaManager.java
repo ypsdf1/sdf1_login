@@ -1701,13 +1701,18 @@ public class PVPArenaManager implements Listener {
         registerPlayerStats(player);
         equipmentConfirmed.remove(playerName);
 
-        // ★ 第120批：徒手模式（本局全局）→ 不清背包不发装备不弹选装GUI，玩家空手发育
+        // ★ 第120批：徒手模式（本局全局）→ 不发统一PVP装备、不弹选装GUI，玩家空手发育
+        // ★ 12-04 修复：徒手=「空手进场」——仍备份并清空原背包（玩家不带自己装备进场，
+        //   在 PVP 世界捡材料自己造），此前直接 return 连背包都不清（用户实测：
+        //   直开房徒手模式没清背包，玩家自带全套钻石进场，违背「徒手」语义）。
         if (bareHandsGlobal || bareHandsPlayers.contains(playerName)) {
             bareHandsPlayers.add(playerName);
+            backupInventory(player, isPrivateRoomWorld(player.getWorld().getName()));
+            clearInventory(player);
             equipmentConfirmed.add(playerName);
             cancelKickTimeout(playerName);
-            player.sendMessage("§e[PVP] 徒手模式：不带任何装备，靠玩家自己发育");
-            plugin.getLogger().info("[PVP] 玩家 " + playerName + " 徒手模式：跳过选装GUI与发装备");
+            player.sendMessage("§e[PVP] 徒手模式：已清空背包空手进场，不发统一装备，靠自己发育");
+            plugin.getLogger().info("[PVP] 玩家 " + playerName + " 徒手模式：已备份清空背包，空手进场（跳过选装GUI与发装备）");
             return;
         }
 
