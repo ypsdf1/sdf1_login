@@ -10469,6 +10469,11 @@ public class Main extends JavaPlugin
             // ★ 第125批：/pvp room start|s 开局 | remove|rm <玩家|--all|*> [--force|f] [!例外...] | accept|deny
             if (args.length >= 2 && dashStrip(args[0]).equalsIgnoreCase("room")) {
                 String roomSub = dashStrip(args[1]).toLowerCase();
+                // ★ 第125批订正2：/pvp room <3位房码> = 凭房码加入房间（等价 /pvp join room <房码>）
+                if (roomSub.matches("\\d{3}")) {
+                    pvPArenaManager.joinRoomByCode(p, args[1]);
+                    return true;
+                }
                 if (roomSub.equals("start") || roomSub.equals("s")) {
                     pvPArenaManager.startRoom(p);
                     return true;
