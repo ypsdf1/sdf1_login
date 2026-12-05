@@ -10345,6 +10345,12 @@ public class Main extends JavaPlugin
                 }
                 args[0] = a0;
             }
+            // ★ 第125批简写归一（pvp.md 简写表）：le→leave、t→test（其余简写在各分发点 equalsIgnoreCase 覆盖）
+            if (args.length > 0) {
+                String a0l = args[0].toLowerCase();
+                if (a0l.equals("le")) args[0] = "leave";
+                else if (a0l.equals("t")) args[0] = "test";
+            }
 
             // PVP练习测试场：/pvp test 打开设置面板（强制选装追踪）
             if (args.length > 0 && args[0].equalsIgnoreCase("test")) {
@@ -10444,6 +10450,74 @@ public class Main extends JavaPlugin
             // PVP竞技场命令（由pvpManager统一处理）
             if (args.length > 0 && args[0].equalsIgnoreCase("arena")) {
                 return pvpManager.onCommand(p, args);
+            }
+
+            // ★ 第125批：room 房间模式（pvp.md 2.1）——队长 /pvp join room [model] [type] 开房，
+            //   队员 /pvp join room [code] 凭房码加入；简写 j join / d default / c custom 生效。
+            if (args.length >= 2 && (args[0].equalsIgnoreCase("join")
+                    || args[0].equalsIgnoreCase("j") || args[0].equalsIgnoreCase("arena"))
+                    && dashStrip(args[1]).equalsIgnoreCase("room")) {
+                if (args.length >= 3 && args[2].matches("\\d{3}")) {
+                    pvPArenaManager.joinRoomByCode(p, args[2]);
+                } else {
+                    String model = args.length >= 3 ? dashStrip(args[2]) : "default";
+                    pvPArenaManager.joinRoomAsCaptain(p, model);
+                }
+                return true;
+            }
+
+            // ★ 第125批：/pvp room start|s 开局 | remove|rm <玩家|--all|*> [--force|f] [!例外...] | accept|deny
+            if (args.length >= 2 && dashStrip(args[0]).equalsIgnoreCase("room")) {
+                String roomSub = dashStrip(args[1]).toLowerCase();
+                if (roomSub.equals("start") || roomSub.equals("s")) {
+                    pvPArenaManager.startRoom(p);
+                    return true;
+                }
+                if (roomSub.equals("accept")) {
+                    pvPArenaManager.handleRoomRemovalResponse(p, true);
+                    return true;
+                }
+                if (roomSub.equals("deny")) {
+                    pvPArenaManager.handleRoomRemovalResponse(p, false);
+                    return true;
+                }
+                if (roomSub.equals("remove") || roomSub.equals("rm")) {
+                    // 目标=首个非旗标参数（--all/* = 全队协商）；--force|f = 强制；!开头 = 例外名单
+                    List<String> targets = new ArrayList<>();
+                    List<String> exceptions = new ArrayList<>();
+                    boolean force = false;
+                    for (int i = 2; i < args.length; i++) {
+                        String a = dashStrip(args[i]);
+                        if (a.equals("--force") || a.equalsIgnoreCase("force")
+                                || a.equalsIgnoreCase("f")) {
+                            force = true;
+                        } else if (a.startsWith("!")) {
+                            exceptions.add(a.substring(1));
+                        } else {
+                            targets.add(a);
+                        }
+                    }
+                    if (targets.isEmpty()) {
+                        p.sendMessage("§c用法: /pvp room remove <玩家|--all|*> [--force] [!例外玩家...]");
+                        return true;
+                    }
+                    pvPArenaManager.removeRoomMember(p, targets, force, exceptions);
+                    return true;
+                }
+                p.sendMessage("§c用法: /pvp room start | /pvp room remove <玩家|--all|*> "
+                        + "[--force] [!例外...] | /pvp room accept|deny");
+                return true;
+            }
+
+            // ★ 第125批：/pvp give <玩家> → 转让队长（room 语境）；/pvp --version|v → 查看房间模型配置
+            if (args.length >= 2 && dashStrip(args[0]).equalsIgnoreCase("give")) {
+                pvPArenaManager.giveRoom(p, dashStrip(args[1]));
+                return true;
+            }
+            if (args.length >= 1 && (args[0].equalsIgnoreCase("version")
+                    || args[0].equalsIgnoreCase("v"))) {
+                pvPArenaManager.roomVersion(p);
+                return true;
             }
 
             return pvpManager.onCommand(p, args);
@@ -13239,10 +13313,11 @@ public class Main extends JavaPlugin
             while (sub0.startsWith("-")) sub0 = sub0.substring(1);
             if (args.length == 1) {
                 return pvpTabDashed(Arrays.asList(
-                        "join", "arena", "j", "custom", "c", "password", "ps",
+                        "join", "arena", "j", "custom", "c", "password", "ps", "room",
                         "create", "stats", "list", "delete",
                         "tool", "on", "off", "tempban",
-                        "leave", "exit", "test", "equip",
+                        "leave", "le", "exit", "test", "equip",
+                        "give", "version", "v",
                         "adjust", "see"), args[0]);
             }
             // 各级 args 里的子命令也可能带杠（/pvp join --custom）：统一剥杠再比对
@@ -13251,7 +13326,7 @@ public class Main extends JavaPlugin
                     || sub0.equals("j"))) {
                 return pvpTabDashed(Arrays.asList(
                         "custom", "c", "default", "d", "private", "pre",
-                        "public", "pub", "password", "ps"), args[1]);
+                        "public", "pub", "password", "ps", "room"), args[1]);
             }
             // ★ 第123批问题1：/pvp join custom <房间类型>（传参即定初始类型，默认公开）
             if (args.length == 3 && (sub0.equals("join") || sub0.equals("arena")
@@ -13275,6 +13350,28 @@ public class Main extends JavaPlugin
                 if (args.length == 4) {
                     return pvpTabDashed(Arrays.asList("default", "d", "custom", "c"), args[3]);
                 }
+            }
+            // ★ 第125批：/pvp room <子命令> 补全（start|s / remove|rm / accept / deny）
+            if (sub0.equals("room") && args.length == 2) {
+                return pvpTabDashed(Arrays.asList(
+                        "start", "s", "remove", "rm", "accept", "deny"), args[1]);
+            }
+            // /pvp room remove <目标>：--all/* 全队协商；!开头=例外名单
+            if (sub0.equals("room") && args.length >= 3
+                    && (dashStrip(args[1]).equalsIgnoreCase("remove")
+                        || dashStrip(args[1]).equalsIgnoreCase("rm"))) {
+                if (args.length == 3) {
+                    return pvpTabDashed(Arrays.asList("--all", "*", "!玩家名"), args[2]);
+                }
+                if (args.length == 4 && dashStrip(args[2]).startsWith("!")) {
+                    return pvpTabDashed(Arrays.asList("--force", "f"), args[3]);
+                }
+            }
+            // ★ 第125批：/pvp give <玩家> → 在线玩家名补全
+            if (sub0.equals("give") && args.length == 2) {
+                List<String> online = new ArrayList<>();
+                for (Player op : Bukkit.getOnlinePlayers()) online.add(op.getName());
+                return filterTab(online, args[1]);
             }
             // /pvp custom <子命令>：菜单按钮命令的补全
             if (sub0.equals("custom") || sub0.equals("c")) {
@@ -13331,11 +13428,14 @@ public class Main extends JavaPlugin
                 }
                 return filterTab(regions, args[1]);
             }
-            // /pvp leave|exit|test|equip|adjust see —— 观赛模式
-            if (args.length == 2 && (sub0.equals("leave") || sub0.equals("exit")
+            // /pvp leave|le|exit|test|equip|adjust see|room —— 观赛/房间离场
+            if (args.length == 2 && (sub0.equals("leave") || sub0.equals("le") || sub0.equals("exit")
                     || sub0.equals("test") || sub0.equals("equip") || sub0.equals("adjust"))) {
                 if ("see".startsWith(args[1].toLowerCase())) {
                     list.add("see");
+                }
+                if ("room".startsWith(args[1].toLowerCase())) {
+                    list.add("room");
                 }
                 return list;
             }

@@ -1215,9 +1215,10 @@ public class PVPManager implements Listener {
                     plugin.getPVPArenaManager().handleSeeCommand(p, "enter");
                     return true;
                 }
-                // ★ 第122批 /pvp join password [password] (model) → 私人陪练模式
+                // ★ 第122批 /pvp join password|ps [password] (model) → 私人陪练模式
                 //   生成3位数字房间码，后续玩家 /pvp join [code] [password] 加入（pvp.md 第二板块）
-                if (args.length >= 2 && args[1].equalsIgnoreCase("password")) {
+                if (args.length >= 2 && (args[1].equalsIgnoreCase("password")
+                        || args[1].equalsIgnoreCase("ps"))) {
                     String pwd = args.length >= 3 ? args[2] : "";
                     String model = args.length >= 4 ? args[3] : "default";
                     plugin.getPVPArenaManager()
@@ -1305,6 +1306,27 @@ public class PVPManager implements Listener {
                 if (args.length >= 2 && args[1].equalsIgnoreCase("see")) {
                     plugin.getPVPArenaManager().handleSeeCommand(p, "exit");
                     return true;
+                }
+                // ★ 第125批：/pvp leave room [--force|f] → 队长开局前离场（空房解散/有人抽签继任队长；
+                //   --force 强制解散房间后退场）。简写 le room 同样生效（args[0] 已被 Main 剥杠）。
+                if (args.length >= 2) {
+                    String a1 = args[1];
+                    while (a1.startsWith("--")) a1 = a1.substring(2);
+                    while (a1.startsWith("-")) a1 = a1.substring(1);
+                    if (a1.equalsIgnoreCase("room")) {
+                        boolean force = false;
+                        if (args.length >= 3) {
+                            String a2 = args[2].toLowerCase();
+                            force = a2.equals("--force") || a2.equals("-force")
+                                    || a2.equals("force") || a2.equals("f");
+                        }
+                        if (force) {
+                            plugin.getPVPArenaManager().leaveRoomForce(p);
+                        } else {
+                            plugin.getPVPArenaManager().leaveRoom(p);
+                        }
+                        return true;
+                    }
                 }
                 plugin.leavePVP(p);
                 return true;

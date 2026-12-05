@@ -401,6 +401,12 @@ public class PVPCustomModeManager {
             plugin.getPVPArenaManager().createPasswordRoom(p, pwd, cfg);
             return;
         }
+        // ★ 第125批：room 挂接模式 → /pvp join room custom 先开菜单，菜单完成后建房间
+        String roomCap = plugin.getPVPArenaManager().consumeRoomPendingCaptain(name);
+        if (roomCap != null) {
+            plugin.getPVPArenaManager().createRoom(p, cfg);
+            return;
+        }
         plugin.getPVPArenaManager().joinArena(p, cfg);
     }
 
