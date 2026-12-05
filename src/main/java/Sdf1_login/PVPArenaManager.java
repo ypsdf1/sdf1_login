@@ -1948,6 +1948,9 @@ public class PVPArenaManager implements Listener {
                 }
             } else if (!room.started && room.members.isEmpty()) {
                 dissolveRoom(room, null);
+            } else if (room.started && room.members.isEmpty()) {
+                // ★ 开局后全员离场 → 清房间登记（世界本身由空场删除逻辑处理）
+                dissolveRoom(room, null);
             }
         }
 
@@ -4960,7 +4963,7 @@ public class PVPArenaManager implements Listener {
         createRoom(owner, null);
     }
 
-    /** 第125批：真正创建 room 房间（default 直接调用；custom 由菜单 start 回调）。 */
+    /** 第125批订正：真正登记 room 房间（default 直接调用；custom 由菜单 start 回调）。 */
     public void createRoom(Player owner, PVPCustomModeManager.CustomConfig cfg) {
         String name = owner.getName();
         for (RoomInfo r : roomByCode.values()) {
@@ -4971,64 +4974,56 @@ public class PVPArenaManager implements Listener {
         }
         String worldName = "pvp_room_" + name;
         PVPCustomModeManager.CustomConfig useCfg = (cfg != null) ? cfg : defaultRoomConfig();
-        // 兜底：磁盘残留同名世界先清掉
-        File folder = resolveWorldFolder(worldName);
-        if (folder != null && folder.exists()) moveWorldToTrash(folder);
-        owner.sendMessage("§a§l正在生成房间，请稍候...");
-        final Player fOwner = owner;
-        final String fWorld = worldName;
-        Bukkit.getScheduler().runTask(plugin, () -> {
-            if (!fOwner.isOnline()) return;
-            World w = createPrivateWorld(fWorld, useCfg.seed);
-            if (w == null) {
-                fOwner.sendMessage("§c§l[PVP] 房间创建失败，请联系管理员");
-                return;
-            }
-            String code;
-            do { code = String.valueOf(100 + new java.util.Random().nextInt(900)); }
-            while (roomByCode.containsKey(code));
-            RoomInfo room = new RoomInfo(code, fWorld, name,
-                    (cfg != null) ? "custom" : "default", useCfg);
-            roomByCode.put(code, room);
-            roomByWorld.put(fWorld, room);
-            // 5 分钟未开局 → 自动解散（墙钟 deadline + 短周期轮询，tick 快慢不干涉时长）
-            final long deadline = System.currentTimeMillis() + ROOM_TIMEOUT_MS;
-            final RoomInfo fRoom = room;
-            final BukkitTask[] tBox = new BukkitTask[1];
-            tBox[0] = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-                if (System.currentTimeMillis() < deadline) return; // 未到点，继续等
-                if (roomByWorld.get(fWorld) == fRoom) tBox[0].cancel();
-                if (roomByWorld.get(fWorld) != fRoom) return;     // 已解散
-                plugin.getLogger().info("[PVP房间] " + fWorld + " 创建5分钟未开局，自动解散");
-                dissolveRoom(fRoom, null);
-            }, 20L, 20L);
-            room.timeoutTask = tBox[0];
-            fOwner.sendMessage("§a§l[PVP房间] 房间已创建: 房码 §e" + code
-                    + " §7（队员用 /pvp join room " + code + " 加入）");
-            fOwner.sendMessage("§7队员到齐后输入 §b/pvp room start §7开始游戏；5分钟内未开始将自动解散");
-            fOwner.teleport(w.getSpawnLocation());
-        });
+        String code;
+        do { code = String.valueOf(100 + new java.util.Random().nextInt(900)); }
+        while (roomByCode.containsKey(code));
+        RoomInfo room = new RoomInfo(code, worldName, name,
+                (cfg != null) ? "custom" : "default", useCfg);
+        roomByCode.put(code, room);
+        roomByWorld.put(worldName, room);
+        roomByPlayer.put(name, room);
+        room.members.add(name);
+        // 5 分钟未开局 → 自动解散（墙钟 deadline + 短周期轮询，tick 快慢不干涉时长）
+        final long deadline = System.currentTimeMillis() + ROOM_TIMEOUT_MS;
+        final RoomInfo fRoom = room;
+        final BukkitTask[] tBox = new BukkitTask[1];
+        tBox[0] = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            if (System.currentTimeMillis() < deadline) return; // 未到点，继续等
+            if (roomByWorld.get(fRoom.worldName) == fRoom) tBox[0].cancel();
+            if (roomByWorld.get(fRoom.worldName) != fRoom) return;     // 已解散
+            plugin.getLogger().info("[PVP房间] " + fRoom.worldName + " 创建5分钟未开局，自动解散");
+            dissolveRoom(fRoom, null);
+        }, 20L, 20L);
+        room.timeoutTask = tBox[0];
+        owner.sendMessage("§a§l[PVP房间] 房间已登记: 房码 §e" + code
+                + " §7（队员用 /pvp join room " + code + " 加入）");
+        owner.sendMessage("§7队员到齐后输入 §b/pvp room start §7开始游戏——届时才创建地图"
+                + "并把全体队员一起传送过去（5分钟内未开始将自动解散）");
     }
 
-    /** 第125批：队员 `/pvp join room [code]` —— 凭3位房码加入房间等待开局。 */
+    /** 第125批订正：队员 `/pvp join room [code]` —— 凭3位房码登记加入房间，等待开局（不传送）。 */
     public void joinRoomByCode(Player player, String code) {
         RoomInfo room = roomByCode.get(code);
         if (room == null) {
             player.sendMessage("§c房码不存在: " + code);
             return;
         }
-        World w = Bukkit.getWorld(room.worldName);
-        if (w == null) {
-            player.sendMessage("§c房间已解散（世界不存在）");
+        String name = player.getName();
+        if (room.members.contains(name)) {
+            player.sendMessage("§e你已在房间 " + code + " 中");
             return;
         }
-        player.teleport(w.getSpawnLocation());
-        player.sendMessage("§a§l[PVP房间] 已加入房间 " + code + "，等待队长开始游戏");
-        plugin.getLogger().info("[PVP房间] " + player.getName() + " 凭房码 " + code
-                + " 加入 " + room.worldName);
+        room.members.add(name);
+        roomByPlayer.put(name, room);
+        player.sendMessage("§a§l[PVP房间] 已登记加入房间 " + code + "，等待队长开始游戏");
+        plugin.getLogger().info("[PVP房间] " + name + " 登记加入房间 " + code
+                + "（房码 " + code + "，尚未开局）");
     }
 
-    /** 第125批：队长 `/pvp room start` —— 开局：全员进入标准PVP流程（选装GUI/发装备）。 */
+    /**
+     * 第125批订正：队长 `/pvp room start` —— 此时才创建世界，把全体队员一起传送过去，
+     * 落地即触发标准进入流程（清背包/计分板/选装GUI）。
+     */
     public void startRoom(Player p) {
         RoomInfo room = roomForPlayer(p);
         if (room == null) { p.sendMessage("§e你不在任何房间中"); return; }
@@ -5041,16 +5036,29 @@ public class PVPArenaManager implements Listener {
             if (customModeOwner == null) customModeOwner = room.captain;
             for (String m : room.members) customCfg.put(m, room.cfg);
         }
-        for (String m : new ArrayList<>(room.members)) {
-            roomWaiting.remove(m);
-            Player mp = Bukkit.getPlayerExact(m);
-            if (mp != null && mp.isOnline() && mp.getWorld().getName().equals(room.worldName)) {
-                onPlayerEnterPVPWorld(mp);
+        // ★ 全员登记 roomByPlayer（开局后离场钩子按它判定房间归属）
+        roomByPlayer.put(room.captain, room);
+        for (String m : room.members) roomByPlayer.put(m, room);
+        p.sendMessage("§a§l[PVP房间] 正在创建地图并传送全体队员，请稍候...");
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            World w = Bukkit.getWorld(room.worldName);
+            if (w == null) {
+                w = createPrivateWorld(room.worldName, room.cfg.seed);
+                if (w == null) {
+                    p.sendMessage("§c§l[PVP] 地图创建失败，请联系管理员");
+                    return;
+                }
             }
-        }
-        p.sendMessage("§a§l[PVP房间] 游戏开始！");
-        plugin.getLogger().info("[PVP房间] 队长 " + p.getName() + " 开始房间 " + room.code
-                + "，成员: " + room.members);
+            for (String m : new ArrayList<>(room.members)) {
+                roomWaiting.remove(m);
+                Player mp = Bukkit.getPlayerExact(m);
+                if (mp != null && mp.isOnline()) {
+                    mp.teleport(w.getSpawnLocation()); // 触发 onPlayerEnterPVPWorld 标准流程
+                }
+            }
+            plugin.getLogger().info("[PVP房间] 队长 " + p.getName() + " 开始房间 " + room.code
+                    + "，成员: " + room.members);
+        });
     }
 
     /**
@@ -5132,17 +5140,19 @@ public class PVPArenaManager implements Listener {
         captain.sendMessage("§7已向 " + target + " 发起协商离队，等待其应答");
     }
 
-    /** 请离房间成员（协商同意/强制）——走标准离场流程还原背包 */
+    /** 请离房间成员（协商同意/强制）——开局后走标准离场流程还原背包；未开局仅移出名单（人本就在主世界） */
     private void kickRoomMember(RoomInfo room, String target, String byCaptain, boolean forced) {
         room.members.remove(target);
         room.removalRequests.remove(target);
         roomByPlayer.remove(target);
         roomWaiting.remove(target);
-        Player tp = Bukkit.getPlayerExact(target);
-        if (tp != null && tp.isOnline()) {
-            tp.sendMessage("§c§l[PVP房间] " + (forced ? "已被队长强制请离" : "你已同意离队")
-                    + "，遣返回出生点");
-            leaveArena(tp);
+        if (room.started) {
+            Player tp = Bukkit.getPlayerExact(target);
+            if (tp != null && tp.isOnline()) {
+                tp.sendMessage("§c§l[PVP房间] " + (forced ? "已被队长强制请离" : "你已同意离队")
+                        + "，遣返回出生点");
+                leaveArena(tp);
+            }
         }
         plugin.getLogger().info("[PVP房间] " + target + " 离开房间 " + room.code
                 + "（队长 " + byCaptain + (forced ? "，强制" : "，协商") + "）");
