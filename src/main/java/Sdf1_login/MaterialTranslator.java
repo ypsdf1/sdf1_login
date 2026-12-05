@@ -327,7 +327,7 @@ public class MaterialTranslator {
                 if (firstQuote >= 0) {
                     int endQuote = body.indexOf("\"", firstQuote + 3);
                     if (endQuote > firstQuote) {
-                        return body.substring(firstQuote + 3, endQuote);
+                        return decodeUnicodeEscapes(body.substring(firstQuote + 3, endQuote));
                     }
                 }
             }
@@ -515,7 +515,9 @@ public class MaterialTranslator {
 
     /**
      * 简单JSON字段解析（单层）
-     * 从 {"key":"value"} 中提取 value
+     * 从 {"key":"value"} 中提取 value，并解码 Unicode 转义序列（backslash-u-4位hex）。
+     * ★ 第125批：翻译API返回内容含 JSON/XML 等编程格式时，这些格式被 Unicode
+     *   编码（如 backslash-u-0022 → 双引号），原样返回会导致显示乱码。须解码还原。
      */
     private static String parseJsonField(String json, String field) {
         try {
@@ -533,10 +535,58 @@ public class MaterialTranslator {
             int quoteEnd = json.indexOf('"', quoteStart + 1);
             if (quoteEnd < 0) return null;
 
-            return json.substring(quoteStart + 1, quoteEnd);
+            return decodeUnicodeEscapes(json.substring(quoteStart + 1, quoteEnd));
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * 解码 JSON Unicode 转义序列（backslash-u-4位hex → 原字符）。
+     * 同时处理常见 JSON 转义：\n \r \t \" \\ \/ \b \f。
+     * ★ 第125批：翻译API返回内容含 JSON/XML 等编程格式时被 Unicode 编码，
+     *   不解码则聊天里显示 backslash-u-0022 backslash-u-002f 等乱码。
+     */
+    private static String decodeUnicodeEscapes(String s) {
+        if (s == null) return null;
+        if (s.indexOf('\\') < 0) return s;   // 无转义直接返回
+        StringBuilder sb = new StringBuilder(s.length());
+        int i = 0;
+        while (i < s.length()) {
+            char c = s.charAt(i);
+            if (c == '\\' && i + 1 < s.length()) {
+                char next = s.charAt(i + 1);
+                switch (next) {
+                    case 'u':
+                        // backslash-u-4位hex → 原字符
+                        if (i + 5 < s.length()) {
+                            String hex = s.substring(i + 2, i + 6);
+                            try {
+                                sb.append((char) Integer.parseInt(hex, 16));
+                                i += 6;
+                                continue;
+                            } catch (NumberFormatException ignored) { }
+                        }
+                        sb.append(c);
+                        break;
+                    case 'n': sb.append('\n'); i += 2; continue;
+                    case 'r': sb.append('\r'); i += 2; continue;
+                    case 't': sb.append('\t'); i += 2; continue;
+                    case 'b': sb.append('\b'); i += 2; continue;
+                    case 'f': sb.append('\f'); i += 2; continue;
+                    case '"': sb.append('"'); i += 2; continue;
+                    case '\\': sb.append('\\'); i += 2; continue;
+                    case '/': sb.append('/'); i += 2; continue;
+                    default:
+                        sb.append(c);
+                        break;
+                }
+            } else {
+                sb.append(c);
+            }
+            i++;
+        }
+        return sb.toString();
     }
 
     /**
