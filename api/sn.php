@@ -840,22 +840,21 @@ function snCustodyEval($db, $row, $player) {
     $lt = isset($row['loc_type']) ? (string)$row['loc_type'] : '';
     $lp = isset($row['loc_player']) ? (string)$row['loc_player'] : '';
 
-    // ① 在本人身上：登记位置 + 手持快照（每 10~30 秒上报）双重佐证
-    $inBody = ($lt === 'player' && $lp !== ''
-               && strcasecmp($lp, $player) === 0);
-    if (!$inBody) {
-        try {
-            $h = $db->prepare("SELECT holder FROM web_sn_held WHERE sn=:sn");
-            $h->bindValue(':sn', $row['sn'], SQLITE3_TEXT);
-            $hr = $h->execute();
-            if ($x = $hr->fetchArray(SQLITE3_ASSOC)) {
-                $holder = (string)$x['holder'];
-                if ($holder !== '' && strcasecmp($holder, $player) === 0) {
-                    $inBody = true;
-                }
+    // ① 在本人身上：只信 web_sn_held 实时手持表（Java 每 10~30 秒上报），
+    //   不再信 loc_type/loc_player——数据库位置可能滞后（实物已搬走但登记未更新），
+    //   导致 PHP 侧误判「仍在自身管控内」→ 脱离管控时长算不出 → 注销条件永远 0。
+    $inBody = false;
+    try {
+        $h = $db->prepare("SELECT holder FROM web_sn_held WHERE sn=:sn");
+        $h->bindValue(':sn', $row['sn'], SQLITE3_TEXT);
+        $hr = $h->execute();
+        if ($x = $hr->fetchArray(SQLITE3_ASSOC)) {
+            $holder = (string)$x['holder'];
+            if ($holder !== '' && strcasecmp($holder, $player) === 0) {
+                $inBody = true;
             }
-        } catch (\Throwable $e) {}
-    }
+        }
+    } catch (\Throwable $e) {}
 
     // ② 在本人领地的箱子里：own_chest 由 Java 写入；为防同步延迟，坐标现算兜底
     //   （web_area_lands 与游戏服 area_lands 双向同步，判定规则与 Java getArea 一致）
@@ -898,6 +897,10 @@ function snCustodyEval($db, $row, $player) {
     // ③ 脱离自身管控时长（秒；detached_at=0 表示此刻仍在自身管控内）
     $det = isset($row['detached_at']) ? (int)$row['detached_at'] : 0;
     if ($det <= 0) $det = isset($row['last_seen']) ? (int)$row['last_seen'] : 0;
+    // ★ 兜底：detached_at 和 last_seen 都为 0（存量数据/同步延迟）时，
+    //   用 issue_time 作为脱离起始——至少能算出「自签发以来」的时长，
+    //   避免脱离管控时长永远 0 → 注销条件永远不达标。
+    if ($det <= 0) $det = isset($row['issue_time']) ? (int)$row['issue_time'] : 0;
     $since = ($inBody || $inOwnChest) ? 0 : $det;
     $held = $since > 0 ? max(0, snNow() - $since) : 0;
     $detachedOk = (!$inBody && !$inOwnChest) && $since > 0 && $held > 43200;
