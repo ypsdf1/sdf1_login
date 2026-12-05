@@ -4881,6 +4881,8 @@ public class PVPArenaManager implements Listener {
     private final Map<String, RoomInfo> roomByPlayer = new ConcurrentHashMap<>();
     /** custom 模型挂起：/pvp join room custom 先开菜单，菜单点[开始游戏]后由 PVPCustomModeManager.start() 回调 createRoom */
     private String roomPendingCaptain = null;
+    /** 第125批订正6：队长邀请（/pvp welcome <玩家>）——待应答入房邀请（玩家名 → 房间） */
+    private final Map<String, RoomInfo> roomInvites = new ConcurrentHashMap<>();
     /** 等待开局（未开始）的房间成员——等待期间无敌，避免等待期互殴/恶意伤害 */
     private final Set<String> roomWaiting = ConcurrentHashMap.newKeySet();
     /** room 超时：创建成功起 5 分钟内队长必须开始游戏/解散，否则自动解散 */
@@ -5046,6 +5048,74 @@ public class PVPArenaManager implements Listener {
             plugin.getLogger().info("[PVP房间] 队长 " + p.getName() + " 开始房间 " + room.code
                     + "，成员: " + room.members);
         });
+    }
+
+    /**
+     * 第125批订正6：队长 `/pvp welcome|we <玩家>` —— 直接向玩家发起入房邀请。
+     * 玩家用 /pvp room accept/deny 应答：同意 → 自动加入待命状态；不同意 → 保持原样不动。
+     */
+    public void welcomeRoomMember(Player captain, String target) {
+        RoomInfo room = roomForPlayer(captain);
+        if (room == null) { captain.sendMessage("§e你不在任何房间中"); return; }
+        if (!room.captain.equals(captain.getName())) { captain.sendMessage("§c仅队长可邀请玩家"); return; }
+        String t = (target == null) ? "" : target.trim();
+        if (t.isEmpty()) { captain.sendMessage("§c用法: /pvp welcome <玩家名>（简写 /pvp we <玩家名>）"); return; }
+        if (room.members.contains(t)) { captain.sendMessage("§e" + t + " 已在房间 " + room.code + " 中"); return; }
+        if (roomInvites.containsKey(t)) { captain.sendMessage("§e已邀请过 " + t + "，请等其应答"); return; }
+        Player tp = Bukkit.getPlayerExact(t);
+        if (tp == null || !tp.isOnline()) { captain.sendMessage("§c玩家不在线: " + t); return; }
+        roomInvites.put(t, room);
+        tp.sendMessage("§e§l[PVP房间] 队长 " + captain.getName() + " 邀请你加入房间 " + room.code
+                + "：输入 §b/pvp room accept §7同意 或 §b/pvp room deny §7拒绝");
+        captain.sendMessage("§7已向 " + t + " 发起入房邀请，等待其应答");
+        plugin.getLogger().info("[PVP房间] 队长 " + captain.getName() + " 邀请 " + t
+                + " 加入房间 " + room.code + "（待应答）");
+    }
+
+    /**
+     * 第125批订正6：`/pvp room accept|deny` 统一入口——
+     * 先查入房邀请（welcome 发起）：同意 → 自动加入待命；不同意 → 保持原样；
+     * 无邀请则回落原协商离队应答。
+     */
+    public void handleRoomResponse(Player p, boolean accept) {
+        RoomInfo inviteRoom = roomInvites.remove(p.getName());
+        if (inviteRoom != null) {
+            if (roomByWorld.get(inviteRoom.worldName) != inviteRoom) {
+                // 房间已解散，邀请失效
+                p.sendMessage("§c§l[PVP房间] 房间已解散，邀请失效");
+                Player cp = Bukkit.getPlayerExact(inviteRoom.captain);
+                if (cp != null && cp.isOnline()) {
+                    cp.sendMessage("§7你邀请的 " + p.getName() + " 应答时房间已解散");
+                }
+                return;
+            }
+            if (roomByPlayer.containsKey(p.getName())) {
+                p.sendMessage("§e你已在其他房间中，无法加入房间 " + inviteRoom.code);
+                Player cp = Bukkit.getPlayerExact(inviteRoom.captain);
+                if (cp != null && cp.isOnline()) cp.sendMessage("§7" + p.getName() + " 拒绝入房（已在其他房间）");
+                return;
+            }
+            if (accept) {
+                inviteRoom.members.add(p.getName());
+                roomByPlayer.put(p.getName(), inviteRoom);
+                p.sendMessage("§a§l[PVP房间] 已同意加入房间 " + inviteRoom.code
+                        + "，待命中，等待队长开始游戏");
+                Player cp = Bukkit.getPlayerExact(inviteRoom.captain);
+                if (cp != null && cp.isOnline()) {
+                    cp.sendMessage("§a你邀请的" + p.getName() + "已同意，" + p.getName()
+                            + "已加入你的" + inviteRoom.code + "房间。现在你的房间有"
+                            + inviteRoom.members.size() + "人");
+                }
+                plugin.getLogger().info("[PVP房间] " + p.getName() + " 同意邀请加入房间 "
+                        + inviteRoom.code + "（队长 " + inviteRoom.captain + "）");
+            } else {
+                p.sendMessage("§a已拒绝加入房间 " + inviteRoom.code + "，保持原样");
+                Player cp = Bukkit.getPlayerExact(inviteRoom.captain);
+                if (cp != null && cp.isOnline()) cp.sendMessage("§7你邀请的" + p.getName() + "已拒绝你的邀请");
+            }
+            return;
+        }
+        handleRoomRemovalResponse(p, accept);
     }
 
     /**
@@ -5276,6 +5346,7 @@ public class PVPArenaManager implements Listener {
         }
         room.members.clear();
         room.removalRequests.clear();
+        roomInvites.values().removeIf(r -> r == room); // ★ 入房邀请随房间解散一并失效
         for (String m : new ArrayList<>(roomWaiting)) roomWaiting.remove(m);
         if (room.timeoutTask != null) { room.timeoutTask.cancel(); room.timeoutTask = null; }
         World w = Bukkit.getWorld(room.worldName);

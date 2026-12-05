@@ -10479,11 +10479,11 @@ public class Main extends JavaPlugin
                     return true;
                 }
                 if (roomSub.equals("accept")) {
-                    pvPArenaManager.handleRoomRemovalResponse(p, true);
+                    pvPArenaManager.handleRoomResponse(p, true);
                     return true;
                 }
                 if (roomSub.equals("deny")) {
-                    pvPArenaManager.handleRoomRemovalResponse(p, false);
+                    pvPArenaManager.handleRoomResponse(p, false);
                     return true;
                 }
                 if (roomSub.equals("remove") || roomSub.equals("rm")) {
@@ -10511,6 +10511,13 @@ public class Main extends JavaPlugin
                 }
                 p.sendMessage("§c用法: /pvp room start | /pvp room remove <玩家|--all|*> "
                         + "[--force] [!例外...] | /pvp room accept|deny");
+                return true;
+            }
+
+            // ★ 第125批订正6：/pvp welcome|we <玩家> → 队长直接邀请玩家入房（玩家 room accept/deny 应答）
+            if (args.length >= 2 && (dashStrip(args[0]).equalsIgnoreCase("welcome")
+                    || dashStrip(args[0]).equalsIgnoreCase("we"))) {
+                pvPArenaManager.welcomeRoomMember(p, dashStrip(args[1]));
                 return true;
             }
 
@@ -13329,6 +13336,7 @@ public class Main extends JavaPlugin
             if (args.length == 1) {
                 return pvpTabDashed(Arrays.asList(
                         "join", "arena", "j", "custom", "c", "password", "ps", "room",
+                        "welcome", "we",
                         "create", "stats", "list", "delete",
                         "tool", "on", "off", "tempban",
                         "leave", "le", "exit", "test", "equip",
@@ -13381,6 +13389,13 @@ public class Main extends JavaPlugin
                 if (args.length == 4 && dashStrip(args[2]).startsWith("!")) {
                     return pvpTabDashed(Arrays.asList("--force", "f"), args[3]);
                 }
+            }
+            // ★ 第125批订正6：/pvp welcome|we <玩家> → 在线玩家名补全
+            if (args.length == 2 && (dashStrip(args[0]).equalsIgnoreCase("welcome")
+                    || dashStrip(args[0]).equalsIgnoreCase("we"))) {
+                List<String> online = new ArrayList<>();
+                for (Player op : Bukkit.getOnlinePlayers()) online.add(op.getName());
+                return filterTab(online, args[1]);
             }
             // ★ 第125批：/pvp give <玩家> → 在线玩家名补全
             if (sub0.equals("give") && args.length == 2) {
