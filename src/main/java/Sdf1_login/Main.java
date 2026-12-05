@@ -10461,20 +10461,20 @@ public class Main extends JavaPlugin
                     pvPArenaManager.joinRoomByCode(p, args[2]);
                 } else {
                     String model = args.length >= 3 ? dashStrip(args[2]) : "default";
+                    String type = args.length >= 4 ? dashStrip(args[3]) : null;
                     // ★ 第125批订正11：custom + --start=true → 跳过 CLI 直接开房返回房码
                     boolean isCustom = model.equalsIgnoreCase("custom") || model.equalsIgnoreCase("c");
                     boolean startTrue = false;
                     for (int i = 3; i < args.length; i++) {
-                        String a = dashStrip(args[i]);
-                        if (a.equalsIgnoreCase("--start=true") || a.equalsIgnoreCase("--start")
-                                || a.equalsIgnoreCase("-start=true")) {
+                        String a = dashStrip(args[i]); // dashStrip 已剥 -- 前缀
+                        if (a.equalsIgnoreCase("start=true") || a.equalsIgnoreCase("start")) {
                             startTrue = true;
                         }
                     }
                     if (isCustom && startTrue) {
                         pvPArenaManager.createRoom(p, null);
                     } else {
-                        pvPArenaManager.joinRoomAsCaptain(p, model);
+                        pvPArenaManager.joinRoomAsCaptain(p, model, type);
                     }
                 }
                 return true;

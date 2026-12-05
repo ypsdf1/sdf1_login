@@ -4958,11 +4958,12 @@ public class PVPArenaManager implements Listener {
      * model：default/d（默认）或 custom/c（先开自定义 CLI 菜单，配置完成后建房间）。
      * type（公开/私人）：房间语义天然为房码邀请制，仅接受不生效。
      */
-    public void joinRoomAsCaptain(Player owner, String model) {
+    public void joinRoomAsCaptain(Player owner, String model, String type) {
         String name = owner.getName();
+        // ★ 第125批订正12：已是房主的玩家再次 /pvp join room model type → 转换房型
         for (RoomInfo r : roomByCode.values()) {
             if (name.equals(r.captain)) {
-                owner.sendMessage("§c你已是房间队长，请先 /pvp leave room 离场或 /pvp give 转让");
+                convertRoomType(owner, r, model, type);
                 return;
             }
         }
@@ -4975,6 +4976,46 @@ public class PVPArenaManager implements Listener {
             return;
         }
         createRoom(owner, null);
+    }
+
+    /**
+     * 第125批订正12：已是房主的玩家再次 /pvp join room model type → 转换房型。
+     * model: custom/c ↔ default/d 切换；type: public/公开 ↔ private/私人 切换。
+     * 仅转换 model 和 type，其他配置不变。
+     */
+    private void convertRoomType(Player owner, RoomInfo room, String model, String type) {
+        boolean wantCustom = model != null
+                && (model.equalsIgnoreCase("custom") || model.equalsIgnoreCase("c"));
+        boolean isPrivate = type != null
+                && (type.equalsIgnoreCase("private") || type.equalsIgnoreCase("pre")
+                    || type.equalsIgnoreCase("私人") || type.equalsIgnoreCase("私"));
+
+        String oldModel = room.model;
+        if (wantCustom && !"custom".equals(oldModel)) {
+            // default → custom：切换为 custom 模式，保留现有配置作为基础
+            room.model = "custom";
+            if (room.cfg == null) room.cfg = defaultRoomConfig();
+            owner.sendMessage("§a§l[PVP房间] 房间 " + room.code + " 已从 default 转换为 custom 模式");
+        } else if (!wantCustom && "custom".equals(oldModel)) {
+            // custom → default：切换为 default 模式
+            room.model = "default";
+            owner.sendMessage("§a§l[PVP房间] 房间 " + room.code + " 已从 custom 转换为 default 模式");
+        }
+
+        // type 转换（仅 custom 模式下有意义）
+        if (room.cfg != null) {
+            PVPCustomModeManager.RoomType oldType = room.cfg.roomType;
+            PVPCustomModeManager.RoomType newType = isPrivate
+                    ? PVPCustomModeManager.RoomType.PRIVATE : PVPCustomModeManager.RoomType.PUBLIC;
+            if (oldType != newType) {
+                room.cfg.roomType = newType;
+                for (String m : room.members) customCfg.put(m, room.cfg);
+                owner.sendMessage("§a§l[PVP房间] 房间 " + room.code + " 房型已转换为 "
+                        + (isPrivate ? "私人" : "公开"));
+            }
+        }
+        plugin.getLogger().info("[PVP房间] " + owner.getName() + " 转换房间 " + room.code
+                + " 房型: model=" + room.model + " type=" + (room.cfg != null ? room.cfg.roomType : "null"));
     }
 
     /** 第125批订正：真正登记 room 房间（default 直接调用；custom 由菜单 start 回调）。 */
@@ -5215,7 +5256,7 @@ public class PVPArenaManager implements Listener {
         if (!room.captain.equals(p.getName())) { p.sendMessage("ﾧc仅队长可编辑房间配置"); return; }
         if (room.started) { p.sendMessage("ﾧe本局已开始，无法编辑配置"); return; }
         if (!"custom".equals(room.model)) {
-            p.sendMessage("ﾧe仅 custom 模式房间可编辑配置（default 模式用 /pvp join room custom 重新开房）");
+            p.sendMessage("ﾧe仅 custom 模式房间可编辑配置——先用 /pvp join room custom 转换房型");
             return;
         }
         if (editArgs == null || editArgs.isEmpty()) {
@@ -5277,8 +5318,24 @@ public class PVPArenaManager implements Listener {
             case "build":  cfg.blockBreakPlace = parseEditBool(val); return true;
             case "shield": cfg.shieldMode = parseEditShield(val); return true;
             case "bare":   cfg.bareHands = parseEditBool(val); return true;
-            case "room":   cfg.roomType = val; return true;
-            case "seed":   cfg.seed = val; return true;
+            case "room": {
+                String rt = val.toLowerCase();
+                cfg.roomType = rt.equals("私人") || rt.equals("private") ? PVPCustomModeManager.RoomType.PRIVATE : PVPCustomModeManager.RoomType.PUBLIC;
+                return true;
+            }
+            case "seed": {
+                try {
+                    cfg.seed = Long.parseLong(val);
+                    return true;
+                } catch (NumberFormatException e) {
+                    // "随机"/"random"/空 → null
+                    if (val.equalsIgnoreCase("随机") || val.equalsIgnoreCase("random") || val.isEmpty()) {
+                        cfg.seed = null;
+                        return true;
+                    }
+                    return false;
+                }
+            }
             default: return false;
         }
     }
