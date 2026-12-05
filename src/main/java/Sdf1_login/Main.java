@@ -10516,7 +10516,8 @@ public class Main extends JavaPlugin
 
             // ★ 第125批订正4：/pvp list —— room 语境优先（队长查队员名单/队员查队伍+队长），
             //   非 room 玩家回落 PVPManager 原区域列表
-            if (args.length >= 1 && args[0].equalsIgnoreCase("list")) {
+            if (args.length >= 1 && (args[0].equalsIgnoreCase("list")
+                    || args[0].equalsIgnoreCase("ls"))) {
                 if (pvPArenaManager.isRoomPlayer(p)) {
                     pvPArenaManager.roomList(p);
                     return true;
@@ -13331,7 +13332,7 @@ public class Main extends JavaPlugin
                         "create", "stats", "list", "delete",
                         "tool", "on", "off", "tempban",
                         "leave", "le", "exit", "test", "equip",
-                        "give", "version", "v",
+                        "give", "version", "v", "list", "ls",
                         "adjust", "see"), args[0]);
             }
             // 各级 args 里的子命令也可能带杠（/pvp join --custom）：统一剥杠再比对
