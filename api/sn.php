@@ -840,21 +840,25 @@ function snCustodyEval($db, $row, $player) {
     $lt = isset($row['loc_type']) ? (string)$row['loc_type'] : '';
     $lp = isset($row['loc_player']) ? (string)$row['loc_player'] : '';
 
-    // ① 在本人身上：只信 web_sn_held 实时手持表（Java 每 10~30 秒上报），
-    //   不再信 loc_type/loc_player——数据库位置可能滞后（实物已搬走但登记未更新），
-    //   导致 PHP 侧误判「仍在自身管控内」→ 脱离管控时长算不出 → 注销条件永远 0。
-    $inBody = false;
-    try {
-        $h = $db->prepare("SELECT holder FROM web_sn_held WHERE sn=:sn");
-        $h->bindValue(':sn', $row['sn'], SQLITE3_TEXT);
-        $hr = $h->execute();
-        if ($x = $hr->fetchArray(SQLITE3_ASSOC)) {
-            $holder = (string)$x['holder'];
-            if ($holder !== '' && strcasecmp($holder, $player) === 0) {
-                $inBody = true;
+    // ① 在本人身上：登记位置（loc_type=player + loc_player=owner）优先，
+    //   web_sn_held 实时手持表兜底——两者任一命中即视为在本人身上。
+    //   PHP 侧无实时背包扫描能力，必须信数据库位置（loc_type/loc_player），
+    //   web_sn_held 仅作补充（Java 每 10~30 秒上报，可能滞后）。
+    $inBody = ($lt === 'player' && $lp !== ''
+               && strcasecmp($lp, $player) === 0);
+    if (!$inBody) {
+        try {
+            $h = $db->prepare("SELECT holder FROM web_sn_held WHERE sn=:sn");
+            $h->bindValue(':sn', $row['sn'], SQLITE3_TEXT);
+            $hr = $h->execute();
+            if ($x = $hr->fetchArray(SQLITE3_ASSOC)) {
+                $holder = (string)$x['holder'];
+                if ($holder !== '' && strcasecmp($holder, $player) === 0) {
+                    $inBody = true;
+                }
             }
-        }
-    } catch (\Throwable $e) {}
+        } catch (\Throwable $e) {}
+    }
 
     // ② 在本人领地的箱子里：own_chest 由 Java 写入；为防同步延迟，坐标现算兜底
     //   （web_area_lands 与游戏服 area_lands 双向同步，判定规则与 Java getArea 一致）
