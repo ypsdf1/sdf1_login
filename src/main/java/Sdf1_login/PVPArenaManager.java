@@ -3001,6 +3001,18 @@ public class PVPArenaManager implements Listener {
         boolean armorLocked = !isOwnerPlayer && forceEquip && (lockedArmorOwner != null);
         boolean enchantLocked = !isOwnerPlayer && forceEquip && (lockedEnchantOwner != null);
 
+        // ★ 队伍模式：非队长不可选装武器/护甲/附魔——仅队长可选，队员仅能预览+调食物/盾/弓弩
+        RoomInfo rRoom = roomForPlayer(player);
+        if (rRoom != null && !rRoom.captain.equals(name)) {
+            weaponLocked = true;
+            armorLocked = true;
+            enchantLocked = true;
+            // 同步队长已锁定的值（队长未确认前默认铁套）
+            selWeaponTier.put(name, lockedWeaponTier != null ? lockedWeaponTier : 0);
+            selArmorTier.put(name, lockedArmorTier != null ? lockedArmorTier : 0);
+            selEnchant.put(name, lockedEnchant != null ? lockedEnchant : false);
+        }
+
         int myWeapon = selWeaponTier.getOrDefault(name, 0);
         int myArmor = selArmorTier.getOrDefault(name, 0);
         boolean myEnchant = selEnchant.getOrDefault(name, false);
@@ -3518,6 +3530,14 @@ public class PVPArenaManager implements Listener {
         boolean weaponLocked = !clickOwner && lockedWeaponOwner != null;
         boolean armorLocked = !clickOwner && lockedArmorOwner != null;
         boolean enchantLocked = !clickOwner && lockedEnchantOwner != null;
+
+        // ★ 队伍模式：非队长不可选装武器/护甲/附魔
+        RoomInfo clickRoom = roomForPlayer(player);
+        if (clickRoom != null && !clickRoom.captain.equals(name)) {
+            weaponLocked = true;
+            armorLocked = true;
+            enchantLocked = true;
+        }
 
         // ★ 武器材质直选（10-13）：铁/金/钻/合金，点哪个直接切换
         if (slot >= 10 && slot <= 13) {
@@ -5020,9 +5040,10 @@ public class PVPArenaManager implements Listener {
         if (room.started) { p.sendMessage("§e本局已开始"); return; }
         room.started = true;
         if (room.timeoutTask != null) { room.timeoutTask.cancel(); room.timeoutTask = null; }
+        // ★ 队长始终认定为房主（拥有选装权限）——room 模式不论 default/custom 都生效
+        if (customModeOwner == null) customModeOwner = room.captain;
         // ★ custom 模型配置下发到全体成员（customCfg 按玩家名索引，选装/禁建方块等按它取）
         if ("custom".equals(room.model)) {
-            if (customModeOwner == null) customModeOwner = room.captain;
             for (String m : room.members) customCfg.put(m, room.cfg);
         }
         // ★ 全员登记 roomByPlayer（开局后离场钩子按它判定房间归属）
@@ -5261,7 +5282,7 @@ public class PVPArenaManager implements Listener {
         if (room == null) return; // 非 room 语境 → 回落 PVPManager 原区域列表
         boolean isCaptain = room.captain.equals(p.getName());
         p.sendMessage("§6§l[PVP房间] 房码 §e" + room.code
-                + " §7模型 " + room.model + " §7队长 §b" + room.captain
+                + " §7模式 " + room.model + " §7队长 §b" + room.captain
                 + " §7成员 " + room.members.size() + " 人");
         if (isCaptain) {
             p.sendMessage("§7队员名单: §f" + String.join("§7, §f", room.members));
@@ -5272,7 +5293,7 @@ public class PVPArenaManager implements Listener {
         }
     }
 
-    /** 第125批：`/pvp --version|v` —— 队员查看当前房间模型(default/custom)与自定义配置。 */
+    /** 第125批：`/pvp --version|v` —— 队员查看当前房间模式(default/custom)与自定义配置。 */
     public void roomVersion(Player p) {
         RoomInfo room = roomForPlayer(p);
         if (room == null) {
@@ -5280,7 +5301,7 @@ public class PVPArenaManager implements Listener {
             return;
         }
         p.sendMessage("§6§l[PVP房间] 房码 " + room.code + " §7队长 " + room.captain
-                + " §7成员 " + room.members.size() + " 人 §7模型 " + room.model
+                + " §7成员 " + room.members.size() + " 人 §7模式 " + room.model
                 + " §7（" + (room.started ? "已开始" : "等待开局") + "）");
         p.sendMessage("§7配置: " + room.cfg.describe());
     }
