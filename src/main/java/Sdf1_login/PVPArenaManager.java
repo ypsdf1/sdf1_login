@@ -5111,7 +5111,7 @@ public class PVPArenaManager implements Listener {
             } else {
                 p.sendMessage("§a已拒绝加入房间 " + inviteRoom.code + "，保持原样");
                 Player cp = Bukkit.getPlayerExact(inviteRoom.captain);
-                if (cp != null && cp.isOnline()) cp.sendMessage("§7你邀请的" + p.getName() + "已拒绝你的邀请");
+                if (cp != null && cp.isOnline()) cp.sendMessage("§7" + p.getName() + " 拒绝了你的邀请");
             }
             return;
         }
@@ -5145,7 +5145,10 @@ public class PVPArenaManager implements Listener {
         if (room == null) { p.sendMessage("§e你不在任何房间中"); return; }
         if (!room.captain.equals(p.getName())) { p.sendMessage("§c仅队长可强制解散房间"); return; }
         dissolveRoom(room, p.getName());
-        p.teleport(getBedOrSpawnLocation(p));
+        // ★ 未开局时玩家在主世界，无需传送；仅开局后（人在 PVP 世界）才遣返
+        if (room.started && p.getWorld().getName().equals(room.worldName)) {
+            p.teleport(getBedOrSpawnLocation(p));
+        }
         forceLeaveArena(p, false);
     }
 
