@@ -1499,6 +1499,42 @@ public class SnManager implements Listener {
                         "[SN] 巡检补齐脱离起算 " + patched + " 条");
             }
 
+            // 1b) ★ 第125批订正：loc_type=player 但玩家在线且背包里已无此物品 →
+            //   实物已离开玩家但 updateLoc 没被调用（detached_at 恒 0）→ 补 detached_at
+            //   = last_seen（最后一次确认在玩家身上的时刻）。这是「脱离管控=0」的根因。
+            PreparedStatement qs1b = db.prepareStatement(
+                    "SELECT sn, owner FROM item_sn"
+                            + " WHERE status = 'active' AND detached_at = 0"
+                            + " AND loc_type = 'player' AND last_seen > 0");
+            ResultSet rs1b = qs1b.executeQuery();
+            int patched1b = 0;
+            while (rs1b.next()) {
+                String sn = rs1b.getString("sn");
+                String owner = rs1b.getString("owner");
+                Player p = (owner == null || owner.isEmpty())
+                        ? null : Bukkit.getPlayerExact(owner);
+                if (p == null || !p.isOnline()) continue; // 离线无法实时扫背包
+                if (snInInventory(p, sn)) continue; // 仍在背包 → 不管
+                // 背包里已无此物品 → 补 detached_at = last_seen
+                try {
+                    PreparedStatement up1b = db.prepareStatement(
+                            "UPDATE item_sn SET detached_at = last_seen"
+                                    + " WHERE sn = ? AND detached_at = 0");
+                    up1b.setString(1, sn);
+                    up1b.executeUpdate();
+                    up1b.close();
+                    patched1b++;
+                    plugin.getLogger().info("[SN] 巡检: " + sn
+                            + " 登记在玩家 " + owner + " 身上但背包已无此物品，"
+                            + "补 detached_at = last_seen");
+                } catch (Throwable ignored) {}
+            }
+            rs1b.close();
+            qs1b.close();
+            if (patched1b > 0) {
+                plugin.getLogger().info("[SN] 巡检补齐脱离起算(玩家背包缺失) " + patched1b + " 条");
+            }
+
             // 2) 超过 12 小时：视为彻底丢失，留痕说明可办理
             long cutoff = System.currentTimeMillis() - CUSTODY_DETACH_MS;
             PreparedStatement qs = db.prepareStatement(
