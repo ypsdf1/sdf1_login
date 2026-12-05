@@ -1878,6 +1878,13 @@ public class PVPArenaManager implements Listener {
     public void forceLeaveArena(Player player, boolean isDisconnect) {
         String playerName = player.getName();
 
+        // ★ 第125批订正3：room 房间钩子上移到 inPVPArena 检查【之前】——
+        //   room 纯登记制玩家不在 inPVPArena 也不在 PVP 世界，旧位置在检查之后
+        //   永远走不到（/pvp leave room 实测报「你不在PVP竞技场中」且人没被传送走）。
+        //   roomByPlayer 不依赖玩家当前世界，传送离场/断线/死亡离场都命中。
+        RoomInfo room = roomByPlayer.remove(playerName);
+        if (room != null) exitRoom(room, playerName);
+
         if (!inPVPArena.contains(playerName)) return;
 
         // ★ 私人房间（pvp.md 第一关）：私人竞技场也算竞技场，受 /pvp leave 管辖。
@@ -1916,41 +1923,6 @@ public class PVPArenaManager implements Listener {
                         }
                     }
                 }
-            }
-        }
-
-        // ★ 第125批：room 房间——开局前离场统一处理（roomByPlayer 不依赖玩家当前世界，
-        //   传送离场/断线/死亡离场都命中）：
-        //   队长开局前离场 → 空房解散 / 有队员随机抽 1 名继任队长；
-        //   普通成员开局前离场 → 移出名单，全员走光 → 解散；
-        //   开局后离场 → 仅移出名单，房间与世界保留给进行中的对局。
-        RoomInfo room = roomByPlayer.remove(playerName);
-        if (room != null) {
-            room.members.remove(playerName);
-            roomWaiting.remove(playerName);
-            if (!room.started && playerName.equals(room.captain)) {
-                List<String> others = new ArrayList<>(room.members);
-                if (others.isEmpty()) {
-                    dissolveRoom(room, null);
-                } else {
-                    String successor = others.get(new java.util.Random().nextInt(others.size()));
-                    room.captain = successor;
-                    plugin.getLogger().info("[PVP房间] 队长 " + playerName + " 离场，"
-                            + "抽签继任队长: " + successor + "（房码 " + room.code + "）");
-                    for (String nm : others) {
-                        Player pl = Bukkit.getPlayerExact(nm);
-                        if (pl != null && pl.isOnline()) {
-                            pl.sendMessage("§e§l[PVP房间] 原队长 " + playerName
-                                    + " 已离场，队长移交给 §b" + successor
-                                    + "§e，请等待其 /pvp room start");
-                        }
-                    }
-                }
-            } else if (!room.started && room.members.isEmpty()) {
-                dissolveRoom(room, null);
-            } else if (room.started && room.members.isEmpty()) {
-                // ★ 开局后全员离场 → 清房间登记（世界本身由空场删除逻辑处理）
-                dissolveRoom(room, null);
             }
         }
 
@@ -2752,6 +2724,12 @@ public class PVPArenaManager implements Listener {
                 cleanupPlayerStats(player);
             }
         }
+        // ★ 第125批订正3：room 成员断线——清房间登记（人在主世界，无 PVP 装备可还原；
+        //   队长断线同样走抽签继任/解散）。forceLeaveArena 钩子对断线不触发（无人调用），
+        //   在此显式补一道，避免 roomByPlayer 残留死登记。
+        RoomInfo rqRoom = roomByPlayer.remove(player.getName());
+        if (rqRoom != null) exitRoom(rqRoom, player.getName());
+
         // 断线后若世界已无玩家（含本玩家），立即删除世界（"没人了就删除"）
         // ★ 无论有没有登记，只要退出时人在 PVP 世界都要复核一次：未登记的旁观者/误入者
         //   下线后同样该触发空场删除，否则世界会卡在"没人却删不掉"的状态。
@@ -5062,23 +5040,27 @@ public class PVPArenaManager implements Listener {
     }
 
     /**
-     * 第125批：队长 `/pvp leave room` —— 开局前离场。
-     * 空房 → 解散；有队员 → 剩余队员随机抽 1 名继任队长（离场逻辑统一在 forceLeaveArena）。
+     * 第125批订正：队长 `/pvp leave room` —— 开局前离场。
+     * 空房 → 解散；有队员 → 剩余队员随机抽 1 名继任队长。
+     * ★ 绕开 leaveArena 的管辖检查（room 玩家不在 inPVPArena/PVP 世界），
+     *   直接传送回出生点 + 走 forceLeaveArena（房间钩子在其开头触发）。
      */
     public void leaveRoom(Player p) {
         RoomInfo room = roomForPlayer(p);
         if (room == null) { p.sendMessage("§e你不在任何房间中"); return; }
         if (!room.captain.equals(p.getName())) { p.sendMessage("§c仅队长可用此命令离场"); return; }
-        leaveArena(p);
+        p.teleport(getBedOrSpawnLocation(p));
+        forceLeaveArena(p, false);
     }
 
-    /** 第125批：队长 `/pvp leave room --force` —— 强制解散房间后退场。 */
+    /** 第125批订正：队长 `/pvp leave room --force` —— 强制解散房间后退场。 */
     public void leaveRoomForce(Player p) {
         RoomInfo room = roomForPlayer(p);
         if (room == null) { p.sendMessage("§e你不在任何房间中"); return; }
         if (!room.captain.equals(p.getName())) { p.sendMessage("§c仅队长可强制解散房间"); return; }
         dissolveRoom(room, p.getName());
-        leaveArena(p);
+        p.teleport(getBedOrSpawnLocation(p));
+        forceLeaveArena(p, false);
     }
 
     /** 第125批：队长 `/pvp give <玩家>` —— 转让队长给指定队员。 */
@@ -5125,10 +5107,12 @@ public class PVPArenaManager implements Listener {
         }
     }
 
-    /** 发起协商离队（非强制）或立即请离（强制） */
+    /** 发起协商离队（非强制）或立即请离（强制）——双方都发提示 */
     private void requestRoomRemoval(RoomInfo room, Player captain, String target, boolean force) {
         if (force) {
             kickRoomMember(room, target, captain.getName(), true);
+            captain.sendMessage("§a已将 " + target + " 强制请离房间 "
+                    + room.code + "（对方已收到遣返提示）");
             return;
         }
         room.removalRequests.put(target, captain.getName());
@@ -5151,7 +5135,9 @@ public class PVPArenaManager implements Listener {
             if (tp != null && tp.isOnline()) {
                 tp.sendMessage("§c§l[PVP房间] " + (forced ? "已被队长强制请离" : "你已同意离队")
                         + "，遣返回出生点");
-                leaveArena(tp);
+                // ★ 绕开 leaveArena 管辖检查（同 leaveRoom 口径）：直接传送+forceLeaveArena
+                tp.teleport(getBedOrSpawnLocation(tp));
+                forceLeaveArena(tp, false);
             }
         }
         plugin.getLogger().info("[PVP房间] " + target + " 离开房间 " + room.code
@@ -5186,6 +5172,41 @@ public class PVPArenaManager implements Listener {
                 + " §7成员 " + room.members.size() + " 人 §7模型 " + room.model
                 + " §7（" + (room.started ? "已开始" : "等待开局") + "）");
         p.sendMessage("§7配置: " + room.cfg.describe());
+    }
+
+    /**
+     * room 成员离场统一逻辑（forceLeaveArena 开头 / onPlayerQuit 复用）：
+     * 队长开局前离场 → 空房解散 / 随机抽 1 名继任队长；
+     * 普通成员开局前离场 → 移出名单，全员走光 → 解散；
+     * 开局后离场 → 仅移出名单，房间与世界保留给进行中的对局；开局后全员离场 → 清登记。
+     */
+    private void exitRoom(RoomInfo room, String playerName) {
+        room.members.remove(playerName);
+        roomWaiting.remove(playerName);
+        if (!room.started && playerName.equals(room.captain)) {
+            List<String> others = new ArrayList<>(room.members);
+            if (others.isEmpty()) {
+                dissolveRoom(room, null);
+            } else {
+                String successor = others.get(new java.util.Random().nextInt(others.size()));
+                room.captain = successor;
+                plugin.getLogger().info("[PVP房间] 队长 " + playerName + " 离场，"
+                        + "抽签继任队长: " + successor + "（房码 " + room.code + "）");
+                for (String nm : others) {
+                    Player pl = Bukkit.getPlayerExact(nm);
+                    if (pl != null && pl.isOnline()) {
+                        pl.sendMessage("§e§l[PVP房间] 原队长 " + playerName
+                                + " 已离场，队长移交给 §b" + successor
+                                + "§e，请等待其 /pvp room start");
+                    }
+                }
+            }
+        } else if (!room.started && room.members.isEmpty()) {
+            dissolveRoom(room, null);
+        } else if (room.started && room.members.isEmpty()) {
+            // ★ 开局后全员离场 → 清房间登记（世界本身由空场删除逻辑处理）
+            dissolveRoom(room, null);
+        }
     }
 
     /**
