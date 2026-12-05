@@ -1502,6 +1502,10 @@ public class SnManager implements Listener {
             // 1b) ★ 第125批订正：loc_type=player 但玩家在线且背包里已无此物品 →
             //   实物已离开玩家但 updateLoc 没被调用（detached_at 恒 0）→ 补 detached_at
             //   = last_seen（最后一次确认在玩家身上的时刻）。这是「脱离管控=0」的根因。
+            //   ★ 第125批订正2：必须同步把 loc_type 改成 dropped、loc_player 清空——
+            //   否则 PHP 侧 snCustodyEval 仍按 loc_type=player 判定「在本人身上」，
+            //   since=0 → 后台永远显示「脱离管控=0（仍在自身管控内）」。
+            //   玩家捡回后 updateLoc 会重写 loc_type=player + detached_at=0，无误伤。
             PreparedStatement qs1b = db.prepareStatement(
                     "SELECT sn, owner FROM item_sn"
                             + " WHERE status = 'active' AND detached_at = 0"
@@ -1515,10 +1519,11 @@ public class SnManager implements Listener {
                         ? null : Bukkit.getPlayerExact(owner);
                 if (p == null || !p.isOnline()) continue; // 离线无法实时扫背包
                 if (snInInventory(p, sn)) continue; // 仍在背包 → 不管
-                // 背包里已无此物品 → 补 detached_at = last_seen
+                // 背包里已无此物品 → 补 detached_at = last_seen + 改登记位置
                 try {
                     PreparedStatement up1b = db.prepareStatement(
-                            "UPDATE item_sn SET detached_at = last_seen"
+                            "UPDATE item_sn SET detached_at = last_seen,"
+                                    + " loc_type = 'dropped', loc_player = ''"
                                     + " WHERE sn = ? AND detached_at = 0");
                     up1b.setString(1, sn);
                     up1b.executeUpdate();
@@ -1526,7 +1531,7 @@ public class SnManager implements Listener {
                     patched1b++;
                     plugin.getLogger().info("[SN] 巡检: " + sn
                             + " 登记在玩家 " + owner + " 身上但背包已无此物品，"
-                            + "补 detached_at = last_seen");
+                            + "补 detached_at = last_seen，改登记为 dropped");
                 } catch (Throwable ignored) {}
             }
             rs1b.close();
