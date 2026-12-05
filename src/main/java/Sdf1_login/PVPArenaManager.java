@@ -5040,17 +5040,24 @@ public class PVPArenaManager implements Listener {
     }
 
     /**
-     * 第125批订正：队长 `/pvp leave room` —— 开局前离场。
-     * 空房 → 解散；有队员 → 剩余队员随机抽 1 名继任队长。
-     * ★ 绕开 leaveArena 的管辖检查（room 玩家不在 inPVPArena/PVP 世界），
-     *   直接传送回出生点 + 走 forceLeaveArena（房间钩子在其开头触发）。
+     * 第125批订正4：`/pvp leave room` 按身份分流——
+     *   队长 → 解散房间（无论房内有没有队员）→ 传送回出生点；
+     *   队员 → 直接退房（开局前移出名单，全员走光自动解散；开局后仅移出名单）。
      */
     public void leaveRoom(Player p) {
         RoomInfo room = roomForPlayer(p);
         if (room == null) { p.sendMessage("§e你不在任何房间中"); return; }
-        if (!room.captain.equals(p.getName())) { p.sendMessage("§c仅队长可用此命令离场"); return; }
+        if (room.captain.equals(p.getName())) {
+            dissolveRoom(room, p.getName());
+            p.teleport(getBedOrSpawnLocation(p));
+            forceLeaveArena(p, false);
+            return;
+        }
+        // 队员：直接退房
+        roomByPlayer.remove(p.getName());
+        exitRoom(room, p.getName());
         p.teleport(getBedOrSpawnLocation(p));
-        forceLeaveArena(p, false);
+        p.sendMessage("§a§l[PVP房间] 你已离开房间 " + room.code);
     }
 
     /** 第125批订正：队长 `/pvp leave room --force` —— 强制解散房间后退场。 */
@@ -5158,6 +5165,28 @@ public class PVPArenaManager implements Listener {
             Player cp = Bukkit.getPlayerExact(captain);
             if (cp != null && cp.isOnline()) cp.sendMessage("§7" + p.getName() + " 拒绝了离队请求");
             p.sendMessage("§a已拒绝离队请求，留在房间");
+        }
+    }
+
+    /** 当前玩家是否在 room 房间中（/pvp list 分流用） */
+    public boolean isRoomPlayer(Player p) {
+        return p != null && roomByPlayer.containsKey(p.getName());
+    }
+
+    /** 第125批订正4：`/pvp list` —— room 语境：队长查队员名单；队员查队伍+队长信息。 */
+    public void roomList(Player p) {
+        RoomInfo room = roomForPlayer(p);
+        if (room == null) return; // 非 room 语境 → 回落 PVPManager 原区域列表
+        boolean isCaptain = room.captain.equals(p.getName());
+        p.sendMessage("§6§l[PVP房间] 房码 §e" + room.code
+                + " §7模型 " + room.model + " §7队长 §b" + room.captain
+                + " §7成员 " + room.members.size() + " 人");
+        if (isCaptain) {
+            p.sendMessage("§7队员名单: §f" + String.join("§7, §f", room.members));
+        } else {
+            p.sendMessage("§7你所在的队伍: §b房码 " + room.code
+                    + " §7队长 §b" + room.captain
+                    + " §7（" + (room.started ? "已开始" : "等待开局") + "）");
         }
     }
 

@@ -10514,6 +10514,15 @@ public class Main extends JavaPlugin
                 return true;
             }
 
+            // ★ 第125批订正4：/pvp list —— room 语境优先（队长查队员名单/队员查队伍+队长），
+            //   非 room 玩家回落 PVPManager 原区域列表
+            if (args.length >= 1 && args[0].equalsIgnoreCase("list")) {
+                if (pvPArenaManager.isRoomPlayer(p)) {
+                    pvPArenaManager.roomList(p);
+                    return true;
+                }
+            }
+
             // ★ 第125批：/pvp give <玩家> → 转让队长（room 语境）；/pvp --version|v → 查看房间模型配置
             if (args.length >= 2 && dashStrip(args[0]).equalsIgnoreCase("give")) {
                 pvPArenaManager.giveRoom(p, dashStrip(args[1]));
