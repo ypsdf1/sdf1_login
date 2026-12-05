@@ -4875,13 +4875,13 @@ public class PVPArenaManager implements Listener {
     // ===== 第125批：room 房间模式（pvp.md 2.1：仅开房邀请伙伴加入并等候队长开始游戏）=====
 
     /** room 房间信息 */
-    private static class RoomInfo {
+    static class RoomInfo {
         final String code;            // 3位房码
         final String worldName;       // pvp_room_<队长名>
         String captain;               // 队长（可转让）
         final Set<String> members = ConcurrentHashMap.newKeySet(); // 在房玩家（含队长）
         final String model;           // default / custom
-        final PVPCustomModeManager.CustomConfig cfg; // custom 模型配置（default 时为默认配置）
+        PVPCustomModeManager.CustomConfig cfg; // custom 模型配置（default 时为默认配置）—— /pvp room edit 可改
         final long createdAt;
         volatile boolean started;     // 队长 /pvp room start 后置位
         BukkitTask timeoutTask;       // 5 分钟未开局 → 自动解散
@@ -4901,6 +4901,8 @@ public class PVPArenaManager implements Listener {
     private final Map<String, RoomInfo> roomByPlayer = new ConcurrentHashMap<>();
     /** custom 模型挂起：/pvp join room custom 先开菜单，菜单点[开始游戏]后由 PVPCustomModeManager.start() 回调 createRoom */
     private String roomPendingCaptain = null;
+    /** /pvp room edit 无参开 CLI：菜单完成后 start() 把配置写回此房间（而非建新房间） */
+    private RoomInfo pendingEditRoom = null;
     /** 第125批订正6：队长邀请（/pvp welcome <玩家>）——待应答入房邀请（玩家名 → 房间） */
     private final Map<String, RoomInfo> roomInvites = new ConcurrentHashMap<>();
     /** 等待开局（未开始）的房间成员——等待期间无敌，避免等待期互殴/恶意伤害 */
@@ -4923,6 +4925,18 @@ public class PVPArenaManager implements Listener {
             return name;
         }
         return null;
+    }
+
+    /** 消费挂起的编辑房间（/pvp room edit 无参开 CLI，菜单完成后写回配置） */
+    public RoomInfo consumePendingEditRoom() {
+        RoomInfo r = pendingEditRoom;
+        pendingEditRoom = null;
+        return r;
+    }
+
+    /** 公开：更新指定玩家的自定义配置（/pvp room edit CLI 完成后调用） */
+    public void putCustomCfg(String playerName, PVPCustomModeManager.CustomConfig cfg) {
+        customCfg.put(playerName, cfg);
     }
 
     /** 当前玩家所在的 room（不在房间返回 null） */
@@ -5187,6 +5201,101 @@ public class PVPArenaManager implements Listener {
         p.sendMessage("§a已将队长转让给 " + target);
         plugin.getLogger().info("[PVP房间] " + p.getName() + " 将队长转让给 " + target
                 + "（房码 " + room.code + "）");
+    }
+
+    /**
+     * 第125批订正11：队长 `/pvp room edit [--key=value...]` —— 开房后落地前编辑自定义配置。
+     * 无参 → 开 CLI 菜单（菜单完成后 start() 把配置写回房间）；
+     * 有参 → 直接解析 --key=value 应用变更，不开 CLI。
+     * 可编辑项：force/items/kills/build/shield/bare/room/seed（与 OPTION_KEYS 一致）。
+     */
+    public void editRoom(Player p, List<String> editArgs) {
+        RoomInfo room = roomForPlayer(p);
+        if (room == null) { p.sendMessage("ﾧe你不在任何房间中"); return; }
+        if (!room.captain.equals(p.getName())) { p.sendMessage("ﾧc仅队长可编辑房间配置"); return; }
+        if (room.started) { p.sendMessage("ﾧe本局已开始，无法编辑配置"); return; }
+        if (!"custom".equals(room.model)) {
+            p.sendMessage("ﾧe仅 custom 模式房间可编辑配置（default 模式用 /pvp join room custom 重新开房）");
+            return;
+        }
+        if (editArgs == null || editArgs.isEmpty()) {
+            // 无参 → 开 CLI 菜单，菜单完成后 start() 写回配置
+            pendingEditRoom = room;
+            plugin.getCustomModeManager().presetConfig(p, room.cfg);
+            plugin.getCustomModeManager().openCustomMenu(p);
+            p.sendMessage("ﾧ7提示: 编辑完成后点[开始游戏]保存配置到房间 " + room.code);
+            return;
+        }
+        // 有参 → 解析 --key=value
+        PVPCustomModeManager.CustomConfig cfg = room.cfg;
+        boolean changed = false;
+        for (String arg : editArgs) {
+            if (!arg.startsWith("--")) {
+                p.sendMessage("ﾧc无法识别的参数: " + arg + "（格式: --key=value）");
+                continue;
+            }
+            String kv = arg.substring(2);
+            int eq = kv.indexOf('=');
+            if (eq < 0) {
+                p.sendMessage("ﾧc参数格式错误: " + arg + "（应为 --key=value）");
+                continue;
+            }
+            String key = kv.substring(0, eq).trim();
+            String val = kv.substring(eq + 1).trim();
+            boolean ok = applyEditKey(cfg, key, val);
+            if (ok) {
+                changed = true;
+                p.sendMessage("ﾧa§l[" + key + "] = " + val);
+            } else {
+                p.sendMessage("ﾧc未知配置项: " + key + "（可用: force/items/kills/build/shield/bare/room/seed）");
+            }
+        }
+        if (changed) {
+            room.cfg = cfg;
+            // 同步 customCfg 给全体成员
+            for (String m : room.members) customCfg.put(m, cfg);
+            p.sendMessage("ﾧa§l[PVP房间] 房间 " + room.code + " 配置已更新");
+            plugin.getLogger().info("[PVP房间] " + p.getName() + " 编辑房间 " + room.code
+                    + " 配置: " + cfg.describe());
+        }
+    }
+
+    /** editRoom 参数解析：按 OPTION_KEYS 口径应用单个 --key=value */
+    private boolean applyEditKey(PVPCustomModeManager.CustomConfig cfg, String key, String val) {
+        String kl = key.toLowerCase();
+        switch (kl) {
+            case "force":  cfg.forceEquip = parseEditBool(val); return true;
+            case "items":  cfg.itemsOn = parseEditBool(val); return true;
+            case "kills": {
+                try {
+                    int v = Integer.parseInt(val);
+                    if (v < 2 || v > 64) { return false; }
+                    cfg.killsToSwap = v;
+                    return true;
+                } catch (NumberFormatException e) { return false; }
+            }
+            case "build":  cfg.blockBreakPlace = parseEditBool(val); return true;
+            case "shield": cfg.shieldMode = parseEditShield(val); return true;
+            case "bare":   cfg.bareHands = parseEditBool(val); return true;
+            case "room":   cfg.roomType = val; return true;
+            case "seed":   cfg.seed = val; return true;
+            default: return false;
+        }
+    }
+
+    private boolean parseEditBool(String val) {
+        if (val == null) return false;
+        String t = val.toLowerCase().trim();
+        return t.equals("是") || t.equals("y") || t.equals("yes") || t.equals("开")
+                || t.equals("on") || t.equals("1") || t.equals("true");
+    }
+
+    private PVPCustomModeManager.ShieldMode parseEditShield(String val) {
+        if (val == null) return PVPCustomModeManager.ShieldMode.OFF;
+        String t = val.toLowerCase().trim();
+        if (t.equals("开") || t.equals("on") || t.equals("1") || t.equals("true") || t.equals("是")) return PVPCustomModeManager.ShieldMode.ON;
+        if (t.equals("自由") || t.equals("free") || t.equals("2") || t.equals("mid")) return PVPCustomModeManager.ShieldMode.FREE;
+        return PVPCustomModeManager.ShieldMode.OFF;
     }
 
     /**

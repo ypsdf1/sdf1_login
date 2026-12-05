@@ -401,6 +401,14 @@ public class PVPCustomModeManager {
             plugin.getPVPArenaManager().createPasswordRoom(p, pwd, cfg);
             return;
         }
+        // ★ 第125批订正11：/pvp room edit 无参开 CLI → 菜单完成后写回已有房间配置
+        RoomInfo editRoom = plugin.getPVPArenaManager().consumePendingEditRoom();
+        if (editRoom != null) {
+            editRoom.cfg = cfg;
+            for (String m : editRoom.members) plugin.getPVPArenaManager().putCustomCfg(m, cfg);
+            p.sendMessage(Component.text("ﾧa§l[PVP房间] 房间 " + editRoom.code + " 配置已更新: " + cfg.describe()));
+            return;
+        }
         // ★ 第125批：room 挂接模式 → /pvp join room custom 先开菜单，菜单完成后建房间
         String roomCap = plugin.getPVPArenaManager().consumeRoomPendingCaptain(name);
         if (roomCap != null) {

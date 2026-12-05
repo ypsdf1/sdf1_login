@@ -10461,7 +10461,21 @@ public class Main extends JavaPlugin
                     pvPArenaManager.joinRoomByCode(p, args[2]);
                 } else {
                     String model = args.length >= 3 ? dashStrip(args[2]) : "default";
-                    pvPArenaManager.joinRoomAsCaptain(p, model);
+                    // ★ 第125批订正11：custom + --start=true → 跳过 CLI 直接开房返回房码
+                    boolean isCustom = model.equalsIgnoreCase("custom") || model.equalsIgnoreCase("c");
+                    boolean startTrue = false;
+                    for (int i = 3; i < args.length; i++) {
+                        String a = dashStrip(args[i]);
+                        if (a.equalsIgnoreCase("--start=true") || a.equalsIgnoreCase("--start")
+                                || a.equalsIgnoreCase("-start=true")) {
+                            startTrue = true;
+                        }
+                    }
+                    if (isCustom && startTrue) {
+                        pvPArenaManager.createRoom(p, null);
+                    } else {
+                        pvPArenaManager.joinRoomAsCaptain(p, model);
+                    }
                 }
                 return true;
             }
@@ -10478,12 +10492,27 @@ public class Main extends JavaPlugin
                     pvPArenaManager.startRoom(p);
                     return true;
                 }
-                if (roomSub.equals("accept")) {
+                if (roomSub.equals("accept") || roomSub.equals("apt")) {
                     pvPArenaManager.handleRoomResponse(p, true);
                     return true;
                 }
-                if (roomSub.equals("deny")) {
+                if (roomSub.equals("deny") || roomSub.equals("dy")) {
                     pvPArenaManager.handleRoomResponse(p, false);
+                    return true;
+                }
+                if (roomSub.equals("give")) {
+                    if (args.length >= 3) {
+                        pvPArenaManager.giveRoom(p, dashStrip(args[2]));
+                    } else {
+                        p.sendMessage("§c用法: /pvp room give <玩家名>");
+                    }
+                    return true;
+                }
+                if (roomSub.equals("edit")) {
+                    // edit 后面无参 → 开 CLI；有参 --key=value → 直接应用
+                    List<String> editArgs = new ArrayList<>();
+                    for (int i = 2; i < args.length; i++) editArgs.add(dashStrip(args[i]));
+                    pvPArenaManager.editRoom(p, editArgs);
                     return true;
                 }
                 if (roomSub.equals("remove") || roomSub.equals("rm")) {
@@ -10509,8 +10538,8 @@ public class Main extends JavaPlugin
                     pvPArenaManager.removeRoomMember(p, targets, force, exceptions);
                     return true;
                 }
-                p.sendMessage("§c用法: /pvp room start | /pvp room remove <玩家|--all|*> "
-                        + "[--force] [!例外...] | /pvp room accept|deny");
+                p.sendMessage("§c用法: /pvp room start | remove <玩家|--all|*> [--force] [!例外...] "
+                        + "| accept|deny | give <玩家> | edit [--key=value...]");
                 return true;
             }
 
@@ -13374,10 +13403,10 @@ public class Main extends JavaPlugin
                     return pvpTabDashed(Arrays.asList("default", "d", "custom", "c"), args[3]);
                 }
             }
-            // ★ 第125批：/pvp room <子命令> 补全（start|s / remove|rm / accept / deny）
+            // ★ 第125批：/pvp room <子命令> 补全（start|s / remove|rm / accept|apt / deny|dy / give / edit）
             if (sub0.equals("room") && args.length == 2) {
                 return pvpTabDashed(Arrays.asList(
-                        "start", "s", "remove", "rm", "accept", "deny"), args[1]);
+                        "start", "s", "remove", "rm", "accept", "apt", "deny", "dy", "give", "edit"), args[1]);
             }
             // /pvp room remove <目标>：--all/* 全队协商；!开头=例外名单
             if (sub0.equals("room") && args.length >= 3
@@ -13402,6 +13431,13 @@ public class Main extends JavaPlugin
                 List<String> online = new ArrayList<>();
                 for (Player op : Bukkit.getOnlinePlayers()) online.add(op.getName());
                 return filterTab(online, args[1]);
+            }
+            // ★ 第125批订正11：/pvp room give <玩家> → 在线玩家名补全
+            if (sub0.equals("room") && args.length >= 3
+                    && dashStrip(args[1]).equalsIgnoreCase("give")) {
+                List<String> online = new ArrayList<>();
+                for (Player op : Bukkit.getOnlinePlayers()) online.add(op.getName());
+                return filterTab(online, args[2]);
             }
             // /pvp custom <子命令>：菜单按钮命令的补全
             if (sub0.equals("custom") || sub0.equals("c")) {
