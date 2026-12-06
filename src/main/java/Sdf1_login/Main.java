@@ -651,6 +651,10 @@ public class Main extends JavaPlugin
         MaterialTranslator.loadModKeywords(getDataFolder());
         // ★ 125 续15l-14：加载 uapis.cn 翻译源 key（机器翻译/key.txt，未填走免费配额）
         MaterialTranslator.loadUapisKey(getDataFolder());
+        // ★ IP归属地查询：释放 ipcfg.json（JAR 内置 → plugins/Sdf1_login/ipapi/ipcfg.json）+ 加载配置 + uapipro key
+        saveResource("ipapi/ipcfg.json", false);
+        IpApiManager.loadConfig(getDataFolder());
+        IpApiManager.loadUapiproKey(getDataFolder());
         // ★ 第123批再续10：注入插件实例（解码可疑时落盘 _translate_debug/ 用）
         MaterialTranslator.setPlugin(this);
         chatFilter.loadMutes(); // 启动加载持久化禁言（muted_until 字段）
@@ -2169,28 +2173,11 @@ public class Main extends JavaPlugin
             CommandSender fs = sender;
             Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
                 try {
-                    URL url = new URL("https://ip9.com.cn/get?ip=" + ip);
-                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                    conn.setConnectTimeout(5000);
-                    conn.setReadTimeout(5000);
-                    conn.setRequestProperty("User-Agent", "Sdf1_login/1.0");
-                    try (BufferedReader br = new BufferedReader(
-                            new InputStreamReader(conn.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
-                        StringBuilder sb = new StringBuilder();
-                        String line;
-                        while ((line = br.readLine()) != null) sb.append(line);
-                        String json = sb.toString();
-                        com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
-                        if (obj.get("ret").getAsInt() == 200) {
-                            com.google.gson.JsonObject d = obj.getAsJsonObject("data");
-                            String loc = d.get("country").getAsString();
-                            if (d.has("prov") && !d.get("prov").getAsString().isEmpty()) loc += " " + d.get("prov").getAsString();
-                            if (d.has("city") && !d.get("city").getAsString().isEmpty()) loc += " " + d.get("city").getAsString();
-                            if (d.has("isp") && !d.get("isp").getAsString().isEmpty()) loc += " " + d.get("isp").getAsString();
-                            String finalLoc = loc;
-                            Bukkit.getScheduler().runTask(this, () ->
-                                    fs.sendMessage("§7IP归属: §f" + finalLoc));
-                        }
+                    String loc = IpApiManager.queryIpLocation(ip);
+                    if (loc != null) {
+                        String finalLoc = loc;
+                        Bukkit.getScheduler().runTask(this, () ->
+                                fs.sendMessage("§7IP归属: §f" + finalLoc));
                     }
                 } catch (Exception ignored) {}
             });
@@ -12091,6 +12078,9 @@ public class Main extends JavaPlugin
             MaterialTranslator.loadModKeywords(getDataFolder());
             // ★ 125 续15l-14：重载后同步刷新 uapis key（机器翻译/key.txt 改动即时生效）
             MaterialTranslator.loadUapisKey(getDataFolder());
+            // ★ IP归属地：重载后同步刷新 ipcfg.json + uapipro key
+            IpApiManager.loadConfig(getDataFolder());
+            IpApiManager.loadUapiproKey(getDataFolder());
             // ★ 第42批：整份重载后把垃圾站启停应用到运行态
             if (garbage != null) garbage.applyEnabledState();
             if (areaProtection != null) areaProtection.reload();

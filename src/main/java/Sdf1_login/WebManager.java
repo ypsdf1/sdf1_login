@@ -330,7 +330,6 @@ public class WebManager {
     // 全员下线状态跟踪
     private boolean allPlayersOffline = false;
     private long lastOnlineCheckTime = 0;
-    private long lastIpDiagLog = 0;  // IP诊断日志限流
     private boolean syncAfterAllOffline = false;
     private boolean lastSyncDone = false;  // 标记"全员下线最后同步"是否已执行，防止重复
     // ★ Web登录Token冷却：playerName -> 上次生成时间戳（毫秒）
@@ -9234,32 +9233,6 @@ public class WebManager {
         // 获取所有玩家名称和当前IP
         List<Map<String, Object>> allUsers = dbMgr.getAllUsers();
         if (allUsers.isEmpty()) return;
-        // ★ 诊断：每30秒打印SYDMB的IP值（DB vs 在线实时）
-        long now = System.currentTimeMillis();
-        if (now - lastIpDiagLog > 30000) {
-            lastIpDiagLog = now;
-            for (Map<String, Object> row : allUsers) {
-                String nm = (String) row.get("player_name");
-                if ("SYDMB".equalsIgnoreCase(nm)) {
-                    Object dbIp = dbMgr.getField(nm, "ip_address");
-                    Object loginIp = dbMgr.getField(nm, "last_login_ip");
-                    String onlineIp = null;
-                    for (Player p : Bukkit.getOnlinePlayers()) {
-                        if (nm.equalsIgnoreCase(p.getName())) {
-                            try {
-                                java.net.InetSocketAddress addr = p.getAddress();
-                                if (addr != null && addr.getAddress() != null)
-                                    onlineIp = addr.getAddress().getHostAddress();
-                            } catch (Exception ignored) {}
-                            break;
-                        }
-                    }
-                    plugin.getLogger().info("[IP诊断] SYDMB DB.ip_address=" + dbIp
-                        + " DB.last_login_ip=" + loginIp + " 在线实时IP=" + onlineIp);
-                    break;
-                }
-            }
-        }
         // ★ 在线玩家实时IP覆盖DB值（玩家在线但未重新登录时DB可能还是旧值）
         java.util.Set<String> onlineNames = new java.util.HashSet<>();
         for (Player p : Bukkit.getOnlinePlayers()) {
