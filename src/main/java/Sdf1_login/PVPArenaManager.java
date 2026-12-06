@@ -4981,13 +4981,15 @@ public class PVPArenaManager implements Listener {
     /**
      * ★ 第125批订正13：custom 模式带 --key=value 参数 → 预填配置后开 CLI 菜单。
      * 玩家可在 CLI 里微调后点[开始游戏]，或直接敲 /pvp join room custom --start=true 跳过 CLI。
+     * kvMap = 显式传入的 key→value（已是房主时只应用这些键，避免默认值误覆盖）。
      */
-    public void joinRoomAsCaptainWithConfig(Player owner, PVPCustomModeManager.CustomConfig preset) {
+    public void joinRoomAsCaptainWithConfig(Player owner, PVPCustomModeManager.CustomConfig preset,
+                                            java.util.Map<String, String> kvMap) {
         String name = owner.getName();
         for (RoomInfo r : roomByCode.values()) {
             if (name.equals(r.captain)) {
-                // 已是房主 → 转换房型（用 preset 的 roomType）
-                convertRoomType(owner, r, "custom", null);
+                // 已是房主 → 只应用显式传入的键
+                mergeRoomConfig(owner, r, kvMap);
                 return;
             }
         }
@@ -4995,6 +4997,36 @@ public class PVPArenaManager implements Listener {
         plugin.getCustomModeManager().presetConfig(owner, preset);
         plugin.getCustomModeManager().openCustomMenu(owner);
         owner.sendMessage("ﾧ7提示: 已预填配置 " + preset.describe() + "，可微调后点[开始游戏]");
+    }
+
+    /**
+     * ★ 第125批订正14：已是房主的玩家再次 /pvp join room custom --key=value → 只应用显式传入的键。
+     * 避免 preset 默认值误覆盖房间已改过的配置。
+     */
+    private void mergeRoomConfig(Player owner, RoomInfo room, java.util.Map<String, String> kvMap) {
+        if (kvMap == null || kvMap.isEmpty()) {
+            owner.sendMessage("ﾧ7房间 " + room.code + " 未传入新参数，配置不变");
+            return;
+        }
+        if (room.cfg == null) room.cfg = defaultRoomConfig();
+        boolean changed = false;
+        for (java.util.Map.Entry<String, String> e : kvMap.entrySet()) {
+            String key = e.getKey();
+            String val = e.getValue();
+            boolean ok = PVPCustomModeManager.applyConfigKey(room.cfg, key, val);
+            if (ok) {
+                changed = true;
+                owner.sendMessage("ﾧa§l[" + key + "] = " + val);
+            } else {
+                owner.sendMessage("ﾧc未知配置项: " + key);
+            }
+        }
+        if (changed) {
+            for (String m : room.members) customCfg.put(m, room.cfg);
+            owner.sendMessage("ﾧa§l[PVP房间] 房间 " + room.code + " 配置已更新: " + room.cfg.describe());
+        }
+        plugin.getLogger().info("[PVP房间] " + owner.getName() + " 合并配置到房间 " + room.code
+                + ": " + room.cfg.describe());
     }
 
     /**

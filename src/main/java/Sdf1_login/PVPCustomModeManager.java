@@ -258,6 +258,13 @@ public class PVPCustomModeManager {
             case "items": case "item":
                 cfg.itemsOn = parseBoolStatic(val); return true;
             case "kills": case "kill": {
+                // ★ 第125批订正14：kill=null/false/off/0 = 关闭击杀换装（设0），不是默认值
+                String tv = val == null ? "" : val.toLowerCase().trim();
+                if (tv.equals("null") || tv.equals("false") || tv.equals("off")
+                        || tv.equals("0") || tv.equals("否") || tv.equals("关") || tv.equals("n") || tv.equals("no")) {
+                    cfg.killsToSwap = 0;
+                    return true;
+                }
                 try {
                     int v = Integer.parseInt(val);
                     if (v < 2 || v > 64) return false;

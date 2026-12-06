@@ -10465,6 +10465,7 @@ public class Main extends JavaPlugin
                     boolean isCustom = model.equalsIgnoreCase("custom") || model.equalsIgnoreCase("c");
                     if (isCustom) {
                         PVPCustomModeManager.CustomConfig preset = new PVPCustomModeManager.CustomConfig();
+                        java.util.Map<String, String> kvMap = new java.util.LinkedHashMap<>();
                         boolean startTrue = false;
                         for (int i = 3; i < args.length; i++) {
                             String raw = args[i];
@@ -10478,13 +10479,14 @@ public class Main extends JavaPlugin
                             if (eq > 0) {
                                 String key = a.substring(0, eq).trim().toLowerCase();
                                 String val = a.substring(eq + 1).trim();
+                                kvMap.put(key, val);
                                 PVPCustomModeManager.applyConfigKey(preset, key, val);
                             }
                         }
                         if (startTrue) {
                             pvPArenaManager.createRoom(p, preset);
                         } else {
-                            pvPArenaManager.joinRoomAsCaptainWithConfig(p, preset);
+                            pvPArenaManager.joinRoomAsCaptainWithConfig(p, preset, kvMap);
                         }
                     } else {
                         pvPArenaManager.joinRoomAsCaptain(p, model, null);
