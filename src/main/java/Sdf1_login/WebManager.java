@@ -2202,6 +2202,9 @@ public class WebManager {
                     submitNormalDbTask("末轮-pullShopConfig", () -> pullShopConfig());
                     awaitDbQueueIdle(14000);   // 等队列排空（原为固定6~14秒错峰）
                     submitNormalDbTask("末轮-pullBondChanges", () -> pullBondChanges());
+                    awaitDbQueueIdle(14000);   // 等队列排空（原为固定6~14秒错峰）
+                    // ★ 2026-12-06：全员下线也推 IP——Java DB 里有正确值，不需玩家在线
+                    submitNormalDbTask("末轮-syncAllPlayerIps", () -> syncAllPlayerIps());
                     plugin.getLogger().info("[合并C] 全员下线超60秒，末轮同步已执行");
                 }
                 return;
@@ -2234,8 +2237,7 @@ public class WebManager {
             awaitDbQueueIdle(14000);   // 等队列排空（原为固定6~14秒错峰）
             submitNormalDbTask("周期-pullBondChanges", () -> pullBondChanges());
             awaitDbQueueIdle(14000);   // 等队列排空（原为固定6~14秒错峰）
-            submitNormalDbTask("周期-syncAllPlayerIps", () -> syncAllPlayerIps());
-            awaitDbQueueIdle(14000);   // 等队列排空（原为固定6~14秒错峰）
+            // ★ 2026-12-06：syncAllPlayerIps 已移到 Timer A（每3-5秒一轮，永不暂停）
             submitNormalDbTask("周期-syncServiceProviders", () -> syncServiceProviders());
             awaitDbQueueIdle(14000);   // 等队列排空（原为固定6~14秒错峰）
             // ★ 充值回执对账（2026-10-06）：一式两份、多退少补，随全量同步一起热同步。
@@ -2581,6 +2583,12 @@ public class WebManager {
                         try { pullEmailBindings(); }
                         catch (Exception e) {
                             plugin.getLogger().warning("[合并A-邮箱回推拉取] 异常: " + e.getClass().getSimpleName() + " - " + e.getMessage());
+                        }
+                        // ★ 2026-12-06：IP同步挂Timer A（每3-5秒一轮，永不暂停，全员下线也推）
+                        //   Java DB 有正确值，不需玩家在线；PHP 无条件信任Java直接覆盖
+                        try { syncAllPlayerIps(); }
+                        catch (Exception e) {
+                            plugin.getLogger().warning("[合并A-IP同步] 异常: " + e.getClass().getSimpleName() + " - " + e.getMessage());
                         }
                     });
                 }
@@ -9232,11 +9240,18 @@ public class WebManager {
         }
         AlignResult arAlign = alignGate("ips", ipRows);
         if (arAlign == null) {
-            // ★ 对账没做成（PHP 无答复/报错）→ 本轮不推不收，下轮重试，绝不回退全量硬推
+            plugin.getLogger().warning("[syncAllPlayerIps] 对账无答复，跳过本轮");
             return;
         }
-        if (!arAlign.needPush()) return;   // 两边一致 → 零发送
-        if (arAlign.pulled > 0) return;    // 本轮只收不发
+        if (!arAlign.needPush()) {
+            plugin.getLogger().info("[syncAllPlayerIps] 对账一致，无需推送（Java " + ipRows.size() + "条 / PHP " + arAlign.phpCount + "条）");
+            return;
+        }
+        if (arAlign.pulled > 0) {
+            plugin.getLogger().info("[syncAllPlayerIps] 本轮只收不发（pulled=" + arAlign.pulled + "）");
+            return;
+        }
+        plugin.getLogger().info("[syncAllPlayerIps] 需推送 " + arAlign.pushKeys.size() + " 条（missing=" + arAlign.missing + " changed=" + arAlign.changed + "）");
         // ★ 2026-10-06 只推对账裁决出的差集（missing + 本机改过的 changed），绝不全量硬推。
         //   旧版 forceFullIpPush 一旦发现缺口就跳过 ipCache 增量过滤、把本机全部 IP
         //   整包重推给 PHP —— 这就是日志里「全量推送 ip」的来源（生产实测：missing=0、
