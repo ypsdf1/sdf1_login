@@ -330,6 +330,7 @@ public class WebManager {
     // 全员下线状态跟踪
     private boolean allPlayersOffline = false;
     private long lastOnlineCheckTime = 0;
+    private long lastIpDiagLog = 0;  // IP诊断日志限流
     private boolean syncAfterAllOffline = false;
     private boolean lastSyncDone = false;  // 标记"全员下线最后同步"是否已执行，防止重复
     // ★ Web登录Token冷却：playerName -> 上次生成时间戳（毫秒）
@@ -4224,13 +4225,12 @@ public class WebManager {
                 new String[]{"amount"},
                 alignMap(), true, false));
         // —— 玩家 IP（PHP player_ip_changes，列名叫 new_ip，Java 侧叫 ip）——
-        // ★ 2026-12-06：Java 是权威数据。两边都有数据且不一致→Java盖PHP；
-        //   Java空+PHP有→PHP补Java空白（pull=true）；Java有+PHP空→Java推PHP
+        // ★ 2026-12-06：Java 是权威数据。数据有分歧→Java盖PHP，pull=false（PHP绝不反向盖Java）
         ALIGN_CFGS.put("ips", new AlignCfg("ips",
                 new String[]{"player_name"},
                 new String[]{"player_name", "new_ip"},
                 new String[]{},
-                alignMap("player_name", "name", "new_ip", "ip"), true, false));
+                alignMap("player_name", "name", "new_ip", "ip"), false, false));
         // —— 服务商（Java 权威名单，PHP 多出来的先留着不覆盖本地）——
         ALIGN_CFGS.put("providers", new AlignCfg("providers",
                 new String[]{"player_name"},
@@ -9221,6 +9221,32 @@ public class WebManager {
         // 获取所有玩家名称和当前IP
         List<Map<String, Object>> allUsers = dbMgr.getAllUsers();
         if (allUsers.isEmpty()) return;
+        // ★ 诊断：每30秒打印SYDMB的IP值（DB vs 在线实时）
+        long now = System.currentTimeMillis();
+        if (now - lastIpDiagLog > 30000) {
+            lastIpDiagLog = now;
+            for (Map<String, Object> row : allUsers) {
+                String nm = (String) row.get("player_name");
+                if ("SYDMB".equalsIgnoreCase(nm)) {
+                    Object dbIp = dbMgr.getField(nm, "ip_address");
+                    Object loginIp = dbMgr.getField(nm, "last_login_ip");
+                    String onlineIp = null;
+                    for (Player p : Bukkit.getOnlinePlayers()) {
+                        if (nm.equalsIgnoreCase(p.getName())) {
+                            try {
+                                java.net.InetSocketAddress addr = p.getAddress();
+                                if (addr != null && addr.getAddress() != null)
+                                    onlineIp = addr.getAddress().getHostAddress();
+                            } catch (Exception ignored) {}
+                            break;
+                        }
+                    }
+                    plugin.getLogger().info("[IP诊断] SYDMB DB.ip_address=" + dbIp
+                        + " DB.last_login_ip=" + loginIp + " 在线实时IP=" + onlineIp);
+                    break;
+                }
+            }
+        }
         // ★ 在线玩家实时IP覆盖DB值（玩家在线但未重新登录时DB可能还是旧值）
         java.util.Set<String> onlineNames = new java.util.HashSet<>();
         for (Player p : Bukkit.getOnlinePlayers()) {
@@ -9233,6 +9259,12 @@ public class WebManager {
                     for (Map<String, Object> row : allUsers) {
                         if (p.getName().equals((String) row.get("player_name"))) {
                             row.put("_real_ip", realIp);
+                            // ★ 如果实时IP与DB中ip_address不同，回写DB（Java DB是权威，必须保持准确）
+                            Object dbIpObj = dbMgr.getField(p.getName(), "ip_address");
+                            String dbIp = dbIpObj != null ? String.valueOf(dbIpObj) : null;
+                            if (!realIp.equals(dbIp)) {
+                                dbMgr.recordIP(p.getName(), realIp);
+                            }
                             break;
                         }
                     }
