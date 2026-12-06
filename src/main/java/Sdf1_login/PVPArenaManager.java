@@ -4996,7 +4996,7 @@ public class PVPArenaManager implements Listener {
         setRoomPendingCaptain(name);
         plugin.getCustomModeManager().presetConfig(owner, preset);
         plugin.getCustomModeManager().openCustomMenu(owner);
-        owner.sendMessage("ﾧ7提示: 已预填配置 " + preset.describe() + "，可微调后点[开始游戏]");
+        owner.sendMessage("§7提示: 已预填配置 " + preset.describe() + "，可微调后点[开始游戏]");
     }
 
     /**
@@ -5005,7 +5005,7 @@ public class PVPArenaManager implements Listener {
      */
     private void mergeRoomConfig(Player owner, RoomInfo room, java.util.Map<String, String> kvMap) {
         if (kvMap == null || kvMap.isEmpty()) {
-            owner.sendMessage("ﾧ7房间 " + room.code + " 未传入新参数，配置不变");
+            owner.sendMessage("§7房间 " + room.code + " 未传入新参数，配置不变");
             return;
         }
         if (room.cfg == null) room.cfg = defaultRoomConfig();
@@ -5017,15 +5017,15 @@ public class PVPArenaManager implements Listener {
             if (ok) {
                 changed = true;
                 // ★ 第125批订正17：输出中文名+中文值，不用英文键名+布尔值
-                owner.sendMessage("ﾧa§l[" + PVPCustomModeManager.optionZhName(key)
+                owner.sendMessage("§a§l[" + PVPCustomModeManager.optionZhName(key)
                         + "] = " + PVPCustomModeManager.optionZhVal(key, val));
             } else {
-                owner.sendMessage("ﾧc未知配置项: " + PVPCustomModeManager.optionZhName(key));
+                owner.sendMessage("§c未知配置项: " + PVPCustomModeManager.optionZhName(key));
             }
         }
         if (changed) {
             for (String m : room.members) customCfg.put(m, room.cfg);
-            owner.sendMessage("ﾧa§l[PVP房间] 房间 " + room.code + " 配置已更新: " + room.cfg.describe());
+            owner.sendMessage("§a§l[PVP房间] 房间 " + room.code + " 配置已更新: " + room.cfg.describe());
         }
         plugin.getLogger().info("[PVP房间] " + owner.getName() + " 合并配置到房间 " + room.code
                 + ": " + room.cfg.describe());
@@ -5318,11 +5318,11 @@ public class PVPArenaManager implements Listener {
      */
     public void editRoom(Player p, List<String> editArgs) {
         RoomInfo room = roomForPlayer(p);
-        if (room == null) { p.sendMessage("ﾧe你不在任何房间中"); return; }
-        if (!room.captain.equals(p.getName())) { p.sendMessage("ﾧc仅队长可编辑房间配置"); return; }
-        if (room.started) { p.sendMessage("ﾧe本局已开始，无法编辑配置"); return; }
+        if (room == null) { p.sendMessage("§e你不在任何房间中"); return; }
+        if (!room.captain.equals(p.getName())) { p.sendMessage("§c仅队长可编辑房间配置"); return; }
+        if (room.started) { p.sendMessage("§e本局已开始，无法编辑配置"); return; }
         if (!"custom".equals(room.model)) {
-            p.sendMessage("ﾧe仅 custom 模式房间可编辑配置——先用 /pvp join room custom 转换房型");
+            p.sendMessage("§e仅 custom 模式房间可编辑配置——先用 /pvp join room custom 转换房型");
             return;
         }
         if (editArgs == null || editArgs.isEmpty()) {
@@ -5330,7 +5330,7 @@ public class PVPArenaManager implements Listener {
             pendingEditRoom = room;
             plugin.getCustomModeManager().presetConfig(p, room.cfg);
             plugin.getCustomModeManager().openCustomMenu(p);
-            p.sendMessage("ﾧ7提示: 编辑完成后点[开始游戏]保存配置到房间 " + room.code);
+            p.sendMessage("§7提示: 编辑完成后点[开始游戏]保存配置到房间 " + room.code);
             return;
         }
         // 有参 → 解析 key=value（editArgs 已 dashStrip，无 -- 前缀）
@@ -5339,7 +5339,7 @@ public class PVPArenaManager implements Listener {
         for (String arg : editArgs) {
             int eq = arg.indexOf('=');
             if (eq < 0) {
-                p.sendMessage("ﾧc参数格式错误: " + arg + "（应为 key=value）");
+                p.sendMessage("§c参数格式错误: " + arg + "（应为 key=value）");
                 continue;
             }
             String key = arg.substring(0, eq).trim();
@@ -5347,10 +5347,10 @@ public class PVPArenaManager implements Listener {
             boolean ok = applyEditKey(cfg, key, val);
             if (ok) {
                 changed = true;
-                p.sendMessage("ﾧa§l[" + PVPCustomModeManager.optionZhName(key)
+                p.sendMessage("§a§l[" + PVPCustomModeManager.optionZhName(key)
                         + "] = " + PVPCustomModeManager.optionZhVal(key, val));
             } else {
-                p.sendMessage("ﾧc未知配置项: " + PVPCustomModeManager.optionZhName(key)
+                p.sendMessage("§c未知配置项: " + PVPCustomModeManager.optionZhName(key)
                         + "（可用: 强制装备/道具开启/击杀换装/破坏放置方块/盾牌模式/徒手模式/房间类型/指定种子）");
             }
         }
@@ -5358,7 +5358,7 @@ public class PVPArenaManager implements Listener {
             room.cfg = cfg;
             // 同步 customCfg 给全体成员
             for (String m : room.members) customCfg.put(m, cfg);
-            p.sendMessage("ﾧa§l[PVP房间] 房间 " + room.code + " 配置已更新");
+            p.sendMessage("§a§l[PVP房间] 房间 " + room.code + " 配置已更新");
             plugin.getLogger().info("[PVP房间] " + p.getName() + " 编辑房间 " + room.code
                     + " 配置: " + cfg.describe());
         }

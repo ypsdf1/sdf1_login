@@ -528,7 +528,7 @@ public class PVPCustomModeManager {
         if (editRoom != null) {
             editRoom.cfg = cfg;
             for (String m : editRoom.members) plugin.getPVPArenaManager().putCustomCfg(m, cfg);
-            p.sendMessage(Component.text("ﾧa§l[PVP房间] 房间 " + editRoom.code + " 配置已更新: " + cfg.describe()));
+            p.sendMessage(Component.text("§a§l[PVP房间] 房间 " + editRoom.code + " 配置已更新: " + cfg.describe()));
             return;
         }
         // ★ 第125批：room 挂接模式 → /pvp join room custom 先开菜单，菜单完成后建房间
