@@ -1413,6 +1413,7 @@ function alignmentCatConfig($cat) {
                 'cols' => array('player_name', 'new_ip'),
                 'hashcols' => array('player_name', 'new_ip'),
                 'intcols' => array(),
+                // ★ 2026-12-06：Java 权威。两边都有且不一致→Java盖PHP；Java空+PHP有→PHP补Java空白
                 'pull' => 1,
                 // ★ 孤儿行清理（2026-10-06）：只在 keycols=player_name 的类别上开
                 'prune_orphans' => 1,
