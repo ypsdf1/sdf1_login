@@ -10461,20 +10461,33 @@ public class Main extends JavaPlugin
                     pvPArenaManager.joinRoomByCode(p, args[2]);
                 } else {
                     String model = args.length >= 3 ? dashStrip(args[2]) : "default";
-                    String type = args.length >= 4 ? dashStrip(args[3]) : null;
-                    // ★ 第125批订正11：custom + --start=true → 跳过 CLI 直接开房返回房码
+                    // ★ 第125批订正13：custom 模式解析所有 --key=value 参数，预填配置
                     boolean isCustom = model.equalsIgnoreCase("custom") || model.equalsIgnoreCase("c");
-                    boolean startTrue = false;
-                    for (int i = 3; i < args.length; i++) {
-                        String a = dashStrip(args[i]); // dashStrip 已剥 -- 前缀
-                        if (a.equalsIgnoreCase("start=true") || a.equalsIgnoreCase("start")) {
-                            startTrue = true;
+                    if (isCustom) {
+                        PVPCustomModeManager.CustomConfig preset = new PVPCustomModeManager.CustomConfig();
+                        boolean startTrue = false;
+                        for (int i = 3; i < args.length; i++) {
+                            String raw = args[i];
+                            String a = dashStrip(raw);
+                            if (a.equalsIgnoreCase("start=true") || a.equalsIgnoreCase("start")) {
+                                startTrue = true;
+                                continue;
+                            }
+                            // 解析 --key=value
+                            int eq = a.indexOf('=');
+                            if (eq > 0) {
+                                String key = a.substring(0, eq).trim().toLowerCase();
+                                String val = a.substring(eq + 1).trim();
+                                PVPCustomModeManager.applyConfigKey(preset, key, val);
+                            }
                         }
-                    }
-                    if (isCustom && startTrue) {
-                        pvPArenaManager.createRoom(p, null);
+                        if (startTrue) {
+                            pvPArenaManager.createRoom(p, preset);
+                        } else {
+                            pvPArenaManager.joinRoomAsCaptainWithConfig(p, preset);
+                        }
                     } else {
-                        pvPArenaManager.joinRoomAsCaptain(p, model, type);
+                        pvPArenaManager.joinRoomAsCaptain(p, model, null);
                     }
                 }
                 return true;

@@ -245,6 +245,64 @@ public class PVPCustomModeManager {
             "force", "items", "kills", "build", "shield", "bare", "room", "seed"
     };
 
+    /**
+     * ★ 第125批订正13：解析 --key=value 参数到 CustomConfig（支持常见别名）。
+     * 别名映射：tool→force, item→items, block→build, air→bare, type→room。
+     * 返回 true=识别到 key，false=未知 key。
+     */
+    public static boolean applyConfigKey(CustomConfig cfg, String key, String val) {
+        String k = key.toLowerCase();
+        switch (k) {
+            case "force": case "tool":
+                cfg.forceEquip = parseBoolStatic(val); return true;
+            case "items": case "item":
+                cfg.itemsOn = parseBoolStatic(val); return true;
+            case "kills": case "kill": {
+                try {
+                    int v = Integer.parseInt(val);
+                    if (v < 2 || v > 64) return false;
+                    cfg.killsToSwap = v;
+                    return true;
+                } catch (NumberFormatException e) { return false; }
+            }
+            case "build": case "block": case "bloack":
+                cfg.blockBreakPlace = parseBoolStatic(val); return true;
+            case "shield": case "card":
+                cfg.shieldMode = parseShieldModeStatic(val); return true;
+            case "bare": case "air":
+                cfg.bareHands = parseBoolStatic(val); return true;
+            case "room": case "type": {
+                String t = val.toLowerCase();
+                cfg.roomType = t.equals("私人") || t.equals("private") || t.equals("pre")
+                        ? RoomType.PRIVATE : RoomType.PUBLIC;
+                return true;
+            }
+            case "seed": {
+                if (val.equalsIgnoreCase("随机") || val.equalsIgnoreCase("random") || val.isEmpty()) {
+                    cfg.seed = null; return true;
+                }
+                try { cfg.seed = Long.parseLong(val); return true; }
+                catch (NumberFormatException e) { return false; }
+            }
+            default: return false;
+        }
+    }
+
+    private static boolean parseBoolStatic(String val) {
+        if (val == null) return false;
+        String t = val.toLowerCase().trim();
+        return t.equals("是") || t.equals("y") || t.equals("yes") || t.equals("开")
+                || t.equals("on") || t.equals("1") || t.equals("true");
+    }
+
+    private static ShieldMode parseShieldModeStatic(String val) {
+        if (val == null) return ShieldMode.OFF;
+        String t = val.toLowerCase().trim();
+        if (t.equals("开") || t.equals("on") || t.equals("1") || t.equals("true") || t.equals("是")) return ShieldMode.ON;
+        if (t.equals("自由") || t.equals("free") || t.equals("2") || t.equals("mid")) return ShieldMode.FREE;
+        return ShieldMode.OFF;
+    }
+
     /** 取消整个流程（不进入PVP） */
     public void cancel(Player p) {
         configs.remove(p.getName());
@@ -402,7 +460,7 @@ public class PVPCustomModeManager {
             return;
         }
         // ★ 第125批订正11：/pvp room edit 无参开 CLI → 菜单完成后写回已有房间配置
-        RoomInfo editRoom = plugin.getPVPArenaManager().consumePendingEditRoom();
+        PVPArenaManager.RoomInfo editRoom = plugin.getPVPArenaManager().consumePendingEditRoom();
         if (editRoom != null) {
             editRoom.cfg = cfg;
             for (String m : editRoom.members) plugin.getPVPArenaManager().putCustomCfg(m, cfg);
