@@ -1290,9 +1290,12 @@ public class DatabaseManager {
 
     public void recordIP(String name, String ip) {
         if (ip != null && !ip.isEmpty()) {
+            logger.info("[recordIP] " + name + " ip=" + ip + " (写入 ip_address + last_login_ip)");
             setField(name, "ip_address", ip);
             // ★ 同时更新最后登录IP
             setField(name, "last_login_ip", ip);
+        } else {
+            logger.warning("[recordIP] " + name + " ip为空，跳过写入 ip=" + ip);
         }
     }
 

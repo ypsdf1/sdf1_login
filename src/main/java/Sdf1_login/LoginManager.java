@@ -359,7 +359,9 @@ public class LoginManager {
                 System.currentTimeMillis());
         // ★ 修复IP不一致：密码登录也必须更新 ip_address + last_login_ip
         //   旧版漏调 recordIP → syncAllPlayerIps 读旧 ip_address 推给 PHP，覆盖 pushLoginVerified 推的正确 IP
-        plugin.getDb().recordIP(name, plugin.getPlayerIP(p));
+        String loginIp = plugin.getPlayerIP(p);
+        plugin.getLogger().info("[finishPasswordLogin] " + name + " getPlayerIP=" + loginIp + " → recordIP");
+        plugin.getDb().recordIP(name, loginIp);
         // ★ 立即同步在线状态到PHP（异步，避免阻塞主线程）
         if (!tempPassword && plugin.webManager != null) {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
