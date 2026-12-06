@@ -2354,23 +2354,19 @@ function syncOnlinePlayers() {
             $ip = $player['ip'] ?? '';
             if (!empty($ip)) {
                 try {
-                    // 检查是否已有记录且IP相同
+                    // ★ 2026-12-06：PHP 无条件信任 Java，去掉变更检测，直接覆盖
                     $checkStmt = $db->prepare("SELECT new_ip FROM player_ip_changes WHERE player_name = :name");
                     $checkStmt->bindValue(':name', $name, SQLITE3_TEXT);
                     $checkResult = $checkStmt->execute();
                     $existing = $checkResult->fetchArray(SQLITE3_ASSOC);
-
-                    if (!$existing || $existing['new_ip'] !== $ip) {
-                        $oldIp = $existing ? $existing['new_ip'] : '';
-                        $ipStmt = $db->prepare("INSERT OR REPLACE INTO player_ip_changes (player_name, old_ip, new_ip, changed_at, synced_at) VALUES (:name, :old, :new, :time, :synced)");
-                        $ipStmt->bindValue(':name', $name, SQLITE3_TEXT);
-                        $ipStmt->bindValue(':old', $oldIp, SQLITE3_TEXT);
-                        $ipStmt->bindValue(':new', $ip, SQLITE3_TEXT);
-                        $ipStmt->bindValue(':time', $now, SQLITE3_INTEGER);
-                        $ipStmt->bindValue(':synced', $now, SQLITE3_INTEGER);
-                        $ipStmt->execute();
-                        @error_log("[syncOnlinePlayers] IP更新: {$name} {$oldIp}→{$ip}");
-                    }
+                    $oldIp = $existing ? $existing['new_ip'] : '';
+                    $ipStmt = $db->prepare("INSERT OR REPLACE INTO player_ip_changes (player_name, old_ip, new_ip, changed_at, synced_at) VALUES (:name, :old, :new, :time, :synced)");
+                    $ipStmt->bindValue(':name', $name, SQLITE3_TEXT);
+                    $ipStmt->bindValue(':old', $oldIp, SQLITE3_TEXT);
+                    $ipStmt->bindValue(':new', $ip, SQLITE3_TEXT);
+                    $ipStmt->bindValue(':time', $now, SQLITE3_INTEGER);
+                    $ipStmt->bindValue(':synced', $now, SQLITE3_INTEGER);
+                    $ipStmt->execute();
                 } catch (\Throwable $e) {
                     @error_log("[syncOnlinePlayers] IP写入失败 {$name}: " . $e->getMessage());
                 }
@@ -2730,10 +2726,9 @@ function syncPlayerIps() {
         UNIQUE(ip_address)
     )");
 
-    // 批量更新玩家的IP到online_players表（带变更检测）
+    // ★ 2026-12-06：PHP 无条件信任 Java，IP 直接覆盖（去掉变更检测）
     $now = time();
-    $changedCount = 0;
-    $skippedCount = 0;
+    $updatedCount = 0;
 
     // ★ 事务包装防止 "database is locked"
     $db->exec("BEGIN IMMEDIATE");
@@ -2746,38 +2741,21 @@ function syncPlayerIps() {
             $playerName = $player['name'];
             $newIp = $player['ip'];
 
-            // 检查该玩家是否有历史IP记录
-            $stmt = $db->prepare("SELECT new_ip, old_ip, synced_at FROM player_ip_changes WHERE player_name = :player");
+            // 无条件覆盖：Java 说 IP 是什么，PHP 就存什么
+            $stmt = $db->prepare("INSERT OR REPLACE INTO player_ip_changes (player_name, old_ip, new_ip, changed_at, synced_at) VALUES (:player, :old, :new, :time, :synced)");
             $stmt->bindValue(':player', $playerName, SQLITE3_TEXT);
-            $result = $stmt->execute();
-            $row = $result->fetchArray(SQLITE3_ASSOC);
+            // 保留旧 IP 用于审计
+            $oldStmt = $db->prepare("SELECT new_ip FROM player_ip_changes WHERE player_name = :player");
+            $oldStmt->bindValue(':player', $playerName, SQLITE3_TEXT);
+            $oldResult = $oldStmt->execute();
+            $oldRow = $oldResult->fetchArray(SQLITE3_ASSOC);
+            $stmt->bindValue(':old', $oldRow ? $oldRow['new_ip'] : '', SQLITE3_TEXT);
+            $stmt->bindValue(':new', $newIp, SQLITE3_TEXT);
+            $stmt->bindValue(':time', $now, SQLITE3_INTEGER);
+            $stmt->bindValue(':synced', $now, SQLITE3_INTEGER);
+            $stmt->execute();
 
-            $hasChanged = false;
-            if (!$row) {
-                $hasChanged = true;
-            } elseif ($row['new_ip'] !== $newIp) {
-                $hasChanged = true;
-            }
-
-            if ($hasChanged) {
-                $stmt = $db->prepare("INSERT OR REPLACE INTO player_ip_changes (player_name, old_ip, new_ip, changed_at, synced_at) VALUES (:player, :old, :new, :time, :synced)");
-                $stmt->bindValue(':player', $playerName, SQLITE3_TEXT);
-                $stmt->bindValue(':old', $row ? $row['new_ip'] : '', SQLITE3_TEXT);
-                $stmt->bindValue(':new', $newIp, SQLITE3_TEXT);
-                $stmt->bindValue(':time', $now, SQLITE3_INTEGER);
-                $stmt->bindValue(':synced', $now, SQLITE3_INTEGER);
-                $stmt->execute();
-
-                $changedCount++;
-
-                if ($row && $row['synced_at'] > 0) {
-                    $stmtReset = $db->prepare("UPDATE player_ip_changes SET synced_at = 0 WHERE player_name = :player");
-                    $stmtReset->bindValue(':player', $playerName, SQLITE3_TEXT);
-                    $stmtReset->execute();
-                }
-            } else {
-                $skippedCount++;
-            }
+            $updatedCount++;
         }
 
         $db->exec("COMMIT");
@@ -2787,8 +2765,7 @@ function syncPlayerIps() {
     }
 
     success([
-        'changed' => $changedCount,
-        'skipped' => $skippedCount,
+        'updated' => $updatedCount,
         'total' => count($players)
     ], "同步IP: {$changedCount}个变更, {$skippedCount}个跳过");
 }
@@ -3181,22 +3158,20 @@ function pushPlayerLoginStatus() {
                     changed_at INTEGER NOT NULL,
                     synced_at INTEGER DEFAULT 0
                 )");
+                // ★ 2026-12-06：PHP 无条件信任 Java，去掉变更检测，直接覆盖
                 $checkStmt = $db->prepare("SELECT new_ip FROM player_ip_changes WHERE player_name = :player");
                 $checkStmt->bindValue(':player', $player, SQLITE3_TEXT);
                 $checkResult = $checkStmt->execute();
                 $existing = $checkResult->fetchArray(SQLITE3_ASSOC);
-
-                if (!$existing || $existing['new_ip'] !== $playerIp) {
-                    $oldIp = $existing ? $existing['new_ip'] : '';
-                    $ipStmt = $db->prepare("INSERT OR REPLACE INTO player_ip_changes (player_name, old_ip, new_ip, changed_at, synced_at) VALUES (:name, :old, :new, :time, :synced)");
-                    $ipStmt->bindValue(':name', $player, SQLITE3_TEXT);
-                    $ipStmt->bindValue(':old', $oldIp, SQLITE3_TEXT);
-                    $ipStmt->bindValue(':new', $playerIp, SQLITE3_TEXT);
-                    $ipStmt->bindValue(':time', $now, SQLITE3_INTEGER);
-                    $ipStmt->bindValue(':synced', $now, SQLITE3_INTEGER);
-                    $ipStmt->execute();
-                    @error_log("[pushPlayerLoginStatus] IP更新: {$player} {$oldIp}→{$playerIp}");
-                }
+                $oldIp = $existing ? $existing['new_ip'] : '';
+                $ipStmt = $db->prepare("INSERT OR REPLACE INTO player_ip_changes (player_name, old_ip, new_ip, changed_at, synced_at) VALUES (:name, :old, :new, :time, :synced)");
+                $ipStmt->bindValue(':name', $player, SQLITE3_TEXT);
+                $ipStmt->bindValue(':old', $oldIp, SQLITE3_TEXT);
+                $ipStmt->bindValue(':new', $playerIp, SQLITE3_TEXT);
+                $ipStmt->bindValue(':time', $now, SQLITE3_INTEGER);
+                $ipStmt->bindValue(':synced', $now, SQLITE3_INTEGER);
+                $ipStmt->execute();
+                @error_log("[pushPlayerLoginStatus] IP覆盖: {$player} {$oldIp}→{$playerIp}");
             } catch (\Throwable $e) {
                 @error_log("[pushPlayerLoginStatus] IP写入失败 {$player}: " . $e->getMessage());
             }

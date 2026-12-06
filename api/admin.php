@@ -2221,7 +2221,9 @@ function batchGetPlayerIps($db, $playerNames) {
     if (empty($playerNames)) return $ipMap;
     $placeholders = implode(',', array_fill(0, count($playerNames), '?'));
 
-    // 1. 从 player_ip_changes 获取最新IP（简单查询，兼容所有SQLite版本）
+    // ★ 2026-12-06：PHP 无条件信任 Java，IP 只从 player_ip_changes（Java 推送）读取。
+    //   去掉 web_session_log 兜底——那是 PHP 侧自己记录的 Web 登录 IP，与 Java MC 连接 IP
+    //   可能不同（同一玩家不同网络路径），导致后台显示与游戏内 /info 不一致。
     try {
         $ipStmt = $db->prepare("SELECT player_name, new_ip AS ip_address FROM player_ip_changes WHERE player_name IN ($placeholders) ORDER BY changed_at DESC");
         $idx = 1;
@@ -2237,35 +2239,6 @@ function batchGetPlayerIps($db, $playerNames) {
         }
     } catch (\Throwable $e) {
         @error_log("[batchGetPlayerIps] player_ip_changes error: " . $e->getMessage());
-    }
-
-    // 2. 缺失的去 web_session_log 补查
-    $missing = [];
-    foreach ($playerNames as $pn) {
-        $key = strtolower($pn);
-        if (!isset($ipMap[$key])) {
-            $missing[] = $pn;
-        }
-    }
-
-    if (!empty($missing)) {
-        $placeholders2 = implode(',', array_fill(0, count($missing), '?'));
-        try {
-            $stmt2 = $db->prepare("SELECT player_name, ip_address FROM web_session_log WHERE player_name IN ($placeholders2) ORDER BY login_time DESC");
-            $idx2 = 1;
-            foreach ($missing as $mn) {
-                $stmt2->bindValue($idx2++, $mn, SQLITE3_TEXT);
-            }
-            $res2 = $stmt2->execute();
-            while ($row = $res2->fetchArray(SQLITE3_ASSOC)) {
-                $key = strtolower($row['player_name']);
-                if (!isset($ipMap[$key])) {
-                    $ipMap[$key] = $row['ip_address'];
-                }
-            }
-        } catch (\Throwable $e2) {
-            @error_log("[batchGetPlayerIps] web_session_log error: " . $e2->getMessage());
-        }
     }
 
     return $ipMap;
