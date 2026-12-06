@@ -9218,6 +9218,11 @@ public class WebManager {
             if (nm0 == null || nm0.isEmpty()) continue;
             Object ipObj0 = dbMgr.getField(nm0, "ip_address");
             String ip0 = ipObj0 != null ? String.valueOf(ipObj0) : null;
+            if (ip0 == null || ip0.isEmpty()) {
+                // ★ 兜底顺序：last_login_ip（与 /info 显示一致）→ register_ip
+                Object loginIpObj = dbMgr.getField(nm0, "last_login_ip");
+                ip0 = loginIpObj != null ? String.valueOf(loginIpObj) : null;
+            }
             if (ip0 == null || ip0.isEmpty()) ip0 = (String) row0.get("register_ip");
             if (ip0 == null || ip0.isEmpty()) continue;
             Map<String, Object> r0 = new LinkedHashMap<>();
