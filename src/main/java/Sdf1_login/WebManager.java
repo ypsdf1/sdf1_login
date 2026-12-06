@@ -4171,8 +4171,13 @@ public class WebManager {
         final Map<String, String> map;   // DB 列名 -> Java 侧字段名
         final boolean pull;         // PHP 侧的行可否写回本地
         final boolean pushOnExtra;  // extra 是否也触发推送（PHP 侧「整表重建」的类别必须开）
+        final boolean pushOnChanged; // changed 时强制 push（Java 权威类：分歧时 Java 盖 PHP）
         AlignCfg(String cat, String[] keycols, String[] hashcols, String[] intcols,
                  Map<String, String> map, boolean pull, boolean pushOnExtra) {
+            this(cat, keycols, hashcols, intcols, map, pull, pushOnExtra, false);
+        }
+        AlignCfg(String cat, String[] keycols, String[] hashcols, String[] intcols,
+                 Map<String, String> map, boolean pull, boolean pushOnExtra, boolean pushOnChanged) {
             this.cat = cat;
             this.keycols = keycols;
             this.hashcols = hashcols;
@@ -4180,6 +4185,7 @@ public class WebManager {
             this.map = map;
             this.pull = pull;
             this.pushOnExtra = pushOnExtra;
+            this.pushOnChanged = pushOnChanged;
         }
         /** DB 列名 -> Java 行里的字段名（没映射就原样） */
         String jf(String dbCol) {
@@ -4225,12 +4231,13 @@ public class WebManager {
                 new String[]{"amount"},
                 alignMap(), true, false));
         // —— 玩家 IP（PHP player_ip_changes，列名叫 new_ip，Java 侧叫 ip）——
-        // ★ 2026-12-06：Java 是权威数据。数据有分歧→Java盖PHP，pull=false（PHP绝不反向盖Java）
+        // ★ 2026-12-06：Java 权威。pull=true（Java空+PHP有→PHP补Java空白）；
+        //   pushOnChanged=true（两边都有且分歧→Java盖PHP，绝不走pull反向盖Java）
         ALIGN_CFGS.put("ips", new AlignCfg("ips",
                 new String[]{"player_name"},
                 new String[]{"player_name", "new_ip"},
                 new String[]{},
-                alignMap("player_name", "name", "new_ip", "ip"), false, false));
+                alignMap("player_name", "name", "new_ip", "ip"), true, false, true));
         // —— 服务商（Java 权威名单，PHP 多出来的先留着不覆盖本地）——
         ALIGN_CFGS.put("providers", new AlignCfg("providers",
                 new String[]{"player_name"},
@@ -4583,10 +4590,13 @@ public class WebManager {
             String last = seen.get(k);
             if (last == null || !last.equals(jh)) {
                 ar.pushKeys.add(k);                                     // 交换之后 Java 改过 → 推
-            } else if (cfg.pull) {
-                ar.pullKeys.add(k);                                     // 只有 PHP 改过 → 收
+            } else if (cfg.pull && !cfg.pushOnChanged) {
+                ar.pullKeys.add(k);                                     // 只有 PHP 改过 → 收（非权威类才 pull）
             }
-            // pull=false 的类别（PHP 改的）：既不推也不收，保持 Java 权威
+            // ★ Java 权威类（pushOnChanged=true）：分歧时永远 push Java→PHP，绝不走 pull 反向盖 Java
+            if (cfg.pushOnChanged) {
+                ar.pushKeys.add(k);
+            }
         }
         for (String k : ar.extra) {
             if (cfg.pull) {
@@ -4748,6 +4758,9 @@ public class WebManager {
                     String ip = strOf(row.get("ip"));
                     if (name.isEmpty() || ip.isEmpty()) return false;
                     if (!dbMgr.userExists(name)) return false;   // 用户还没拉回来，等 users 类别处理
+                    // ★ 只在 Java 的 ip_address 为空时才写入（PHP 补 Java 空白），绝不覆盖已有值
+                    String existingIp = strOf(dbMgr.getField(name, "ip_address"));
+                    if (!existingIp.isEmpty()) return false;
                     dbMgr.setField(name, "ip_address", ip);
                     return true;
                 }
