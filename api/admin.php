@@ -906,9 +906,32 @@ function retryQueryFailedIpLocations() {
 }
 
 /**
- * 实际执行IP查询（四线国内免费大厂API + IP9兜底）
- * ★ 核心策略：每个接口返回结果后先验证格式，无效则继续尝试下一个
- * 避免太平洋返回"省份 运营商"（无城市）就直接结束
+ * 读取 ipcfg.json 配置（IP查询接口供应商配置）
+ * 返回 ['key' => ['uapipro' => null|'xxx', 'ip9' => ['baseurl'=>'', 'token'=>null], 'ipwhois'=>null], ...]
+ */
+function loadIpCfg() {
+    static $cfg = null;
+    if ($cfg !== null) return $cfg;
+    $cfg = ['key' => [], '默认使用' => 'uapipro'];
+    try {
+        $file = __DIR__ . '/../ipcfg.json';
+        if (file_exists($file)) {
+            $data = json_decode(file_get_contents($file), true);
+            if ($data && isset($data['key']) && is_array($data['key'])) {
+                $cfg['key'] = $data['key'];
+            }
+            if (isset($data['默认使用'])) {
+                $cfg['默认使用'] = $data['默认使用'];
+            }
+        }
+    } catch (\Throwable $e) {}
+    return $cfg;
+}
+
+/**
+ * 实际执行IP查询（七级供应商链 + 统一中文输出）
+ * ★ 核心策略：按优先级依次尝试，每个接口返回结果后先验证格式，无效则继续下一个
+ * 供应商顺序：uapipro → ip9 → ip-api → ip-sb → ipinfo → ipwhois → 夏柔API(aa1.cn兜底)
  */
 function doQueryIpLocation($ip) {
     if (!$ip || $ip === '-' || $ip === '127.0.0.1' || strpos($ip, '10.') === 0 || strpos($ip, '192.168.') === 0) {
@@ -918,121 +941,250 @@ function doQueryIpLocation($ip) {
     static $cache = [];
     if (isset($cache[$ip])) return $cache[$ip];
 
-    // ★ 单IP总超时控制：5秒内必须完成，防止4个API依次超时导致PHP挂起
     $startTime = microtime(true);
-    $maxTimePerIp = 5; // 秒
-
-    // 收集所有结果，优先选有效格式
+    $maxTimePerIp = 8; // 秒（七级链，给足时间）
     $bestResult = null;
+    $ipCfg = loadIpCfg();
+    $keys = $ipCfg['key'];
 
-    // ========== 线路1: 太平洋电脑网 ==========
-    @error_log("[IP_QUERY_API] Trying PConline: $ip");
-    $r1 = fetchPconline($ip);
-    if ($r1 !== null) {
-        $r1Loc = trim($r1);
-        @error_log("[IP_QUERY_API] PConline RESULT: $ip -> $r1Loc");
-        if (isValidIpLocationFormat($r1Loc)) {
-            @error_log("[IP_QUERY_API] PConline VALID: $ip -> $r1Loc");
-            $cache[$ip] = ['location' => $r1Loc, 'ip' => $ip];
-            return $cache[$ip];
-        } else {
-            @error_log("[IP_QUERY_API] PConline INVALID FORMAT (will try next): $ip -> $r1Loc");
-            $bestResult = $r1Loc;
+    // ========== 供应商1: uapipro (uapis.cn) ==========
+    try {
+        $uapisKey = isset($keys['uapipro']) ? $keys['uapipro'] : null;
+        $url = 'https://uapis.cn/api/v1/network/ipinfo?ip=' . urlencode($ip);
+        $headers = ["Accept: application/json\r\n", "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) SDF1_IP_Lookup/1.0\r\n"];
+        if ($uapisKey) {
+            $headers[] = "Authorization: Bearer " . $uapisKey . "\r\n";
         }
-    } else {
-        @error_log("[IP_QUERY_API] PConline FAILED: $ip");
-    }
+        $ctx = stream_context_create([
+            'http' => ['method' => 'GET', 'timeout' => 3, 'ignore_errors' => true, 'header' => implode("\r\n", $headers)],
+            'ssl' => ['verify_peer' => false, 'verify_peer_name' => false]
+        ]);
+        $resp = @file_get_contents($url, false, $ctx);
+        if ($resp) {
+            $d = json_decode($resp, true);
+            if ($d && isset($d['region']) && $d['region'] !== '' && strpos($d['region'], 'China') === false) {
+                $loc = trim($d['region']);
+                if (isset($d['isp']) && $d['isp'] !== '') $loc .= ' ' . $d['isp'];
+                if (isValidIpLocationFormat($loc)) {
+                    $cache[$ip] = ['location' => $loc, 'ip' => $ip];
+                    return $cache[$ip];
+                }
+                if (!$bestResult) $bestResult = $loc;
+            }
+        }
+    } catch (\Throwable $e) {}
 
-    // ★ 总超时检查
     if (microtime(true) - $startTime > $maxTimePerIp) {
-        @error_log("[IP_QUERY_API] TIMEOUT after PConline: $ip (elapsed=" . round(microtime(true) - $startTime, 1) . "s)");
         $cache[$ip] = ['location' => $bestResult ?: '查询失败'];
         return $cache[$ip];
     }
 
-    // ========== 线路2: 百度OpenData ==========
-    @error_log("[IP_QUERY_API] Trying Baidu: $ip");
-    $r2 = fetchIpApiWithTimeout('https://opendata.baidu.com/api.php?query=' . urlencode($ip) . '&resource_id=6006&oe=utf8&format=json', function($d) {
-        if ($d && isset($d['data']) && is_array($d['data']) && !empty($d['data'])) {
-            $loc = $d['data'][0]['location'] ?? null;
-            @error_log("[IP_QUERY_API] Baidu RAW DATA: " . json_encode($d, JSON_UNESCAPED_UNICODE));
-            if ($loc && $loc !== '--' && strpos($loc, '中国 ') !== 0) return $loc;
-        }
-        return null;
-    }, 2);
-    if ($r2 !== null) {
-        @error_log("[IP_QUERY_API] Baidu RESULT: $ip -> $r2");
-        if (isValidIpLocationFormat($r2)) {
-            @error_log("[IP_QUERY_API] Baidu VALID: $ip -> $r2");
-            $cache[$ip] = ['location' => $r2, 'ip' => $ip];
-            return $cache[$ip];
-        } else {
-            @error_log("[IP_QUERY_API] Baidu INVALID FORMAT: $ip -> $r2");
-            if (!$bestResult) $bestResult = $r2;
-        }
+    // ========== 供应商2: ip9 (ip9.com.cn) ==========
+    // ★ ip9 支持 baseurl+token（付费端点），没配就走公共端点
+    $ip9Cfg = isset($keys['ip9']) && is_array($keys['ip9']) ? $keys['ip9'] : null;
+    $ip9BaseUrl = $ip9Cfg ? trim($ip9Cfg['baseurl'] ?? '') : '';
+    $ip9Token = $ip9Cfg ? ($ip9Cfg['token'] ?? null) : null;
+    if ($ip9BaseUrl !== '') {
+        // 付费端点：用配置的 baseurl + token
+        try {
+            $url = $ip9BaseUrl . (strpos($ip9BaseUrl, '?') !== false ? '&' : '?') . 'ip=' . urlencode($ip);
+            $headers = ["Accept: application/json\r\n", "User-Agent: Mozilla/5.0 SDF1_IP_Lookup/1.0\r\n"];
+            if ($ip9Token) $headers[] = "Authorization: Bearer " . $ip9Token . "\r\n";
+            $ctx = stream_context_create([
+                'http' => ['method' => 'GET', 'timeout' => 3, 'ignore_errors' => true, 'header' => implode("\r\n", $headers)],
+                'ssl' => ['verify_peer' => false, 'verify_peer_name' => false]
+            ]);
+            $resp = @file_get_contents($url, false, $ctx);
+            if ($resp) {
+                $d = json_decode($resp, true);
+                if ($d && isset($d['ret']) && $d['ret'] == 200) {
+                    $item = isset($d['data'][0]) && is_array($d['data'][0]) ? $d['data'][0] : (isset($d['data']['prov']) ? $d['data'] : null);
+                    if ($item) {
+                        $loc = '';
+                        if (isset($item['prov'])) $loc .= $item['prov'];
+                        if (isset($item['city'])) $loc .= $item['city'];
+                        if (isset($item['isp'])) $loc .= ' ' . $item['isp'];
+                        $loc = trim($loc);
+                        if (isValidIpLocationFormat($loc)) {
+                            $cache[$ip] = ['location' => $loc, 'ip' => $ip];
+                            return $cache[$ip];
+                        }
+                        if (!$bestResult) $bestResult = $loc;
+                    }
+                }
+            }
+        } catch (\Throwable $e) {}
     } else {
-        @error_log("[IP_QUERY_API] Baidu FAILED: $ip");
+        // 公共端点（匿名）
+        $ip9Result = queryIpLocationFromIp9($ip);
+        if ($ip9Result && $ip9Result['location'] !== '查询失败' && $ip9Result['location'] !== '内网IP') {
+            $r2Loc = $ip9Result['location'];
+            if (isValidIpLocationFormat($r2Loc)) {
+                $cache[$ip] = ['location' => $r2Loc, 'ip' => $ip];
+                return $cache[$ip];
+            }
+            if (!$bestResult) $bestResult = $r2Loc;
+        }
     }
 
-    // ★ 总超时检查
     if (microtime(true) - $startTime > $maxTimePerIp) {
-        @error_log("[IP_QUERY_API] TIMEOUT after Baidu: $ip (elapsed=" . round(microtime(true) - $startTime, 1) . "s)");
         $cache[$ip] = ['location' => $bestResult ?: '查询失败'];
         return $cache[$ip];
     }
 
-    // ========== 线路3: aa1.cn ==========
-    @error_log("[IP_QUERY_API] Trying aa1.cn: $ip");
-    $r3 = fetchIpApiWithTimeout('https://v.api.aa1.cn/api/ipcha-baidu/?ip=' . urlencode($ip), function($d) {
-        if ($d && isset($d['code']) && $d['code'] == 1) {
-            $loc = $d['ip_add'] ?? null;
-            @error_log("[IP_QUERY_API] aa1.cn RAW DATA: " . json_encode($d, JSON_UNESCAPED_UNICODE));
-            if ($loc && $loc !== '未知' && strpos($loc, '中国 ') !== 0) return $loc;
+    // ========== 供应商3: ip-api (ip-api.com) ==========
+    try {
+        $url = 'http://ip-api.com/json/' . urlencode($ip) . '?lang=zh-CN&fields=status,country,regionName,city,isp';
+        $ctx = stream_context_create([
+            'http' => ['method' => 'GET', 'timeout' => 3, 'ignore_errors' => true, 'header' => "Accept: application/json\r\nUser-Agent: Mozilla/5.0 SDF1_IP_Lookup/1.0\r\n"]
+        ]);
+        $resp = @file_get_contents($url, false, $ctx);
+        if ($resp) {
+            $d = json_decode($resp, true);
+            if ($d && isset($d['status']) && $d['status'] === 'success') {
+                $loc = '';
+                if (isset($d['country'])) $loc .= $d['country'];
+                if (isset($d['regionName']) && $d['regionName'] !== '') $loc .= ' ' . $d['regionName'];
+                if (isset($d['city']) && $d['city'] !== '') $loc .= ' ' . $d['city'];
+                if (isset($d['isp']) && $d['isp'] !== '') $loc .= ' ' . $d['isp'];
+                $loc = trim($loc);
+                if (isValidIpLocationFormat($loc)) {
+                    $cache[$ip] = ['location' => $loc, 'ip' => $ip];
+                    return $cache[$ip];
+                }
+                if (!$bestResult) $bestResult = $loc;
+            }
         }
-        return null;
-    }, 2);
-    if ($r3 !== null) {
-        @error_log("[IP_QUERY_API] aa1.cn RESULT: $ip -> $r3");
-        if (isValidIpLocationFormat($r3)) {
-            @error_log("[IP_QUERY_API] aa1.cn VALID: $ip -> $r3");
-            $cache[$ip] = ['location' => $r3, 'ip' => $ip];
-            return $cache[$ip];
-        } else {
-            @error_log("[IP_QUERY_API] aa1.cn INVALID FORMAT: $ip -> $r3");
-            if (!$bestResult) $bestResult = $r3;
-        }
-    } else {
-        @error_log("[IP_QUERY_API] aa1.cn FAILED: $ip");
-    }
+    } catch (\Throwable $e) {}
 
-    // ★ 总超时检查
     if (microtime(true) - $startTime > $maxTimePerIp) {
-        @error_log("[IP_QUERY_API] TIMEOUT after aa1.cn: $ip (elapsed=" . round(microtime(true) - $startTime, 1) . "s)");
         $cache[$ip] = ['location' => $bestResult ?: '查询失败'];
         return $cache[$ip];
     }
 
-    // ========== 线路4: IP9（兜底，格式最准） ==========
-    @error_log("[IP_QUERY_API] Trying IP9 (fallback): $ip");
-    $ip9Result = queryIpLocationFromIp9($ip);
-    if ($ip9Result && $ip9Result['location'] !== '查询失败' && $ip9Result['location'] !== '内网IP') {
-        $r4Loc = $ip9Result['location'];
-        @error_log("[IP_QUERY_API] IP9 RESULT: $ip -> $r4Loc");
-        if (isValidIpLocationFormat($r4Loc)) {
-            @error_log("[IP_QUERY_API] IP9 VALID: $ip -> $r4Loc");
-            $cache[$ip] = ['location' => $r4Loc, 'ip' => $ip];
-            return $cache[$ip];
-        } else {
-            @error_log("[IP_QUERY_API] IP9 INVALID FORMAT: $ip -> $r4Loc");
-            if (!$bestResult) $bestResult = $r4Loc;
+    // ========== 供应商4: ip.sb ==========
+    try {
+        $url = 'https://api.ip.sb/geoip/' . urlencode($ip);
+        $ctx = stream_context_create([
+            'http' => ['method' => 'GET', 'timeout' => 3, 'ignore_errors' => true, 'header' => "Accept: application/json\r\nUser-Agent: Mozilla/5.0 SDF1_IP_Lookup/1.0\r\n"],
+            'ssl' => ['verify_peer' => false, 'verify_peer_name' => false]
+        ]);
+        $resp = @file_get_contents($url, false, $ctx);
+        if ($resp) {
+            $d = json_decode($resp, true);
+            if ($d && isset($d['country']) && $d['country'] !== '') {
+                $loc = $d['country'];
+                if (isset($d['region']) && $d['region'] !== '') $loc .= ' ' . $d['region'];
+                if (isset($d['city']) && $d['city'] !== '') $loc .= ' ' . $d['city'];
+                if (isset($d['organization']) && $d['organization'] !== '') $loc .= ' ' . $d['organization'];
+                $loc = trim($loc);
+                if (isValidIpLocationFormat($loc)) {
+                    $cache[$ip] = ['location' => $loc, 'ip' => $ip];
+                    return $cache[$ip];
+                }
+                if (!$bestResult) $bestResult = $loc;
+            }
         }
-    } else {
-        @error_log("[IP_QUERY_API] IP9 FAILED: $ip -> " . ($ip9Result['location'] ?? 'null'));
+    } catch (\Throwable $e) {}
+
+    if (microtime(true) - $startTime > $maxTimePerIp) {
+        $cache[$ip] = ['location' => $bestResult ?: '查询失败'];
+        return $cache[$ip];
     }
 
-    // ★ 所有接口都没返回有效格式：返回"查询失败"，不返回无效格式
-    @error_log("[IP_QUERY_API] ALL FAILED/INVALID: $ip (bestResult=" . ($bestResult ?: 'null') . ", elapsed=" . round(microtime(true) - $startTime, 1) . "s)");
-    $cache[$ip] = ['location' => '查询失败'];
+    // ========== 供应商5: ipinfo (ipinfo.io) ==========
+    try {
+        $ipinfoKey = isset($keys['ipinfo']) ? $keys['ipinfo'] : null;
+        $url = 'https://ipinfo.io/' . urlencode($ip) . '/json';
+        $headers = ["Accept: application/json\r\n", "User-Agent: Mozilla/5.0 SDF1_IP_Lookup/1.0\r\n"];
+        if ($ipinfoKey) {
+            $headers[] = "Authorization: Bearer " . $ipinfoKey . "\r\n";
+        }
+        $ctx = stream_context_create([
+            'http' => ['method' => 'GET', 'timeout' => 3, 'ignore_errors' => true, 'header' => implode("\r\n", $headers)],
+            'ssl' => ['verify_peer' => false, 'verify_peer_name' => false]
+        ]);
+        $resp = @file_get_contents($url, false, $ctx);
+        if ($resp) {
+            $d = json_decode($resp, true);
+            if ($d && isset($d['country']) && $d['country'] !== '') {
+                $loc = $d['country'];
+                if (isset($d['region']) && $d['region'] !== '') $loc .= ' ' . $d['region'];
+                if (isset($d['city']) && $d['city'] !== '') $loc .= ' ' . $d['city'];
+                if (isset($d['org']) && $d['org'] !== '') $loc .= ' ' . $d['org'];
+                $loc = trim($loc);
+                if (isValidIpLocationFormat($loc)) {
+                    $cache[$ip] = ['location' => $loc, 'ip' => $ip];
+                    return $cache[$ip];
+                }
+                if (!$bestResult) $bestResult = $loc;
+            }
+        }
+    } catch (\Throwable $e) {}
+
+    if (microtime(true) - $startTime > $maxTimePerIp) {
+        $cache[$ip] = ['location' => $bestResult ?: '查询失败'];
+        return $cache[$ip];
+    }
+
+    // ========== 供应商6: ipwhois (ipwhois.io) ==========
+    try {
+        $ipwhoisKey = isset($keys['ipwhois']) ? $keys['ipwhois'] : null;
+        $url = 'https://ipwhois.io/json/' . urlencode($ip);
+        $headers = ["Accept: application/json\r\n", "User-Agent: Mozilla/5.0 SDF1_IP_Lookup/1.0\r\n"];
+        if ($ipwhoisKey) {
+            $headers[] = "Authorization: Bearer " . $ipwhoisKey . "\r\n";
+        }
+        $ctx = stream_context_create([
+            'http' => ['method' => 'GET', 'timeout' => 3, 'ignore_errors' => true, 'header' => implode("\r\n", $headers)],
+            'ssl' => ['verify_peer' => false, 'verify_peer_name' => false]
+        ]);
+        $resp = @file_get_contents($url, false, $ctx);
+        if ($resp) {
+            $d = json_decode($resp, true);
+            if ($d && isset($d['country']) && $d['country'] !== '') {
+                $loc = $d['country'];
+                if (isset($d['region']) && $d['region'] !== '') $loc .= ' ' . $d['region'];
+                if (isset($d['city']) && $d['city'] !== '') $loc .= ' ' . $d['city'];
+                if (isset($d['org']) && $d['org'] !== '') $loc .= ' ' . $d['org'];
+                $loc = trim($loc);
+                if (isValidIpLocationFormat($loc)) {
+                    $cache[$ip] = ['location' => $loc, 'ip' => $ip];
+                    return $cache[$ip];
+                }
+                if (!$bestResult) $bestResult = $loc;
+            }
+        }
+    } catch (\Throwable $e) {}
+
+    if (microtime(true) - $startTime > $maxTimePerIp) {
+        $cache[$ip] = ['location' => $bestResult ?: '查询失败'];
+        return $cache[$ip];
+    }
+
+    // ========== 供应商7: 夏柔API aa1.cn（兜底） ==========
+    try {
+        $url = 'https://v.api.aa1.cn/api/ipcha-baidu/?ip=' . urlencode($ip);
+        $ctx = stream_context_create([
+            'http' => ['method' => 'GET', 'timeout' => 3, 'ignore_errors' => true, 'header' => "Accept: application/json\r\nUser-Agent: Mozilla/5.0 SDF1_IP_Lookup/1.0\r\n"],
+            'ssl' => ['verify_peer' => false, 'verify_peer_name' => false]
+        ]);
+        $resp = @file_get_contents($url, false, $ctx);
+        if ($resp) {
+            $d = json_decode($resp, true);
+            if ($d && isset($d['code']) && $d['code'] == 1 && isset($d['ip_add']) && $d['ip_add'] !== '' && strpos($d['ip_add'], '中国 ') !== 0) {
+                $loc = trim($d['ip_add']);
+                if (isValidIpLocationFormat($loc)) {
+                    $cache[$ip] = ['location' => $loc, 'ip' => $ip];
+                    return $cache[$ip];
+                }
+                if (!$bestResult) $bestResult = $loc;
+            }
+        }
+    } catch (\Throwable $e) {}
+
+    // ★ 所有接口都没返回有效格式
+    $cache[$ip] = ['location' => $bestResult ?: '查询失败'];
     return $cache[$ip];
 }
 
