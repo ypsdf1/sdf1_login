@@ -9293,16 +9293,25 @@ public class WebManager {
             Object realIpObj = row0.get("_real_ip");
             String ip0 = realIpObj != null ? String.valueOf(realIpObj) : null;
             if (ip0 == null || ip0.isEmpty()) {
-                Object ipObj0 = dbMgr.getField(nm0, "ip_address");
-                ip0 = ipObj0 != null ? String.valueOf(ipObj0) : null;
-            }
-            if (ip0 == null || ip0.isEmpty()) {
-                // ★ 兜底顺序：last_login_ip（与 /info 显示一致）→ register_ip
+                // ★ 2026-12-06：last_login_ip 优先（recordIP登录时写入的权威值），
+                //   ip_address 可能被旧版pull回写过脏值（如 SYDMB ip_address=111.126.154.146 但 last_login_ip=36.113.182.179）
                 Object loginIpObj = dbMgr.getField(nm0, "last_login_ip");
                 ip0 = loginIpObj != null ? String.valueOf(loginIpObj) : null;
             }
+            if (ip0 == null || ip0.isEmpty()) {
+                Object ipObj0 = dbMgr.getField(nm0, "ip_address");
+                ip0 = ipObj0 != null ? String.valueOf(ipObj0) : null;
+            }
             if (ip0 == null || ip0.isEmpty()) ip0 = (String) row0.get("register_ip");
             if (ip0 == null || ip0.isEmpty()) continue;
+            // ★ 清理脏 ip_address：last_login_ip 是权威值，如果 ip_address 与之不同，回写 ip_address
+            if (realIpObj == null) {
+                Object dbIpAddr = dbMgr.getField(nm0, "ip_address");
+                String dbIpAddrStr = dbIpAddr != null ? String.valueOf(dbIpAddr) : null;
+                if (dbIpAddrStr != null && !dbIpAddrStr.isEmpty() && !dbIpAddrStr.equals(ip0)) {
+                    dbMgr.setField(nm0, "ip_address", ip0);
+                }
+            }
             Map<String, Object> r0 = new LinkedHashMap<>();
             r0.put("name", nm0);
             r0.put("ip", ip0);
