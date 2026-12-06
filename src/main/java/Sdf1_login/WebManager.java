@@ -2010,7 +2010,7 @@ public class WebManager {
     private volatile boolean activeSyncStopped = false;
     private volatile long nextSyncTime = 0;
     private void scheduleNextSync() {
-        long interval = 60000L + (long) (Math.random() * 30000); // 60~90秒
+        long interval = 30000L + (long) (Math.random() * 60000); // 30~90秒
         nextSyncTime = System.currentTimeMillis() + interval;
     }
     // 交易同步请求触发器：立即触发一次拉取
