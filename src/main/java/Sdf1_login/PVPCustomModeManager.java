@@ -252,6 +252,16 @@ public class PVPCustomModeManager {
      */
     public static boolean applyConfigKey(CustomConfig cfg, String key, String val) {
         String k = key.toLowerCase();
+        // ★ 第125批订正16：复数归一化——用户常敲 --cards/--tools/--seeds（pvp.md 写单数 card/tool/seed）
+        if (k.endsWith("s")) {
+            String sing = k.substring(0, k.length() - 1);
+            if (sing.equals("card") || sing.equals("tool") || sing.equals("block") || sing.equals("bloack")
+                    || sing.equals("air") || sing.equals("type") || sing.equals("seed") || sing.equals("item")
+                    || sing.equals("kill") || sing.equals("force") || sing.equals("build") || sing.equals("shield")
+                    || sing.equals("bare") || sing.equals("room")) {
+                k = sing;
+            }
+        }
         switch (k) {
             case "force": case "tool":
                 cfg.forceEquip = parseBoolStatic(val); return true;
@@ -285,7 +295,9 @@ public class PVPCustomModeManager {
                 return true;
             }
             case "seed": {
-                if (val.equalsIgnoreCase("随机") || val.equalsIgnoreCase("random") || val.isEmpty()) {
+                // ★ 第125批订正16：--seed=null 字面量 → 随机种子（null），不是 parseLong 异常
+                String sv = val == null ? "" : val.toLowerCase().trim();
+                if (sv.equals("null") || sv.equals("随机") || sv.equals("random") || sv.isEmpty()) {
                     cfg.seed = null; return true;
                 }
                 try { cfg.seed = Long.parseLong(val); return true; }
