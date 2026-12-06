@@ -9219,13 +9219,36 @@ public class WebManager {
         // 获取所有玩家名称和当前IP
         List<Map<String, Object>> allUsers = dbMgr.getAllUsers();
         if (allUsers.isEmpty()) return;
+        // ★ 在线玩家实时IP覆盖DB值（玩家在线但未重新登录时DB可能还是旧值）
+        java.util.Set<String> onlineNames = new java.util.HashSet<>();
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            onlineNames.add(p.getName());
+            try {
+                java.net.InetSocketAddress addr = p.getAddress();
+                if (addr != null && addr.getAddress() != null) {
+                    String realIp = addr.getAddress().getHostAddress();
+                    // 找到该玩家在 allUsers 里的行，覆盖 ip
+                    for (Map<String, Object> row : allUsers) {
+                        if (p.getName().equals((String) row.get("player_name"))) {
+                            row.put("_real_ip", realIp);
+                            break;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
         // ★ 双向对账（多退少补）：IP 清单与 PHP 一致就一条都不发
         List<Map<String, Object>> ipRows = new ArrayList<>();
         for (Map<String, Object> row0 : allUsers) {
             String nm0 = (String) row0.get("player_name");
             if (nm0 == null || nm0.isEmpty()) continue;
-            Object ipObj0 = dbMgr.getField(nm0, "ip_address");
-            String ip0 = ipObj0 != null ? String.valueOf(ipObj0) : null;
+            // ★ 在线玩家优先用实时IP
+            Object realIpObj = row0.get("_real_ip");
+            String ip0 = realIpObj != null ? String.valueOf(realIpObj) : null;
+            if (ip0 == null || ip0.isEmpty()) {
+                Object ipObj0 = dbMgr.getField(nm0, "ip_address");
+                ip0 = ipObj0 != null ? String.valueOf(ipObj0) : null;
+            }
             if (ip0 == null || ip0.isEmpty()) {
                 // ★ 兜底顺序：last_login_ip（与 /info 显示一致）→ register_ip
                 Object loginIpObj = dbMgr.getField(nm0, "last_login_ip");
@@ -9240,17 +9263,10 @@ public class WebManager {
         }
         AlignResult arAlign = alignGate("ips", ipRows);
         if (arAlign == null) {
-            plugin.getLogger().warning("[syncAllPlayerIps] 对账无答复，跳过本轮");
-            return;
+            return;  // 对账无答复，静默跳过（不刷屏）
         }
-        if (!arAlign.needPush()) {
-            plugin.getLogger().info("[syncAllPlayerIps] 对账一致，无需推送（Java " + ipRows.size() + "条 / PHP " + arAlign.phpCount + "条）");
-            return;
-        }
-        if (arAlign.pulled > 0) {
-            plugin.getLogger().info("[syncAllPlayerIps] 本轮只收不发（pulled=" + arAlign.pulled + "）");
-            return;
-        }
+        if (!arAlign.needPush()) return;   // 两边一致 → 零发送（静默，不刷屏）
+        if (arAlign.pulled > 0) return;    // 本轮只收不发
         plugin.getLogger().info("[syncAllPlayerIps] 需推送 " + arAlign.pushKeys.size() + " 条（missing=" + arAlign.missing + " changed=" + arAlign.changed + "）");
         // ★ 2026-10-06 只推对账裁决出的差集（missing + 本机改过的 changed），绝不全量硬推。
         //   旧版 forceFullIpPush 一旦发现缺口就跳过 ipCache 增量过滤、把本机全部 IP
