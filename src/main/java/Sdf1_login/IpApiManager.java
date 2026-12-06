@@ -132,9 +132,32 @@ public class IpApiManager {
         uapiproKey = key;
     }
 
+    /** 供应商固定顺序（默认使用键提到最前，其余按此顺序顺延） */
+    private static final String[] ALL_PROVIDERS = {
+            "uapipro", "ip9", "ip-api", "ip-sb", "ipinfo", "ipwhois", "夏柔API"
+    };
+
+    /** 获取动态排序后的供应商链（默认使用提到最前，其余按固定顺序） */
+    private static String[] getProviderChain() {
+        String defaultProvider = "uapipro"; // ★ 兜底：ipcfg.json 解码失败或「默认使用」键缺失时，按预设顺序
+        if (ipCfg != null) {
+            com.google.gson.JsonElement dp = ipCfg.get("默认使用");
+            if (dp != null && !dp.isJsonNull() && !dp.getAsString().isEmpty()) {
+                defaultProvider = dp.getAsString();
+            }
+        }
+        // 默认供应商提到最前，其余按固定顺序
+        java.util.List<String> chain = new java.util.ArrayList<>();
+        chain.add(defaultProvider);
+        for (String p : ALL_PROVIDERS) {
+            if (!p.equals(defaultProvider)) chain.add(p);
+        }
+        return chain.toArray(new String[0]);
+    }
+
     /**
-     * 查询 IP 归属地（七级供应商链）
-     * @return 归属地字符串（如 "中国 四川 成都 中国电信"），失败返回 null
+     * 查询 IP 归属地（动态供应商链）
+     * @return 归属地字符串，失败返回 null
      */
     public static String queryIpLocation(String ip) {
         if (ip == null || ip.isEmpty() || ip.equals("-") || ip.equals("127.0.0.1")
@@ -145,36 +168,27 @@ public class IpApiManager {
         String cached = cache.get(ip);
         if (cached != null) return cached;
 
-        String result = null;
-        // 供应商1: uapipro
-        result = queryViaUapipro(ip);
-        if (result != null) { cache.put(ip, result); return result; }
-
-        // 供应商2: ip9
-        result = queryViaIp9(ip);
-        if (result != null) { cache.put(ip, result); return result; }
-
-        // 供应商3: ip-api
-        result = queryViaIpApi(ip);
-        if (result != null) { cache.put(ip, result); return result; }
-
-        // 供应商4: ip.sb
-        result = queryViaIpSb(ip);
-        if (result != null) { cache.put(ip, result); return result; }
-
-        // 供应商5: ipinfo
-        result = queryViaIpinfo(ip);
-        if (result != null) { cache.put(ip, result); return result; }
-
-        // 供应商6: ipwhois
-        result = queryViaIpwhois(ip);
-        if (result != null) { cache.put(ip, result); return result; }
-
-        // 供应商7: 夏柔API aa1.cn（兜底）
-        result = queryViaAa1(ip);
-        if (result != null) { cache.put(ip, result); return result; }
-
+        // 按动态排序的供应商链依次尝试
+        String[] chain = getProviderChain();
+        for (String provider : chain) {
+            String result = queryViaProvider(provider, ip);
+            if (result != null) { cache.put(ip, result); return result; }
+        }
         return null;
+    }
+
+    /** 按供应商名分发查询 */
+    private static String queryViaProvider(String provider, String ip) {
+        switch (provider) {
+            case "uapipro":    return queryViaUapipro(ip);
+            case "ip9":        return queryViaIp9(ip);
+            case "ip-api":     return queryViaIpApi(ip);
+            case "ip-sb":      return queryViaIpSb(ip);
+            case "ipinfo":     return queryViaIpinfo(ip);
+            case "ipwhois":    return queryViaIpwhois(ip);
+            case "夏柔API":     return queryViaAa1(ip);
+            default:           return null;
+        }
     }
 
     // ========== 供应商1: uapipro (uapis.cn) ==========
