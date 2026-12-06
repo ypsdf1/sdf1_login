@@ -10484,7 +10484,7 @@ public class Main extends JavaPlugin
                             }
                         }
                         if (startTrue) {
-                            pvPArenaManager.createRoom(p, preset);
+                            pvPArenaManager.createRoom(p, preset, kvMap);
                         } else {
                             pvPArenaManager.joinRoomAsCaptainWithConfig(p, preset, kvMap);
                         }

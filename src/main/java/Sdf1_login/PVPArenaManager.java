@@ -5071,10 +5071,23 @@ public class PVPArenaManager implements Listener {
 
     /** 第125批订正：真正登记 room 房间（default 直接调用；custom 由菜单 start 回调）。 */
     public void createRoom(Player owner, PVPCustomModeManager.CustomConfig cfg) {
+        createRoom(owner, cfg, null);
+    }
+
+    /**
+     * ★ 第125批订正15：已是房主 + --start=true → 合并显式传入的键（不拦"已创建房间"）。
+     * kvMap = Main 解析出的显式 key→value；已是房主时只应用这些键。
+     */
+    public void createRoom(Player owner, PVPCustomModeManager.CustomConfig cfg,
+                           java.util.Map<String, String> kvMap) {
         String name = owner.getName();
         for (RoomInfo r : roomByCode.values()) {
             if (name.equals(r.captain)) {
-                owner.sendMessage("§c你已创建房间，请勿重复创建");
+                if (kvMap != null && !kvMap.isEmpty()) {
+                    mergeRoomConfig(owner, r, kvMap);
+                } else {
+                    owner.sendMessage("§e你已创建房间，请勿重复创建");
+                }
                 return;
             }
         }
