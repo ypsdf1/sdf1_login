@@ -5016,9 +5016,11 @@ public class PVPArenaManager implements Listener {
             boolean ok = PVPCustomModeManager.applyConfigKey(room.cfg, key, val);
             if (ok) {
                 changed = true;
-                owner.sendMessage("ﾧa§l[" + key + "] = " + val);
+                // ★ 第125批订正17：输出中文名+中文值，不用英文键名+布尔值
+                owner.sendMessage("ﾧa§l[" + PVPCustomModeManager.optionZhName(key)
+                        + "] = " + PVPCustomModeManager.optionZhVal(key, val));
             } else {
-                owner.sendMessage("ﾧc未知配置项: " + key);
+                owner.sendMessage("ﾧc未知配置项: " + PVPCustomModeManager.optionZhName(key));
             }
         }
         if (changed) {
@@ -5345,9 +5347,11 @@ public class PVPArenaManager implements Listener {
             boolean ok = applyEditKey(cfg, key, val);
             if (ok) {
                 changed = true;
-                p.sendMessage("ﾧa§l[" + key + "] = " + val);
+                p.sendMessage("ﾧa§l[" + PVPCustomModeManager.optionZhName(key)
+                        + "] = " + PVPCustomModeManager.optionZhVal(key, val));
             } else {
-                p.sendMessage("ﾧc未知配置项: " + key + "（可用: force/tool, items/item, kills/kill, build/block/bloack, shield/card, bare/air, room/type, seed）");
+                p.sendMessage("ﾧc未知配置项: " + PVPCustomModeManager.optionZhName(key)
+                        + "（可用: 强制装备/道具开启/击杀换装/破坏放置方块/盾牌模式/徒手模式/房间类型/指定种子）");
             }
         }
         if (changed) {

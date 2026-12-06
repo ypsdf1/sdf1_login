@@ -307,6 +307,51 @@ public class PVPCustomModeManager {
         }
     }
 
+    /** ★ 第125批订正17：key → 中文名（mergeRoomConfig 输出用） */
+    public static String optionZhName(String key) {
+        String k = key.toLowerCase();
+        if (k.endsWith("s")) k = k.substring(0, k.length() - 1);
+        switch (k) {
+            case "force": case "tool": return "强制装备";
+            case "items": case "item": return "道具开启";
+            case "kills": case "kill": return "击杀换装";
+            case "build": case "block": case "bloack": return "破坏放置方块";
+            case "shield": case "card": return "盾牌模式";
+            case "bare": case "air": return "徒手模式";
+            case "room": case "type": return "房间类型";
+            case "seed": return "指定种子";
+            default: return key;
+        }
+    }
+
+    /** ★ 第125批订正17：key + val → 中文值（mergeRoomConfig 输出用） */
+    public static String optionZhVal(String key, String val) {
+        String k = key.toLowerCase();
+        if (k.endsWith("s")) k = k.substring(0, k.length() - 1);
+        String v = val == null ? "" : val.toLowerCase().trim();
+        switch (k) {
+            case "force": case "tool":
+            case "items": case "item":
+            case "build": case "block": case "bloack":
+            case "bare": case "air":
+                return v.equals("true") || v.equals("1") || v.equals("是") || v.equals("开") || v.equals("on") ? "是" : "否";
+            case "kills": case "kill":
+                if (v.equals("null") || v.equals("false") || v.equals("0") || v.equals("关") || v.equals("否")) return "关";
+                return v;
+            case "shield": case "card":
+                if (v.equals("on") || v.equals("1") || v.equals("true") || v.equals("开") || v.equals("是")) return "开";
+                if (v.equals("free") || v.equals("2") || v.equals("mid") || v.equals("自由")) return "自由";
+                return "关";
+            case "room": case "type":
+                if (v.equals("private") || v.equals("pre") || v.equals("私人") || v.equals("私")) return "私人";
+                return "公开";
+            case "seed":
+                if (v.equals("null") || v.equals("随机") || v.equals("random") || v.isEmpty()) return "随机";
+                return v;
+            default: return val;
+        }
+    }
+
     private static boolean parseBoolStatic(String val) {
         if (val == null) return false;
         String t = val.toLowerCase().trim();
