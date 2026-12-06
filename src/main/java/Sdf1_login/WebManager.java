@@ -4224,6 +4224,8 @@ public class WebManager {
                 new String[]{"amount"},
                 alignMap(), true, false));
         // —— 玩家 IP（PHP player_ip_changes，列名叫 new_ip，Java 侧叫 ip）——
+        // ★ 2026-12-06：Java 是权威数据。两边都有数据且不一致→Java盖PHP；
+        //   Java空+PHP有→PHP补Java空白（pull=true）；Java有+PHP空→Java推PHP
         ALIGN_CFGS.put("ips", new AlignCfg("ips",
                 new String[]{"player_name"},
                 new String[]{"player_name", "new_ip"},
