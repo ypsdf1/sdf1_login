@@ -2533,7 +2533,13 @@ function isValidIpLocationFormat($loc) {
     if ($loc === '内网IP' || $loc === '查询失败' || $loc === '查询中') return false;
     if (strpos($loc, '中国 - -') === 0 || strpos($loc, '中国 -  -') === 0) return false;
     if (preg_match('/^中国\s*$/u', $loc) || preg_match('/^中国\s+[^\s省市区州盟]+$/u', $loc)) return false;
-    if (strpos($loc, ' ') === false) return false;
+
+    // ★ 无空格格式：如"江苏南京"、"福建南平"（省+市无运营商）→ 有效
+    if (strpos($loc, ' ') === false) {
+        // 纯中文2-6字（省+市）→ 有效
+        if (preg_match('/^[\x{4e00}-\x{9fa5}]{2,6}$/u', $loc)) return true;
+        return false;
+    }
 
     // ★ 拆分为"位置部分"和"运营商部分"（以最后一个空格分隔）
     // 这样"江苏省 南京市 电信"→locationPart="江苏省 南京市"、operatorPart="电信"

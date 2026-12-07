@@ -1271,33 +1271,27 @@ function lazyLoadUsersPage(page, limit, search, onlineSet) {
         });
 }
 
-// ★ 补扫函数：round=1 第一轮补扫，round=2 第二轮补扫
-function doRetryScan(round) {
+// ★ 补扫死循环：30秒一次，把"查询中"的都杀了重发，直到全部有合法值
+function doRetryScan() {
     if (pendingIps.size === 0) {
-        console.log('[BatchIP] ✓ 补扫round' + round + '无待查IP，全部完成');
+        console.log('[BatchIP] ✓ 全部IP都有合法值，补扫器歇菜');
         return;
     }
+    console.log('[BatchIP] ★ 补扫 ' + pendingIps.size + ' 个IP:', [...pendingIps]);
     const retryIps = [...pendingIps];
-    console.log('[BatchIP] ★ round' + round + '补扫 ' + retryIps.length + ' 个IP:', retryIps);
     let rIdx = 0;
     function retryNext() {
         if (rIdx >= retryIps.length) {
-            console.log('[BatchIP] round' + round + '补扫完成，剩余未返回: ' + pendingIps.size);
-            if (round === 1) {
-                // ★ 第一轮补扫后等30秒再检查
-                console.log('[BatchIP] 等待30秒后检查漏网之鱼...');
-                setTimeout(() => {
-                    if (pendingIps.size === 0) {
-                        console.log('[BatchIP] ✓ 30秒后全部返回，补扫器歇菜');
-                        return;
-                    }
-                    console.log('[BatchIP] ★ 30秒后仍有 ' + pendingIps.size + ' 个漏网之鱼，单独补一次:', [...pendingIps]);
-                    doRetryScan(2);
-                }, 30000);
-            } else {
-                // ★ 第二轮补扫后不再重试
-                console.log('[BatchIP] ✓ 第二轮补扫完成，不再重试');
-            }
+            console.log('[BatchIP] 本轮补扫完成，剩余未返回: ' + pendingIps.size);
+            // ★ 30秒后再检查，还有漏网之鱼→再来一轮
+            setTimeout(() => {
+                if (pendingIps.size === 0) {
+                    console.log('[BatchIP] ✓ 30秒后全部返回，补扫器歇菜');
+                    return;
+                }
+                console.log('[BatchIP] ★ 30秒后仍有 ' + pendingIps.size + ' 个卡住，死循环重发');
+                doRetryScan();
+            }, 30000);
             return;
         }
         const rBatch = retryIps.slice(rIdx, rIdx + batchSize);
@@ -1361,7 +1355,7 @@ function batchQueryIpLocations(ips) {
             console.log('[BatchIP] Return rate: ' + (rate * 100).toFixed(0) + '% (' + returned + '/' + total + '), threshold: ' + (retryThreshold * 100).toFixed(0) + '%');
             if (rate >= retryThreshold && pendingIps.size > 0) {
                 console.log('[BatchIP] ★ 第一轮补扫 ' + pendingIps.size + ' 个漏掉的IP:', [...pendingIps]);
-                doRetryScan(1);
+                doRetryScan();
                 return;
             }
             console.log('[BatchIP] 返回率<' + (retryThreshold * 100).toFixed(0) + '%或全部返回，不补扫');
