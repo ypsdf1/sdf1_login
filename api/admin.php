@@ -954,10 +954,11 @@ function translateEnToCn($loc) {
         'China Tietong'=>'铁通','Telecom'=>'电信','Unicom'=>'联通',
         'Mobile'=>'移动','Tietong'=>'铁通','China'=>'', // ★ 国家名不是省名，翻译为空
         // ★ 英文公司名后缀/长尾词 → 空（剥离残留英文）
+        // ★ 不覆盖 Telecom/Unicom（它们是运营商名不是公司后缀，映射为空会覆盖之前的"电信"/"联通"）
         'Communications'=>'','Communication'=>'','Group'=>'','Co.'=>'','Ltd.'=>'',
         'Limited'=>'','Corporation'=>'','Corp'=>'','Inc'=>'','LLC'=>'','Inc.'=>'',
         'Co'=>'','Ltd'=>'','Network'=>'','Technologies'=>'','Technology'=>'',
-        'Telecom'=>'','Telecommunications'=>'','Broadband'=>'','Wireless'=>'',
+        'Telecommunications'=>'','Broadband'=>'','Wireless'=>'',
         'Internet'=>'','Services'=>'','Service'=>'','Solutions'=>'','Solution'=>'',
         'Systems'=>'','System'=>'','Holding'=>'','Holdings'=>'',
         'Co.,'=>'', // ★ 带逗号的Co.
@@ -967,6 +968,9 @@ function translateEnToCn($loc) {
     foreach ($parts as $p) {
         $cn = isset($map[$p]) ? $map[$p] : $p;
         if ($cn !== '') $out[] = $cn; // ★ 翻译为空则跳过
+        // ★ 未命中的纯英文词 → 跳过（剥离残留英文公司名）
+        elseif (preg_match('/^[a-zA-Z][a-zA-Z0-9.,\'\-()]*$/', $p)) continue;
+        else $out[] = $p;
     }
     return implode(' ', $out);
 }
