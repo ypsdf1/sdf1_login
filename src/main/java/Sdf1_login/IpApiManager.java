@@ -113,6 +113,7 @@ public class IpApiManager {
 
     /**
      * 加载 ipcfg.json 配置（Main.onEnable 调用）
+     * ★ 启动后验证键完整性：缺失则从 .bak 或 JAR 模板恢复
      */
     public static void loadConfig(File dataFolder) {
         try {
@@ -120,6 +121,18 @@ public class IpApiManager {
             if (cfgFile.exists()) {
                 String content = new String(Files.readAllBytes(cfgFile.toPath()), StandardCharsets.UTF_8);
                 ipCfg = com.google.gson.JsonParser.parseString(content).getAsJsonObject();
+                // ★ 验证键完整性：key 对象必须有 uapipro、ip9、ipwhois
+                com.google.gson.JsonElement keyEl = ipCfg.get("key");
+                if (keyEl == null || !keyEl.isJsonObject()) {
+                    Bukkit.getLogger().warning("[IpApi] ipcfg.json key 对象缺失或损坏，尝试恢复...");
+                    restoreIpCfg(cfgFile, dataFolder);
+                } else {
+                    com.google.gson.JsonObject keyObj = keyEl.getAsJsonObject();
+                    if (keyObj.get("uapipro") == null || keyObj.get("ip9") == null || keyObj.get("ipwhois") == null) {
+                        Bukkit.getLogger().warning("[IpApi] ipcfg.json key 缺失字段(uapipro/ip9/ipwhois)，尝试恢复...");
+                        restoreIpCfg(cfgFile, dataFolder);
+                    }
+                }
             } else {
                 ipCfg = new com.google.gson.JsonObject();
             }
@@ -129,6 +142,43 @@ public class IpApiManager {
             Bukkit.getLogger().warning("[IpApi] 读取 ipcfg.json 失败: " + e.getMessage());
             ipCfg = new com.google.gson.JsonObject();
             ipCfgLoaded = true;
+        }
+    }
+
+    /** ★ 从 .bak 或 JAR 模板恢复 ipcfg.json */
+    private static void restoreIpCfg(File cfgFile, File dataFolder) {
+        // 1. 尝试从 .bak 恢复
+        File bakFile = new File(cfgFile.getParentFile(), cfgFile.getName() + ".bak");
+        if (bakFile.exists()) {
+            try {
+                String bakContent = new String(Files.readAllBytes(bakFile.toPath()), StandardCharsets.UTF_8);
+                com.google.gson.JsonObject bak = com.google.gson.JsonParser.parseString(bakContent).getAsJsonObject();
+                com.google.gson.JsonElement bakKey = bak.get("key");
+                if (bakKey != null && bakKey.isJsonObject()) {
+                    com.google.gson.JsonObject bakKeyObj = bakKey.getAsJsonObject();
+                    if (bakKeyObj.get("uapipro") != null && bakKeyObj.get("ip9") != null && bakKeyObj.get("ipwhois") != null) {
+                        Files.write(cfgFile.toPath(), bakContent.getBytes(StandardCharsets.UTF_8));
+                        ipCfg = bak;
+                        Bukkit.getLogger().info("[IpApi] ipcfg.json 从 .bak 恢复成功");
+                        return;
+                    }
+                }
+            } catch (Exception e) {
+                Bukkit.getLogger().warning("[IpApi] .bak 恢复失败: " + e.getMessage());
+            }
+        }
+        // 2. 尝试从 JAR 模板恢复
+        try {
+            java.io.InputStream tpl = IpApiManager.class.getResourceAsStream("/ipapi/ipcfg.json");
+            if (tpl != null) {
+                byte[] tplBytes = tpl.readAllBytes();
+                String tplContent = new String(tplBytes, StandardCharsets.UTF_8);
+                Files.write(cfgFile.toPath(), tplBytes);
+                ipCfg = com.google.gson.JsonParser.parseString(tplContent).getAsJsonObject();
+                Bukkit.getLogger().info("[IpApi] ipcfg.json 从 JAR 模板恢复成功");
+            }
+        } catch (Exception e) {
+            Bukkit.getLogger().warning("[IpApi] JAR 模板恢复失败: " + e.getMessage());
         }
     }
 
