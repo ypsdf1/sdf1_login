@@ -685,8 +685,25 @@ public class IpApiManager {
                 while ((line = br.readLine()) != null) sb.append(line);
                 String json = sb.toString();
                 com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
-                if (obj.has("code") && obj.get("code").getAsInt() == 1
-                        && obj.has("ip_add") && !obj.get("ip_add").getAsString().isEmpty()
+                int code = obj.has("code") ? obj.get("code").getAsInt() : 0;
+                // ★ 新格式：code=200 + data.Province/City/isp
+                if (code == 200 && obj.has("data")) {
+                    com.google.gson.JsonObject data = obj.getAsJsonObject("data");
+                    String province = data.has("Province") ? data.get("Province").getAsString() : "";
+                    String city = data.has("City") ? data.get("City").getAsString() : "";
+                    String isp = data.has("isp") ? data.get("isp").getAsString() : "";
+                    if (!province.isEmpty() && !city.isEmpty()) {
+                        // 先试 省+市+运营商
+                        String loc = province + city;
+                        if (!isp.isEmpty()) loc += " " + isp;
+                        if (isValidFormat(loc)) return loc;
+                        // 退回 省+市（无运营商）
+                        loc = province + city;
+                        if (isValidFormat(loc)) return loc;
+                    }
+                }
+                // ★ 旧格式兼容：code=1 + ip_add 字符串
+                if (code == 1 && obj.has("ip_add") && !obj.get("ip_add").getAsString().isEmpty()
                         && !obj.get("ip_add").getAsString().startsWith("中国 ")) {
                     String loc = obj.get("ip_add").getAsString().trim();
                     if (isValidFormat(loc)) return loc;
