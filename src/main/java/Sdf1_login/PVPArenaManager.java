@@ -15,6 +15,7 @@ import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.Damageable;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.PotionMeta;
 import org.bukkit.scoreboard.*;
@@ -2322,9 +2323,11 @@ public class PVPArenaManager implements Listener {
         if (!inPVPArena.contains(shooter.getName())) return;
         ItemStack hand = shooter.getInventory().getItemInMainHand();
         if (!isCustomBow(hand, EXPLOSIVE_BOW_NAME)) return;
-        // ★ 即时爆炸：无引信、无TNT实体，落点瞬间结算伤害
+        // ★ 即时爆炸：无引信、无TNT实体，落点瞬间结算伤害。
+        //   ★ 2026-12-07 用户定调：爆炸弓【不破坏地形】，只产生与TNT同等量的爆炸伤害
+        //   → 用四参重载显式 breakBlocks=false（前三参重载默认破坏方块）。
         Location hitLoc = arrow.getLocation();
-        hitLoc.getWorld().createExplosion(hitLoc, 4.0f, false);
+        hitLoc.getWorld().createExplosion(hitLoc, 4.0f, false, false);
         shooter.playSound(shooter.getLocation(), Sound.ENTITY_TNT_PRIMED, 1.0f, 1.0f);
         event.setCancelled(true); // 阻止原版箭命中效果
     }
@@ -2341,8 +2344,14 @@ public class PVPArenaManager implements Listener {
         if (!inPVPArena.contains(victim.getName())) return;
         ItemStack hand = shooter.getInventory().getItemInMainHand();
         if (!isCustomBow(hand, PIERCING_BOW_NAME)) return;
-        // 额外魔法伤害4点（绕过护甲）
+        // ★ 魔法伤害4点、无视护甲（2026-12-07 用户定调：满血满护甲造成0伤害=bug）。
+        //   不能直接 setHealth 扣血——会绕过原版 DamageSource，击杀归因/保命符/死亡事件全丢。
+        //   方案：临时卸掉受害者护甲 → 走原版伤害管线（4点全额生效、归因=射手、
+        //   保命符可拦、死亡事件正常）→ 同栈内立即恢复护甲。同步执行，中间无人可读空甲状态。
+        ItemStack[] armor = victim.getInventory().getArmorContents();
+        victim.getInventory().setArmorContents(new ItemStack[] { null, null, null, null });
         victim.damage(4.0, shooter);
+        victim.getInventory().setArmorContents(armor);
         event.setCancelled(true); // 取消原版箭伤害，用自定义魔法伤害替代
         victim.playSound(victim.getLocation(), Sound.ENTITY_PLAYER_HURT, 1.0f, 1.0f);
     }
@@ -3748,11 +3757,12 @@ public class PVPArenaManager implements Listener {
         ItemMeta m = bow.getItemMeta();
         if (m != null) {
             m.setDisplayName(EXPLOSIVE_BOW_NAME);
-            m.setLore(Arrays.asList("§7落点即刻爆炸(半径约4格)", "§7连续击杀5次获得", PVP_ITEM_MARKER));
+            m.setLore(Arrays.asList("§7落点即刻爆炸(半径约4格,不破坏地形)", "§7连续击杀5次获得", PVP_ITEM_MARKER));
+            // ★ 最大耐久3：射出3发即由MC自行销毁（★ setMaxDamage=设"最大耐久"，
+            //   不是 setDurability=设"已损耗点数"——后者会让弓到手就几乎全新）
+            if (m instanceof Damageable d) d.setMaxDamage(3);
             bow.setItemMeta(m);
         }
-        // ★ 耐久3：最多射3发，射出即由MC自行销毁（不自己做报废记账）
-        bow.setDurability((short) 3);
         return bow;
     }
 
@@ -3761,11 +3771,12 @@ public class PVPArenaManager implements Listener {
         ItemMeta m = bow.getItemMeta();
         if (m != null) {
             m.setDisplayName(PIERCING_BOW_NAME);
-            m.setLore(Arrays.asList("§7命中玩家时造成魔法伤害(绕过护甲)", "§7连续击杀3次获得", PVP_ITEM_MARKER));
+            m.setLore(Arrays.asList("§7命中玩家时造成4点魔法伤害(无视护甲)", "§7连续击杀3次获得", PVP_ITEM_MARKER));
+            // ★ 最大耐久3：射出3发即由MC自行销毁（★ setMaxDamage=设"最大耐久"，
+            //   不是 setDurability=设"已损耗点数"——后者会让弓到手就几乎全新）
+            if (m instanceof Damageable d) d.setMaxDamage(3);
             bow.setItemMeta(m);
         }
-        // ★ 耐久3：最多射3发，射出即由MC自行销毁
-        bow.setDurability((short) 3);
         return bow;
     }
 
@@ -3775,10 +3786,11 @@ public class PVPArenaManager implements Listener {
         if (m != null) {
             m.setDisplayName(FIRE_BOW_NAME);
             m.setLore(Arrays.asList("§7点燃落点或目标玩家", "§7累计击杀5次获得", PVP_ITEM_MARKER));
+            // ★ 最大耐久3：射出3发即由MC自行销毁（★ setMaxDamage=设"最大耐久"，
+            //   不是 setDurability=设"已损耗点数"——后者会让弓到手就几乎全新）
+            if (m instanceof Damageable d) d.setMaxDamage(3);
             bow.setItemMeta(m);
         }
-        // ★ 耐久3：最多射3发，射出即由MC自行销毁
-        bow.setDurability((short) 3);
         return bow;
     }
 
@@ -3788,10 +3800,11 @@ public class PVPArenaManager implements Listener {
         if (m != null) {
             m.setDisplayName(GLOW_BOW_NAME);
             m.setLore(Arrays.asList("§7命中玩家时赋予30秒发光", "§7累计击杀3次获得", PVP_ITEM_MARKER));
+            // ★ 最大耐久3：射出3发即由MC自行销毁（★ setMaxDamage=设"最大耐久"，
+            //   不是 setDurability=设"已损耗点数"——后者会让弓到手就几乎全新）
+            if (m instanceof Damageable d) d.setMaxDamage(3);
             bow.setItemMeta(m);
         }
-        // ★ 耐久3：最多射3发，射出即由MC自行销毁
-        bow.setDurability((short) 3);
         return bow;
     }
 
