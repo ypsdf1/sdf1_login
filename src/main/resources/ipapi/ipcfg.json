@@ -1,0 +1,28 @@
+{
+  "IP查询接口配置文件": [
+    "总计6个端点",
+    "付费的免费都有",
+    "填了你的key就代表实名请求",
+    "请求将被运营商计费",
+    "留空、填写null则表示匿名请求",
+    "请求不会被运营商计费"
+  ],
+  "key": {
+    "uapipro": null,
+    "ip9": {
+      "baseurl": "",
+      "token": null
+    },
+    "ipwhois": null
+  },
+  "默认使用": "uapipro",
+  "可选供应商": [
+    "uapipro",
+    "ip9",
+    "ip-api",
+    "ip.sb",
+    "ipinfo",
+    "ipwhois",
+    "夏柔API"
+  ]
+}

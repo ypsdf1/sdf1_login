@@ -172,6 +172,10 @@ test.*
 #   双规则打穿透：!/oauth.md（解开父目录）+ 它本身是文件不需 /**。
 !/src/main/resources/oauth.md
 
+# ipcfg.json配置模板
+!/src/main/resources/ipapi
+!/src/main/resources/ipapi/**
+
 
 # 临时 commit message 文件（120批教训：勿入库）
 .gitcommit_msg_*
