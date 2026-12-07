@@ -966,11 +966,18 @@ function translateEnToCn($loc) {
     $parts = preg_split('/\s+/', $loc);
     $out = [];
     foreach ($parts as $p) {
-        $cn = isset($map[$p]) ? $map[$p] : $p;
-        if ($cn !== '') $out[] = $cn; // ★ 翻译为空则跳过
-        // ★ 未命中的纯英文词 → 跳过（剥离残留英文公司名）
-        elseif (preg_match('/^[a-zA-Z][a-zA-Z0-9.,\'\-()]*$/', $p)) continue;
-        else $out[] = $p;
+        // ★ 与 Java 侧 translateEnToCn 完全对齐：
+        //   命中且翻译非空 → 追加中文；命中但翻译为空 → 跳过（如 China、Co.）；
+        //   未命中 → 原样保留（★ 2026-12-07：删掉"未命中纯英文词跳过"规则——
+        //   它会把 "Unicom," 这类带标点/长尾词连同运营商名一起剥光，变成光秃秃的"湖南长沙"）
+        $cn = array_key_exists($p, $map) ? $map[$p] : null;
+        if ($cn === null) {
+            $out[] = $p;
+        } elseif ($cn === '') {
+            // 翻译为空 → 跳过
+        } else {
+            $out[] = $cn;
+        }
     }
     return implode(' ', $out);
 }
