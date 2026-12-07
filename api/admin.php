@@ -1018,12 +1018,18 @@ function queryIpViaProvider($provider, $ip, &$bestResult) {
                 $resp = @file_get_contents($url, false, $ctx);
                 if ($resp) {
                     $d = json_decode($resp, true);
-                    if ($d && isset($d['region']) && $d['region'] !== '' && strpos($d['region'], 'China') === false) {
-                        // ★ 去掉"中国"前缀（含/不含空格）+ 内部分隔空格
+                    if ($d && isset($d['region']) && $d['region'] !== '') {
+                        // ★ 去掉"中国"前缀（含/不含空格）+ 内部分隔空格（仅中文region）
                         $region = trim($d['region']);
                         if (strpos($region, '中国 ') === 0) $region = substr($region, 3);
                         elseif (strpos($region, '中国') === 0) $region = substr($region, 2);
-                        $region = str_replace(' ', '', $region);
+                        // ★ 英文region（如"China Beijing"）不走去空格逻辑，交给translateEnToCn翻译
+                        if (!preg_match('/[\x{4e00}-\x{9fa5}]/u', $region)) {
+                            // 纯英文：保留原样，translateEnToCn会翻译
+                        } else {
+                            // 中文：去掉内部分隔空格
+                            $region = str_replace(' ', '', $region);
+                        }
                         $loc = $region;
                         if (isset($d['isp']) && $d['isp'] !== '') $loc .= ' ' . $d['isp'];
                         if (isValidIpLocationFormat($loc)) return $loc;

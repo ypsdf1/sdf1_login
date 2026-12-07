@@ -1,0 +1,24 @@
+{
+    "java": {
+        "db": "caoyuanjava",
+        "host": "127.0.0.1",
+        "port": 3306,
+        "tables": 41,
+        "rows": 69147,
+        "core": [],
+        "ts": 1796029337,
+        "mode": "ok",
+        "alert": null
+    },
+    "web": {
+        "db": "caoyuanphp",
+        "host": "127.0.0.1",
+        "port": 3306,
+        "tables": 34,
+        "rows": 13201,
+        "core": [],
+        "ts": 1796029338,
+        "mode": "ok",
+        "alert": null
+    }
+}

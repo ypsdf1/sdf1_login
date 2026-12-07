@@ -2531,7 +2531,6 @@ function initTables($db, $side = null) {
 function isValidIpLocationFormat($loc) {
     if (!$loc || $loc === '' || $loc === '-' || $loc === '--' || $loc === 'NULL') return false;
     if ($loc === '内网IP' || $loc === '查询失败' || $loc === '查询中') return false;
-    if (stripos($loc, 'China') === 0) return false;
     if (strpos($loc, '中国 - -') === 0 || strpos($loc, '中国 -  -') === 0) return false;
     if (preg_match('/^中国\s*$/u', $loc) || preg_match('/^中国\s+[^\s省市区州盟]+$/u', $loc)) return false;
     if (strpos($loc, ' ') === false) return false;

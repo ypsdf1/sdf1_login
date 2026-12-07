@@ -1298,9 +1298,9 @@ function batchQueryIpLocations(ips) {
         console.log('[BatchIP] Batch #' + batchNum + ' requesting:', batch);
 
         const startTime = Date.now();
-        // ★ 前端超时15秒：防止PHP挂起后fetch永远不返回
+        // ★ 前端超时30秒：每个IP最多8秒(7供应商链式)，批量2个=16秒，15秒不够
         const controller = new AbortController();
-        const abortTimer = setTimeout(() => controller.abort(), 15000);
+        const abortTimer = setTimeout(() => controller.abort(), 30000);
         fetch('api/admin.php', {
             method: 'POST',
             credentials: 'same-origin',
