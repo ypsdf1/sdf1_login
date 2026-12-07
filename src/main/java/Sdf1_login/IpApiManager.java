@@ -36,6 +36,76 @@ public class IpApiManager {
     // 内存缓存
     private static final ConcurrentHashMap<String, String> cache = new ConcurrentHashMap<>();
 
+    /** ★ 英文地名→中文翻译表（ipinfo/ipwhois/ip-sb 等返回英文时翻译） */
+    private static final java.util.Map<String, String> EN2CN = new java.util.HashMap<>();
+    static {
+        // 直辖市
+        EN2CN.put("Beijing", "北京"); EN2CN.put("Shanghai", "上海");
+        EN2CN.put("Tianjin", "天津"); EN2CN.put("Chongqing", "重庆");
+        // 省份
+        EN2CN.put("Hebei", "河北"); EN2CN.put("Shanxi", "山西");
+        EN2CN.put("Liaoning", "辽宁"); EN2CN.put("Jilin", "吉林");
+        EN2CN.put("Heilongjiang", "黑龙江"); EN2CN.put("Jiangsu", "江苏");
+        EN2CN.put("Zhejiang", "浙江"); EN2CN.put("Anhui", "安徽");
+        EN2CN.put("Fujian", "福建"); EN2CN.put("Jiangxi", "江西");
+        EN2CN.put("Shandong", "山东"); EN2CN.put("Henan", "河南");
+        EN2CN.put("Hubei", "湖北"); EN2CN.put("Hunan", "湖南");
+        EN2CN.put("Guangdong", "广东"); EN2CN.put("Hainan", "海南");
+        EN2CN.put("Sichuan", "四川"); EN2CN.put("Guizhou", "贵州");
+        EN2CN.put("Yunnan", "云南"); EN2CN.put("Shaanxi", "陕西");
+        EN2CN.put("Gansu", "甘肃"); EN2CN.put("Qinghai", "青海");
+        EN2CN.put("Inner Mongolia", "内蒙古"); EN2CN.put("Neimenggu", "内蒙古");
+        EN2CN.put("Guangxi", "广西"); EN2CN.put("Tibet", "西藏");
+        EN2CN.put("Xizang", "西藏"); EN2CN.put("Ningxia", "宁夏");
+        EN2CN.put("Xinjiang", "新疆"); EN2CN.put("Taiwan", "台湾");
+        EN2CN.put("Hong Kong", "香港"); EN2CN.put("Macau", "澳门");
+        // 常见城市
+        EN2CN.put("Guangzhou", "广州"); EN2CN.put("Shenzhen", "深圳");
+        EN2CN.put("Dongguan", "东莞"); EN2CN.put("Foshan", "佛山");
+        EN2CN.put("Zhuhai", "珠海"); EN2CN.put("Nanjing", "南京");
+        EN2CN.put("Hangzhou", "杭州"); EN2CN.put("Chengdu", "成都");
+        EN2CN.put("Wuhan", "武汉"); EN2CN.put("Changsha", "长沙");
+        EN2CN.put("Zhengzhou", "郑州"); EN2CN.put("Jinan", "济南");
+        EN2CN.put("Qingdao", "青岛"); EN2CN.put("Tianjin", "天津");
+        EN2CN.put("Suzhou", "苏州"); EN2CN.put("Wuxi", "无锡");
+        EN2CN.put("Ningbo", "宁波"); EN2CN.put("Xiamen", "厦门");
+        EN2CN.put("Changchun", "长春"); EN2CN.put("Harbin", "哈尔滨");
+        EN2CN.put("Shenyang", "沈阳"); EN2CN.put("Dalian", "大连");
+        EN2CN.put("Shijiazhuang", "石家庄"); EN2CN.put("Taiyuan", "太原");
+        EN2CN.put("Hohhot", "呼和浩特"); EN2CN.put("Guiyang", "贵阳");
+        EN2CN.put("Kunming", "昆明"); EN2CN.put("Xi'an", "西安");
+        EN2CN.put("Lanzhou", "兰州"); EN2CN.put("Xining", "西宁");
+        EN2CN.put("Nanning", "南宁"); EN2CN.put("Haikou", "海口");
+        EN2CN.put("Urumqi", "乌鲁木齐"); EN2CN.put("Lhasa", "拉萨");
+        EN2CN.put("Yinchuan", "银川"); EN2CN.put("Hefei", "合肥");
+        EN2CN.put("Nanchang", "南昌"); EN2CN.put("Fuzhou", "福州");
+        EN2CN.put("Nanchang", "南昌"); EN2CN.put("Wuhan", "武汉");
+        // 运营商
+        EN2CN.put("China Telecom", "电信"); EN2CN.put("China Unicom", "联通");
+        EN2CN.put("China Mobile", "移动"); EN2CN.put("China Tietong", "铁通");
+        EN2CN.put("Telecom", "电信"); EN2CN.put("Unicom", "联通");
+        EN2CN.put("Mobile", "移动"); EN2CN.put("Tietong", "铁通");
+    }
+
+    /** 英文地名翻译为中文（逐词替换，未命中保留原文） */
+    private static String translateEnToCn(String loc) {
+        if (loc == null || loc.isEmpty()) return loc;
+        // 如果已含中文，不翻译
+        for (int i = 0; i < loc.length(); i++) {
+            char c = loc.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) return loc;
+        }
+        // 按空格分词，逐词翻译
+        String[] parts = loc.split("\\s+");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.length; i++) {
+            if (i > 0) sb.append(" ");
+            String cn = EN2CN.get(parts[i]);
+            sb.append(cn != null ? cn : parts[i]);
+        }
+        return sb.toString();
+    }
+
     /**
      * 加载 ipcfg.json 配置（Main.onEnable 调用）
      */
@@ -187,7 +257,15 @@ public class IpApiManager {
         for (String provider : chain) {
             String result = queryViaProvider(provider, ip);
             Bukkit.getLogger().info("[IpApi]   " + provider + " -> " + (result == null ? "null" : result));
-            if (result != null) { cache.put(cacheKey, result); return result; }
+            if (result != null) {
+                // ★ 英文结果翻译为中文
+                String translated = translateEnToCn(result);
+                if (!translated.equals(result)) {
+                    Bukkit.getLogger().info("[IpApi]   translated: " + result + " -> " + translated);
+                }
+                cache.put(cacheKey, translated);
+                return translated;
+            }
         }
         return null;
     }
@@ -225,9 +303,10 @@ public class IpApiManager {
                 com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
                 if (obj.has("region") && !obj.get("region").getAsString().isEmpty()
                         && !obj.get("region").getAsString().contains("China")) {
-                    // ★ 去掉"中国 "前缀 + 内部分隔空格，拼成"内蒙古呼和浩特"格式（适配校验函数）
+                    // ★ 去掉"中国"前缀（含/不含空格）+ 内部分隔空格
                     String region = obj.get("region").getAsString().trim();
                     if (region.startsWith("中国 ")) region = region.substring(3);
+                    else if (region.startsWith("中国")) region = region.substring(2);
                     region = region.replace(" ", "");
                     String loc = region;
                     if (obj.has("isp") && !obj.get("isp").getAsString().isEmpty()) {
