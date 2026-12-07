@@ -2541,15 +2541,17 @@ function isValidIpLocationFormat($loc) {
         return false;
     }
 
-    // ★ 拆分为"位置部分"和"运营商部分"（以最后一个空格分隔）
-    // 这样"江苏省 南京市 电信"→locationPart="江苏省 南京市"、operatorPart="电信"
-    // 而不是按第一个空格拆成"江苏省"+"南京市 电信"（城市跑到运营商部分，校验看不到城市）
-    $lastSpace = strrpos($loc, ' ');
-    $locationPart = trim(substr($loc, 0, $lastSpace));
-    $operatorPart = trim(substr($loc, $lastSpace + 1));
+    // ★ 拆分为"位置部分"和"运营商部分"
+    // ★ 优先用第一个空格分割：运营商可能含空格（如"China Telecom"），
+    //   "内蒙古呼和浩特 China Telecom"→firstSpace分割→locationPart="内蒙古呼和浩特"纯中文→有效
+    $firstSpace = strpos($loc, ' ');
+    $locationPart = trim(substr($loc, 0, $firstSpace));
+    $operatorPart = trim(substr($loc, $firstSpace + 1));
 
-    // 位置部分不能为空
-    if (empty($locationPart)) return false;
+    // ★ 纯中文 locationPart（如"内蒙古呼和浩特"）→ 直接有效，不管运营商是什么
+    if (preg_match('/^[\x{4e00}-\x{9fa5}]+$/u', $locationPart)) {
+        return true;
+    }
 
     // ★ 英文结果直接有效（如 ipinfo 返回 "Beijing China Telecom"）
     //   不要求中文——英文归属地也是有效数据
