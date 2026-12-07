@@ -180,6 +180,33 @@ public class MaterialTranslator {
      *  空=未填→走 uapis 免费配额（方可）；非空→Bearer 付费请求。volatile 缓存，热重载友好。 */
     private static volatile String uapisKey = null;
     private static volatile boolean uapisKeyLoaded = false;
+    // ★ ipcfg.json 指纹（动态懒加载：变化→重载 IpApiManager 配置）
+    private static long ipcfgLastModified = 0;
+    private static long ipcfgFileSize = 0;
+    private static boolean ipcfgFingerprintInit = false;
+
+    /** ★ 检查 ipcfg.json 是否变化，有变化→触发 IpApiManager 重载 */
+    private static void checkIpCfgReload(File dataFolder) {
+        File cfgFile = new File(dataFolder, "ipapi" + java.io.File.separator + "ipcfg.json");
+        if (!cfgFile.exists()) return;
+        long mtime = cfgFile.lastModified();
+        long size = cfgFile.length();
+        if (!ipcfgFingerprintInit) {
+            ipcfgLastModified = mtime;
+            ipcfgFileSize = size;
+            ipcfgFingerprintInit = true;
+            return;
+        }
+        if (mtime == ipcfgLastModified && size == ipcfgFileSize) return;
+        // ★ ipcfg.json 变化→重载 IpApiManager 配置+清缓存
+        Bukkit.getLogger().info("[机翻] ★ ipcfg.json 指纹变化，触发 IpApiManager 重载");
+        try {
+            Sdf1_login.IpApiManager.loadConfig(dataFolder);
+            Sdf1_login.IpApiManager.loadUapiproKey(dataFolder);
+        } catch (Exception ignored) {}
+        ipcfgLastModified = mtime;
+        ipcfgFileSize = size;
+    }
 
     /** 读取插件数据目录 机器翻译/key.txt 的 key（Main.onEnable 调用，dataFolder 传入）。
      *  文件格式（用户给定）：# 注释行 + key=xxx。无 key= 行或 key 为空 → uapisKey=null（走免费配额）。
@@ -187,7 +214,23 @@ public class MaterialTranslator {
     public static void loadUapisKey(File dataFolder) {
         try {
             String val = null;
+            // ★ 1. 先读 ipcfg.json 的 key.uapipro（和 IpApiManager 一致）
             if (dataFolder != null) {
+                File cfgFile = new File(dataFolder, "ipapi" + java.io.File.separator + "ipcfg.json");
+                if (cfgFile.exists()) {
+                    String content = new String(java.nio.file.Files.readAllBytes(cfgFile.toPath()), StandardCharsets.UTF_8);
+                    com.google.gson.JsonObject cfg = com.google.gson.JsonParser.parseString(content).getAsJsonObject();
+                    com.google.gson.JsonElement keyEl = cfg.get("key");
+                    if (keyEl != null && keyEl.isJsonObject()) {
+                        com.google.gson.JsonElement k = keyEl.getAsJsonObject().get("uapipro");
+                        if (k != null && !k.isJsonNull() && !k.getAsString().isEmpty()) {
+                            val = k.getAsString();
+                        }
+                    }
+                }
+            }
+            // ★ 2. ipcfg.json 没有，再读 机器翻译/key.txt
+            if (val == null && dataFolder != null) {
                 File f = new File(dataFolder, "机器翻译" + java.io.File.separator + "key.txt");
                 if (f.exists()) {
                     try (BufferedReader br = new BufferedReader(
@@ -210,8 +253,10 @@ public class MaterialTranslator {
             if (Bukkit.getLogger() != null) {
                 Bukkit.getLogger().info("[机翻] uapis key 加载完成: " + (uapisKey == null ? "未填(走免费配额)" : "已填" + uapisKey.length() + "位"));
             }
+            // ★ 检查 ipcfg.json 是否变化，变化→触发 IpApiManager 重载
+            checkIpCfgReload(dataFolder);
         } catch (Exception e) {
-            Bukkit.getLogger().warning("[机翻] 读取 机器翻译/key.txt 失败: " + e.getMessage());
+            Bukkit.getLogger().warning("[机翻] 读取 key 失败: " + e.getMessage());
         }
     }
 

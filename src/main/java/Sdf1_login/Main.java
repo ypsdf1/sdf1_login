@@ -2173,7 +2173,7 @@ public class Main extends JavaPlugin
             CommandSender fs = sender;
             Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
                 try {
-                    String loc = IpApiManager.queryIpLocation(ip);
+                    String loc = IpApiManager.queryIpLocation(ip, getDataFolder());
                     if (loc != null) {
                         String finalLoc = loc;
                         Bukkit.getScheduler().runTask(this, () ->

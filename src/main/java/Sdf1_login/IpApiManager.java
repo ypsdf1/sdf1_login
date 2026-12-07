@@ -91,6 +91,9 @@ public class IpApiManager {
     /** 英文地名翻译为中文（逐词替换，未命中保留原文） */
     private static String translateEnToCn(String loc) {
         if (loc == null || loc.isEmpty()) return loc;
+        // ★ 去掉 AS 号（如 "AS140638 China Telecom" → "China Telecom"）
+        loc = loc.replaceAll("\\bAS\\d+\\b", "").trim();
+        if (loc.isEmpty()) return loc;
         // 按空格分词，逐词翻译——中文词不在映射表里自然保留，英文词命中翻译
         String[] parts = loc.split("\\s+");
         StringBuilder sb = new StringBuilder();
@@ -116,6 +119,7 @@ public class IpApiManager {
      * ★ 启动后验证键完整性：缺失则从 .bak 或 JAR 模板恢复
      */
     public static void loadConfig(File dataFolder) {
+        cache.clear(); // ★ 清缓存——配置重载后旧 chain 的缓存全部作废
         try {
             File cfgFile = new File(dataFolder, "ipapi" + File.separator + "ipcfg.json");
             if (cfgFile.exists()) {
@@ -138,6 +142,14 @@ public class IpApiManager {
             }
             ipCfgLoaded = true;
             Bukkit.getLogger().info("[IpApi] ipcfg.json 加载完成: " + (ipCfg != null && ipCfg.size() > 0 ? "已加载" : "空配置"));
+            // ★ 初始化指纹（启动时记录，供后续动态懒加载比对）
+            File cfgFile2 = new File(dataFolder, "ipapi" + File.separator + "ipcfg.json");
+            if (cfgFile2.exists()) {
+                cfgLastModified = cfgFile2.lastModified();
+                cfgFileSize = cfgFile2.length();
+                cfgFingerprintInitialized = true;
+                cfgDataFolder = dataFolder;
+            }
         } catch (Exception e) {
             Bukkit.getLogger().warning("[IpApi] 读取 ipcfg.json 失败: " + e.getMessage());
             ipCfg = new com.google.gson.JsonObject();
@@ -288,15 +300,53 @@ public class IpApiManager {
         return Integer.toHexString(sb.toString().hashCode());
     }
 
+    // ★ 动态懒加载：记录上次配置文件指纹（mtime+size），有变化→重载
+    private static long cfgLastModified = 0;
+    private static long cfgFileSize = 0;
+    private static boolean cfgFingerprintInitialized = false;
+    private static File cfgDataFolder = null;
+
+    /** ★ 检查配置文件是否变化，有变化→重载配置+清缓存+联动机器翻译 */
+    private static void checkConfigReload(File dataFolder) {
+        File cfgFile = new File(dataFolder, "ipapi" + File.separator + "ipcfg.json");
+        if (!cfgFile.exists()) return;
+        long mtime = cfgFile.lastModified();
+        long size = cfgFile.length();
+        if (!cfgFingerprintInitialized) {
+            cfgLastModified = mtime;
+            cfgFileSize = size;
+            cfgFingerprintInitialized = true;
+            cfgDataFolder = dataFolder;
+            return;
+        }
+        if (mtime == cfgLastModified && size == cfgFileSize) return; // 无变化
+        // ★ 有变化→重载
+        Bukkit.getLogger().info("[IpApi] ★ ipcfg.json 指纹变化(mtime=" + mtime + "/" + cfgLastModified + ", size=" + size + "/" + cfgFileSize + ")，重载配置+清缓存");
+        cache.clear();
+        loadConfig(dataFolder);
+        loadUapiproKey(dataFolder);
+        cfgLastModified = mtime;
+        cfgFileSize = size;
+        cfgDataFolder = dataFolder;
+        // ★ 联动机器翻译：uapipro key 可能也变了
+        if (cfgDataFolder != null) {
+            try {
+                Sdf1_login.MaterialTranslator.loadUapisKey(cfgDataFolder);
+            } catch (Exception ignored) {}
+        }
+    }
+
     /**
      * 查询 IP 归属地（动态供应商链）
      * @return 归属地字符串，失败返回 null
      */
-    public static String queryIpLocation(String ip) {
+    public static String queryIpLocation(String ip, File dataFolder) {
         if (ip == null || ip.isEmpty() || ip.equals("-") || ip.equals("127.0.0.1")
                 || ip.startsWith("10.") || ip.startsWith("192.168.")) {
             return "内网IP";
         }
+        // ★ 动态懒加载：检查配置文件指纹
+        checkConfigReload(dataFolder);
         // ★ 缓存 key 带 chain_hash：供应商链变更时旧缓存自动失效
         String chainHash = getChainHash();
         String cacheKey = ip + ":" + chainHash;
