@@ -651,8 +651,8 @@ public class Main extends JavaPlugin
         MaterialTranslator.loadModKeywords(getDataFolder());
         // ★ 125 续15l-14：加载 uapis.cn 翻译源 key（机器翻译/key.txt，未填走免费配额）
         MaterialTranslator.loadUapisKey(getDataFolder());
-        // ★ IP归属地查询：释放 ipcfg.json（JAR 内置 → plugins/Sdf1_login/ipapi/ipcfg.json）+ 加载配置 + uapipro key
-        saveResource("ipapi/ipcfg.json", false);
+        // ★ IP归属地查询：syncAllResourceTemplates 已释放+智能合并 ipcfg.json，此处只加载配置 + uapipro key
+        //   （移除 saveResource：它可能在 smart processor 之后覆盖文件，导致重启损毁）
         IpApiManager.loadConfig(getDataFolder());
         IpApiManager.loadUapiproKey(getDataFolder());
         // ★ 第123批再续10：注入插件实例（解码可疑时落盘 _translate_debug/ 用）
