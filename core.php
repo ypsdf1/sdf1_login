@@ -2547,7 +2547,8 @@ function isValidIpLocationFormat($loc) {
 
     // ★ 英文结果直接有效（如 ipinfo 返回 "Beijing China Telecom"）
     //   不要求中文——英文归属地也是有效数据
-    if (preg_match('/^[a-zA-Z][a-zA-Z ]*$/', $locationPart)) {
+    //   允许逗号/句号/数字（ipinfo org 含 "AS9808 China Mobile Communications Group Co., Ltd."）
+    if (preg_match('/^[a-zA-Z][a-zA-Z0-9 ,.\'()-]*$/', $locationPart)) {
         return true;
     }
 

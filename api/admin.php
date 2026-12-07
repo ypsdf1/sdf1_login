@@ -1213,7 +1213,7 @@ function doQueryIpLocation($ip) {
     if (isset($cache[$ip])) return $cache[$ip];
 
     $startTime = microtime(true);
-    $maxTimePerIp = 5; // ★ 每个IP最多5秒（7供应商×2秒超时=14秒，但5秒上限提前截断）
+    $maxTimePerIp = 10; // ★ 每个IP最多10秒（ipinfo 3s + uapipro 3s = 6s，留余量）
     $bestResult = null;
 
     // ★ ipProviderChain() 返回 [$chain, $hash]，必须解包取 $chain
