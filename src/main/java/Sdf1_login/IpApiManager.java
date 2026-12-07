@@ -718,6 +718,7 @@ public class IpApiManager {
      * ★ 不再要求含中文——英文结果（如 ipinfo 返回 "Beijing China Telecom"）也是有效归属地。
      * ★ 省级后缀（省/自治区/内蒙古）后面必须有城市级后缀（市/州/盟/地区/区/县），否则无效。
      *   如"江苏省 电信"→locationPart="江苏省"→省后无城市→无效，跳过该供应商顺位下一个。
+     * ★ 纯中文 locationPart（如"江苏南京"、"内蒙古呼和浩特"）→ 直接有效，不要求城市后缀。
      */
     private static boolean isValidFormat(String loc) {
         if (loc == null || loc.isEmpty()) return false;
@@ -732,6 +733,8 @@ public class IpApiManager {
         String locationPart = loc.substring(0, lastSpace).trim();
         String operatorPart = loc.substring(lastSpace + 1).trim();
         if (locationPart.isEmpty()) return false;
+        // ★ 纯中文 locationPart（如"江苏南京"、"内蒙古呼和浩特"）→ 直接有效
+        if (locationPart.codePoints().allMatch(cp -> cp >= 0x4e00 && cp <= 0x9fff)) return true;
         // ★ 英文结果直接有效（如 "Beijing China Telecom"）
         if (locationPart.matches("[a-zA-Z][a-zA-Z0-9 ,.'\\-()]*")) return true;
         // ★ 直辖市：北京/天津/上海/重庆
