@@ -85,23 +85,28 @@ public class IpApiManager {
         EN2CN.put("China Mobile", "移动"); EN2CN.put("China Tietong", "铁通");
         EN2CN.put("Telecom", "电信"); EN2CN.put("Unicom", "联通");
         EN2CN.put("Mobile", "移动"); EN2CN.put("Tietong", "铁通");
+        EN2CN.put("China", ""); // ★ 国家名不是省名，翻译为空
     }
 
     /** 英文地名翻译为中文（逐词替换，未命中保留原文） */
     private static String translateEnToCn(String loc) {
         if (loc == null || loc.isEmpty()) return loc;
-        // 如果已含中文，不翻译
-        for (int i = 0; i < loc.length(); i++) {
-            char c = loc.charAt(i);
-            if (c >= 0x4E00 && c <= 0x9FFF) return loc;
-        }
-        // 按空格分词，逐词翻译
+        // 按空格分词，逐词翻译——中文词不在映射表里自然保留，英文词命中翻译
         String[] parts = loc.split("\\s+");
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < parts.length; i++) {
-            if (i > 0) sb.append(" ");
-            String cn = EN2CN.get(parts[i]);
-            sb.append(cn != null ? cn : parts[i]);
+        boolean first = true;
+        for (String part : parts) {
+            String cn = EN2CN.get(part);
+            if (cn != null && cn.isEmpty()) continue; // ★ 翻译为空则跳过（如"China"）
+            if (cn != null) {
+                if (!first) sb.append(" ");
+                sb.append(cn);
+                first = false;
+            } else {
+                if (!first) sb.append(" ");
+                sb.append(part);
+                first = false;
+            }
         }
         return sb.toString();
     }
@@ -465,7 +470,9 @@ public class IpApiManager {
                 if (obj.has("country") && !obj.get("country").getAsString().isEmpty()) {
                     StringBuilder loc = new StringBuilder();
                     // ★ 不拼 country（"CN"前缀），直接 region+city+org
-                    if (obj.has("region") && !obj.get("region").getAsString().isEmpty())
+                    // ★ region="China" 是国家名不是省名，跳过
+                    if (obj.has("region") && !obj.get("region").getAsString().isEmpty()
+                            && !obj.get("region").getAsString().equals("China"))
                         loc.append(obj.get("region").getAsString());
                     if (obj.has("city") && !obj.get("city").getAsString().isEmpty())
                         loc.append(" ").append(obj.get("city").getAsString());
