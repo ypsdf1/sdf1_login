@@ -460,17 +460,15 @@ public class IpApiManager {
     }
 
     /**
-     * 格式校验：非空、非英文格式、含中文即可（不限定具体省/市名，避免内蒙古/呼和浩特等漏判）
+     * 格式校验：非空、有空格（位置+运营商）、非已知无效格式。
+     * ★ 不再要求含中文——英文结果（如 ipinfo 返回 "Beijing China Telecom"）也是有效归属地。
      */
     private static boolean isValidFormat(String loc) {
         if (loc == null || loc.isEmpty()) return false;
         if (loc.startsWith("China")) return false;
         if (loc.startsWith("中国 -") || loc.startsWith("中国 - -")) return false;
-        // 含中文即认为有效（不限定具体省/市关键词，覆盖内蒙古/呼和浩特等）
-        for (int i = 0; i < loc.length(); i++) {
-            char c = loc.charAt(i);
-            if (c >= 0x4E00 && c <= 0x9FFF) return true; // CJK 统一汉字
-        }
-        return false;
+        // ★ 有空格即可（位置+运营商），不要求中文——英文结果也是有效归属地
+        if (loc.indexOf(' ') < 0) return false;
+        return true;
     }
 }
