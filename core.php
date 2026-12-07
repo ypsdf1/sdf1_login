@@ -2546,6 +2546,12 @@ function isValidIpLocationFormat($loc) {
     // 位置部分不能为空
     if (empty($locationPart)) return false;
 
+    // ★ 英文结果直接有效（如 ipinfo 返回 "Beijing China Telecom"）
+    //   不要求中文——英文归属地也是有效数据
+    if (preg_match('/^[a-zA-Z][a-zA-Z ]*$/', $locationPart)) {
+        return true;
+    }
+
     // 直辖市特殊处理（4个直辖市名称只有2个字）
     $directControlledCities = ['北京', '天津', '上海', '重庆'];
     foreach ($directControlledCities as $city) {

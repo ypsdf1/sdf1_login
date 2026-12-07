@@ -921,6 +921,45 @@ function retryQueryFailedIpLocations() {
 }
 
 /**
+ * ★ 英文地名→中文翻译表（ipinfo/ipwhois/ip-sb 等返回英文时翻译）
+ */
+function translateEnToCn($loc) {
+    if (!$loc) return $loc;
+    // 已含中文不翻译
+    if (preg_match('/[\x{4e00}-\x{9fa5}]/u', $loc)) return $loc;
+    static $map = [
+        'Beijing'=>'北京','Shanghai'=>'上海','Tianjin'=>'天津','Chongqing'=>'重庆',
+        'Hebei'=>'河北','Shanxi'=>'山西','Liaoning'=>'辽宁','Jilin'=>'吉林',
+        'Heilongjiang'=>'黑龙江','Jiangsu'=>'江苏','Zhejiang'=>'浙江','Anhui'=>'安徽',
+        'Fujian'=>'福建','Jiangxi'=>'江西','Shandong'=>'山东','Henan'=>'河南',
+        'Hubei'=>'湖北','Hunan'=>'湖南','Guangdong'=>'广东','Hainan'=>'海南',
+        'Sichuan'=>'四川','Guizhou'=>'贵州','Yunnan'=>'云南','Shaanxi'=>'陕西',
+        'Gansu'=>'甘肃','Qinghai'=>'青海','Inner Mongolia'=>'内蒙古','Neimenggu'=>'内蒙古',
+        'Guangxi'=>'广西','Tibet'=>'西藏','Xizang'=>'西藏','Ningxia'=>'宁夏',
+        'Xinjiang'=>'新疆','Taiwan'=>'台湾','Hong Kong'=>'香港','Macau'=>'澳门',
+        'Guangzhou'=>'广州','Shenzhen'=>'深圳','Dongguan'=>'东莞','Foshan'=>'佛山',
+        'Zhuhai'=>'珠海','Nanjing'=>'南京','Hangzhou'=>'杭州','Chengdu'=>'成都',
+        'Wuhan'=>'武汉','Changsha'=>'长沙','Zhengzhou'=>'郑州','Jinan'=>'济南',
+        'Qingdao'=>'青岛','Suzhou'=>'苏州','Wuxi'=>'无锡','Ningbo'=>'宁波',
+        'Xiamen'=>'厦门','Changchun'=>'长春','Harbin'=>'哈尔滨','Shenyang'=>'沈阳',
+        'Dalian'=>'大连','Shijiazhuang'=>'石家庄','Taiyuan'=>'太原',
+        'Hohhot'=>'呼和浩特','Guiyang'=>'贵阳','Kunming'=>'昆明',"Xi'an"=>'西安',
+        'Lanzhou'=>'兰州','Xining'=>'西宁','Nanning'=>'南宁','Haikou'=>'海口',
+        'Urumqi'=>'乌鲁木齐','Lhasa'=>'拉萨','Yinchuan'=>'银川','Hefei'=>'合肥',
+        'Nanchang'=>'南昌','Fuzhou'=>'福州',
+        'China Telecom'=>'电信','China Unicom'=>'联通','China Mobile'=>'移动',
+        'China Tietong'=>'铁通','Telecom'=>'电信','Unicom'=>'联通',
+        'Mobile'=>'移动','Tietong'=>'铁通',
+    ];
+    $parts = preg_split('/\s+/', $loc);
+    $out = [];
+    foreach ($parts as $p) {
+        $out[] = isset($map[$p]) ? $map[$p] : $p;
+    }
+    return implode(' ', $out);
+}
+
+/**
  * 读取 ipcfg.json 配置（IP查询接口供应商配置）
  * 返回 ['key' => ['uapipro' => null|'xxx', 'ip9' => ['baseurl'=>'', 'token'=>null], 'ipwhois'=>null], ...]
  */
@@ -979,9 +1018,10 @@ function queryIpViaProvider($provider, $ip, &$bestResult) {
                 if ($resp) {
                     $d = json_decode($resp, true);
                     if ($d && isset($d['region']) && $d['region'] !== '' && strpos($d['region'], 'China') === false) {
-                        // ★ 去掉"中国 "前缀 + 内部分隔空格，拼成"内蒙古呼和浩特"格式（适配校验函数）
+                        // ★ 去掉"中国"前缀（含/不含空格）+ 内部分隔空格
                         $region = trim($d['region']);
                         if (strpos($region, '中国 ') === 0) $region = substr($region, 3);
+                        elseif (strpos($region, '中国') === 0) $region = substr($region, 2);
                         $region = str_replace(' ', '', $region);
                         $loc = $region;
                         if (isset($d['isp']) && $d['isp'] !== '') $loc .= ' ' . $d['isp'];
@@ -1175,7 +1215,9 @@ function doQueryIpLocation($ip) {
         if (microtime(true) - $startTime > $maxTimePerIp) break;
         $loc = queryIpViaProvider($provider, $ip, $bestResult);
         if ($loc !== null) {
-            $cache[$ip] = ['location' => $loc, 'ip' => $ip];
+            // ★ 英文结果翻译为中文
+            $translated = translateEnToCn($loc);
+            $cache[$ip] = ['location' => $translated, 'ip' => $ip];
             return $cache[$ip];
         }
     }
