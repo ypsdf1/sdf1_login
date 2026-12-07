@@ -301,13 +301,18 @@ public class IpApiManager {
             if (resp.statusCode() == 200) {
                 String json = resp.body();
                 com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
-                if (obj.has("region") && !obj.get("region").getAsString().isEmpty()
-                        && !obj.get("region").getAsString().contains("China")) {
-                    // ★ 去掉"中国"前缀（含/不含空格）+ 内部分隔空格
+                if (obj.has("region") && !obj.get("region").getAsString().isEmpty()) {
+                    // ★ 去掉"中国"前缀（含/不含空格）+ 内部分隔空格（仅中文region）
                     String region = obj.get("region").getAsString().trim();
                     if (region.startsWith("中国 ")) region = region.substring(3);
                     else if (region.startsWith("中国")) region = region.substring(2);
-                    region = region.replace(" ", "");
+                    // ★ 英文region（如"China Beijing"）不走去空格逻辑，交给translateEnToCn翻译
+                    if (!region.codePoints().anyMatch(cp -> cp >= 0x4e00 && cp <= 0x9fff)) {
+                        // 纯英文：保留原样，translateEnToCn会翻译
+                    } else {
+                        // 中文：去掉内部分隔空格
+                        region = region.replace(" ", "");
+                    }
                     String loc = region;
                     if (obj.has("isp") && !obj.get("isp").getAsString().isEmpty()) {
                         loc += " " + obj.get("isp").getAsString();
@@ -544,7 +549,6 @@ public class IpApiManager {
      */
     private static boolean isValidFormat(String loc) {
         if (loc == null || loc.isEmpty()) return false;
-        if (loc.startsWith("China")) return false;
         if (loc.startsWith("中国 -") || loc.startsWith("中国 - -")) return false;
         // ★ 有空格即可（位置+运营商），不要求中文——英文结果也是有效归属地
         if (loc.indexOf(' ') < 0) return false;
