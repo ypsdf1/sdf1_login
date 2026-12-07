@@ -305,9 +305,9 @@ public class IpApiManager {
                 com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
                 if (obj.has("status") && "success".equals(obj.get("status").getAsString())) {
                     StringBuilder loc = new StringBuilder();
-                    if (obj.has("country")) loc.append(obj.get("country").getAsString());
+                    // ★ 不拼 country（"中国"前缀），直接省+市+运营商
                     if (obj.has("regionName") && !obj.get("regionName").getAsString().isEmpty())
-                        loc.append(" ").append(obj.get("regionName").getAsString());
+                        loc.append(obj.get("regionName").getAsString());
                     if (obj.has("city") && !obj.get("city").getAsString().isEmpty())
                         loc.append(" ").append(obj.get("city").getAsString());
                     if (obj.has("isp") && !obj.get("isp").getAsString().isEmpty())
@@ -338,9 +338,10 @@ public class IpApiManager {
                 String json = sb.toString();
                 com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
                 if (obj.has("country") && !obj.get("country").getAsString().isEmpty()) {
-                    StringBuilder loc = new StringBuilder(obj.get("country").getAsString());
+                    StringBuilder loc = new StringBuilder();
+                    // ★ 不拼 country（"China"前缀），直接 region+city+org
                     if (obj.has("region") && !obj.get("region").getAsString().isEmpty())
-                        loc.append(" ").append(obj.get("region").getAsString());
+                        loc.append(obj.get("region").getAsString());
                     if (obj.has("city") && !obj.get("city").getAsString().isEmpty())
                         loc.append(" ").append(obj.get("city").getAsString());
                     if (obj.has("organization") && !obj.get("organization").getAsString().isEmpty())
@@ -373,9 +374,10 @@ public class IpApiManager {
                 String json = sb.toString();
                 com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
                 if (obj.has("country") && !obj.get("country").getAsString().isEmpty()) {
-                    StringBuilder loc = new StringBuilder(obj.get("country").getAsString());
+                    StringBuilder loc = new StringBuilder();
+                    // ★ 不拼 country（"CN"前缀），直接 region+city+org
                     if (obj.has("region") && !obj.get("region").getAsString().isEmpty())
-                        loc.append(" ").append(obj.get("region").getAsString());
+                        loc.append(obj.get("region").getAsString());
                     if (obj.has("city") && !obj.get("city").getAsString().isEmpty())
                         loc.append(" ").append(obj.get("city").getAsString());
                     if (obj.has("org") && !obj.get("org").getAsString().isEmpty())
@@ -408,9 +410,10 @@ public class IpApiManager {
                 String json = sb.toString();
                 com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
                 if (obj.has("country") && !obj.get("country").getAsString().isEmpty()) {
-                    StringBuilder loc = new StringBuilder(obj.get("country").getAsString());
+                    StringBuilder loc = new StringBuilder();
+                    // ★ 不拼 country（"China"前缀），直接 region+city+org
                     if (obj.has("region") && !obj.get("region").getAsString().isEmpty())
-                        loc.append(" ").append(obj.get("region").getAsString());
+                        loc.append(obj.get("region").getAsString());
                     if (obj.has("city") && !obj.get("city").getAsString().isEmpty())
                         loc.append(" ").append(obj.get("city").getAsString());
                     if (obj.has("org") && !obj.get("org").getAsString().isEmpty())
