@@ -1041,8 +1041,8 @@ function queryIpViaProvider($provider, $ip, &$bestResult) {
                     $d = json_decode($resp, true);
                     if ($d && isset($d['status']) && $d['status'] === 'success') {
                         $loc = '';
-                        if (isset($d['country'])) $loc .= $d['country'];
-                        if (isset($d['regionName']) && $d['regionName'] !== '') $loc .= ' ' . $d['regionName'];
+                        // ★ 不拼 country（"中国"前缀），直接省+市+运营商
+                        if (isset($d['regionName']) && $d['regionName'] !== '') $loc .= $d['regionName'];
                         if (isset($d['city']) && $d['city'] !== '') $loc .= ' ' . $d['city'];
                         if (isset($d['isp']) && $d['isp'] !== '') $loc .= ' ' . $d['isp'];
                         $loc = trim($loc);
@@ -1064,8 +1064,9 @@ function queryIpViaProvider($provider, $ip, &$bestResult) {
                 if ($resp) {
                     $d = json_decode($resp, true);
                     if ($d && isset($d['country']) && $d['country'] !== '') {
-                        $loc = $d['country'];
-                        if (isset($d['region']) && $d['region'] !== '') $loc .= ' ' . $d['region'];
+                        $loc = '';
+                        // ★ 不拼 country（"China"前缀会被校验拒绝），直接 region+city+org
+                        if (isset($d['region']) && $d['region'] !== '') $loc .= $d['region'];
                         if (isset($d['city']) && $d['city'] !== '') $loc .= ' ' . $d['city'];
                         if (isset($d['organization']) && $d['organization'] !== '') $loc .= ' ' . $d['organization'];
                         $loc = trim($loc);
@@ -1090,8 +1091,9 @@ function queryIpViaProvider($provider, $ip, &$bestResult) {
                 if ($resp) {
                     $d = json_decode($resp, true);
                     if ($d && isset($d['country']) && $d['country'] !== '') {
-                        $loc = $d['country'];
-                        if (isset($d['region']) && $d['region'] !== '') $loc .= ' ' . $d['region'];
+                        $loc = '';
+                        // ★ 不拼 country（"CN"前缀），直接 region+city+org
+                        if (isset($d['region']) && $d['region'] !== '') $loc .= $d['region'];
                         if (isset($d['city']) && $d['city'] !== '') $loc .= ' ' . $d['city'];
                         if (isset($d['org']) && $d['org'] !== '') $loc .= ' ' . $d['org'];
                         $loc = trim($loc);
@@ -1116,8 +1118,9 @@ function queryIpViaProvider($provider, $ip, &$bestResult) {
                 if ($resp) {
                     $d = json_decode($resp, true);
                     if ($d && isset($d['country']) && $d['country'] !== '') {
-                        $loc = $d['country'];
-                        if (isset($d['region']) && $d['region'] !== '') $loc .= ' ' . $d['region'];
+                        $loc = '';
+                        // ★ 不拼 country（"China"前缀），直接 region+city+org
+                        if (isset($d['region']) && $d['region'] !== '') $loc .= $d['region'];
                         if (isset($d['city']) && $d['city'] !== '') $loc .= ' ' . $d['city'];
                         if (isset($d['org']) && $d['org'] !== '') $loc .= ' ' . $d['org'];
                         $loc = trim($loc);

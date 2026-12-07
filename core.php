@@ -2536,10 +2536,12 @@ function isValidIpLocationFormat($loc) {
     if (preg_match('/^中国\s*$/u', $loc) || preg_match('/^中国\s+[^\s省市区州盟]+$/u', $loc)) return false;
     if (strpos($loc, ' ') === false) return false;
 
-    // ★ 拆分为"位置部分"和"运营商部分"（以第一个空格分隔）
-    $parts = explode(' ', $loc, 2);
-    $locationPart = trim($parts[0]);
-    $operatorPart = trim($parts[1] ?? '');
+    // ★ 拆分为"位置部分"和"运营商部分"（以最后一个空格分隔）
+    // 这样"江苏省 南京市 电信"→locationPart="江苏省 南京市"、operatorPart="电信"
+    // 而不是按第一个空格拆成"江苏省"+"南京市 电信"（城市跑到运营商部分，校验看不到城市）
+    $lastSpace = strrpos($loc, ' ');
+    $locationPart = trim(substr($loc, 0, $lastSpace));
+    $operatorPart = trim(substr($loc, $lastSpace + 1));
 
     // 位置部分不能为空
     if (empty($locationPart)) return false;
@@ -2552,7 +2554,7 @@ function isValidIpLocationFormat($loc) {
         }
     }
 
-    // ★ 有后缀格式验证
+    // ★ 有后缀格式验证（locationPart 可能含"省 市"两段，如"江苏省 南京市"）
     // 城市级后缀：武汉市、凉山州、呼和浩特市、朝阳区、安新县 → 直接有效
     if (preg_match('/(市|州|盟|地区|区|县)$/', $locationPart)) {
         return true;
