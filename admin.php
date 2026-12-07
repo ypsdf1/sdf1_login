@@ -1287,16 +1287,18 @@ function batchQueryIpLocations(ips) {
     let batchNum = 0;
     // ★ 追踪哪些IP还没拿到有效结果
     const pendingIps = new Set(uniqueIps);
+    // ★ 补扫阈值：从API响应的reboot字段读，默认50%（reboot=5）
+    let retryThreshold = 0.5;
 
     function queryNext() {
         if (idx >= uniqueIps.length) {
             console.log('[BatchIP] ✓ All ' + batchNum + ' batches completed');
-            // ★ 补扫机制：检查返回率，≥80%则补扫漏掉的
+            // ★ 补扫机制：检查返回率，≥阈值则补扫漏掉的
             const total = uniqueIps.length;
             const returned = total - pendingIps.size;
             const rate = total > 0 ? returned / total : 0;
-            console.log('[BatchIP] Return rate: ' + (rate * 100).toFixed(0) + '% (' + returned + '/' + total + ')');
-            if (rate >= 0.8 && pendingIps.size > 0) {
+            console.log('[BatchIP] Return rate: ' + (rate * 100).toFixed(0) + '% (' + returned + '/' + total + '), threshold: ' + (retryThreshold * 100).toFixed(0) + '%');
+            if (rate >= retryThreshold && pendingIps.size > 0) {
                 console.log('[BatchIP] ★ 补扫 ' + pendingIps.size + ' 个漏掉的IP:', [...pendingIps]);
                 // 补扫一轮
                 const retryIps = [...pendingIps];
@@ -1340,7 +1342,7 @@ function batchQueryIpLocations(ips) {
                 retryNext();
                 return;
             }
-            console.log('[BatchIP] 返回率<80%或全部返回，不补扫');
+            console.log('[BatchIP] 返回率<' + (retryThreshold * 100).toFixed(0) + '%或全部返回，不补扫');
             return;
         }
         const batch = uniqueIps.slice(idx, idx + batchSize);
@@ -1376,6 +1378,11 @@ function batchQueryIpLocations(ips) {
                 const r = JSON.parse(text);
                 if (r.success && r.data) {
                     console.log('[BatchIP] Batch #' + batchNum + ' parsed results:', JSON.stringify(r.data));
+                    // ★ 从响应读reboot值，设置补扫阈值（reboot=5 → 50%）
+                    if (r.reboot !== undefined && r.reboot !== null) {
+                        retryThreshold = r.reboot / 10;
+                        console.log('[BatchIP] 补扫阈值设为: ' + (retryThreshold * 100).toFixed(0) + '% (reboot=' + r.reboot + ')');
+                    }
                     updateIpLocationDisplay(r.data);
                     // ★ 从pending中移除已返回的
                     for (const ip of batch) {

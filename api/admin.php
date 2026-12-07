@@ -966,7 +966,7 @@ function translateEnToCn($loc) {
 function loadIpCfg() {
     static $cfg = null;
     if ($cfg !== null) return $cfg;
-    $cfg = ['key' => [], '默认使用' => 'uapipro'];
+    $cfg = ['key' => [], '默认使用' => 'uapipro', 'reboot' => 5]; // ★ reboot默认5=50%回报率
     try {
         $file = __DIR__ . '/../ipcfg.json';
         if (file_exists($file)) {
@@ -976,6 +976,14 @@ function loadIpCfg() {
             }
             if (isset($data['默认使用'])) {
                 $cfg['默认使用'] = $data['默认使用'];
+            }
+            // ★ reboot：数字或字符串形式都认，默认5=50%
+            if (isset($data['reboot'])) {
+                $rebootVal = $data['reboot'];
+                if (is_string($rebootVal)) $rebootVal = intval($rebootVal);
+                if (is_numeric($rebootVal) && $rebootVal >= 0 && $rebootVal <= 99) {
+                    $cfg['reboot'] = intval($rebootVal);
+                }
             }
         }
     } catch (\Throwable $e) {}
@@ -2298,11 +2306,13 @@ function adminBatchQueryIps() {
 
         // 返回结果和剩余未查询的IP
         $remaining = array_slice($ips, 2);
+        $ipCfg = loadIpCfg();
         exit(json_encode([
             'success' => true,
             'data' => $results,
             'remaining' => $remaining,
-            'remaining_count' => count($remaining)
+            'remaining_count' => count($remaining),
+            'reboot' => isset($ipCfg['reboot']) ? $ipCfg['reboot'] : 5 // ★ 补扫阈值（百分比/10）
         ], JSON_UNESCAPED_UNICODE));
     } catch (\Throwable $e) {
         @error_log('[adminBatchQueryIps] Error: ' . $e->getMessage());
