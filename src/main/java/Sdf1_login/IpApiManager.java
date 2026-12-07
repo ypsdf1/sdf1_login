@@ -697,16 +697,39 @@ public class IpApiManager {
     }
 
     /**
-     * 格式校验：非空、有空格（位置+运营商）、非已知无效格式。
+     * 格式校验：与 PHP 端 isValidIpLocationFormat 对齐。
      * ★ 不再要求含中文——英文结果（如 ipinfo 返回 "Beijing China Telecom"）也是有效归属地。
+     * ★ 省级后缀（省/自治区/内蒙古）后面必须有城市级后缀（市/州/盟/地区/区/县），否则无效。
+     *   如"江苏省 电信"→locationPart="江苏省"→省后无城市→无效，跳过该供应商顺位下一个。
      */
     private static boolean isValidFormat(String loc) {
         if (loc == null || loc.isEmpty()) return false;
         if (loc.startsWith("中国 -") || loc.startsWith("中国 - -")) return false;
-        // ★ 有空格即可（位置+运营商），不要求中文——英文结果也是有效归属地
-        if (loc.indexOf(' ') >= 0) return true;
-        // ★ 无空格格式：如"江苏南京"、"福建南平"（省+市无运营商）→ 纯中文2-6字有效
-        if (loc.codePoints().allMatch(cp -> cp >= 0x4e00 && cp <= 0x9fff) && loc.length() >= 2 && loc.length() <= 6) return true;
+        // ★ 无空格格式：纯中文2-6字（省+市无运营商）→ 有效
+        if (loc.indexOf(' ') < 0) {
+            if (loc.codePoints().allMatch(cp -> cp >= 0x4e00 && cp <= 0x9fff) && loc.length() >= 2 && loc.length() <= 6) return true;
+            return false;
+        }
+        // ★ 有空格：以最后一个空格分隔 locationPart 和 operatorPart
+        int lastSpace = loc.lastIndexOf(' ');
+        String locationPart = loc.substring(0, lastSpace).trim();
+        String operatorPart = loc.substring(lastSpace + 1).trim();
+        if (locationPart.isEmpty()) return false;
+        // ★ 英文结果直接有效（如 "Beijing China Telecom"）
+        if (locationPart.matches("[a-zA-Z][a-zA-Z0-9 ,.'\\-()]*")) return true;
+        // ★ 直辖市：北京/天津/上海/重庆
+        if (locationPart.equals("北京") || locationPart.equals("北京市")
+                || locationPart.equals("天津") || locationPart.equals("天津市")
+                || locationPart.equals("上海") || locationPart.equals("上海市")
+                || locationPart.equals("重庆") || locationPart.equals("重庆市")) return true;
+        // ★ 城市级后缀：市/州/盟/地区/区/县 → 有效
+        if (locationPart.matches(".*?(市|州|盟|地区|区|县)$")) return true;
+        // ★ 省级后缀：省/自治区/内蒙古 → 必须同时有城市级后缀
+        if (locationPart.matches(".*?(省|自治区|内蒙古)$")) {
+            // 检查省后面是否还有城市名
+            if (locationPart.matches(".*?(省|自治区|内蒙古).*?(市|州|盟|地区|区|县)$")) return true;
+            return false; // "江苏省"→只有省份无城市→无效
+        }
         return false;
     }
 }
