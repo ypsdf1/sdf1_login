@@ -999,7 +999,7 @@ function loadIpCfg() {
  * 返回 [chain, hash] — hash 用于缓存失效（供应商链变了就清缓存）
  */
 function ipProviderChain() {
-    $all = ['uapipro', 'ip9', 'ip-api', 'ip-sb', 'ipinfo', 'ipwhois', '夏柔API'];
+    $all = ['uapipro', 'ip9', 'ip-api', 'ip-sb', 'ipinfo', 'ipwhois', 'ipwho', '夏柔API'];
     $cfg = loadIpCfg();
     $default = isset($cfg['默认使用']) ? $cfg['默认使用'] : 'uapipro';
     $chain = [$default];
@@ -1178,7 +1178,39 @@ function queryIpViaProvider($provider, $ip, &$bestResult) {
                     $d = json_decode($resp, true);
                     if ($d && isset($d['country']) && $d['country'] !== '') {
                         $loc = '';
-                        // ★ 不拼 country（"China"前缀），直接 region+city+org
+                        if (isset($d['region']) && $d['region'] !== '') $loc .= $d['region'];
+                        if (isset($d['city']) && $d['city'] !== '') $loc .= ' ' . $d['city'];
+                        if (isset($d['org']) && $d['org'] !== '') $loc .= ' ' . $d['org'];
+                        $loc = trim($loc);
+                        if (isValidIpLocationFormat($loc)) return $loc;
+                        if (!$bestResult) $bestResult = $loc;
+                    }
+                }
+            } catch (\Throwable $e) {}
+            return null;
+
+        case 'ipwho':
+            // ★ ipwho.org 强制要密钥——key为空且默认使用是ipwho则跳过（不浪费时间）
+            $ipwhoKey = isset($keys['ipwho']) ? $keys['ipwho'] : null;
+            if (!$ipwhoKey) {
+                $cfg = loadIpCfg();
+                $default = isset($cfg['默认使用']) ? $cfg['默认使用'] : 'uapipro';
+                if ($default === 'ipwho') {
+                    // ★ 默认使用是ipwho但没key→跳过，顺位到下一个供应商
+                    return null;
+                }
+            }
+            try {
+                $url = 'https://api.ipwho.org/' . urlencode($ip) . '?token=' . urlencode($ipwhoKey) . '&fields=country,region,city,org';
+                $ctx = stream_context_create([
+                    'http' => ['method' => 'GET', 'timeout' => 3, 'ignore_errors' => true, 'header' => "Accept: application/json\r\nUser-Agent: Mozilla/5.0 SDF1_IP_Lookup/1.0\r\n"],
+                    'ssl' => ['verify_peer' => false, 'verify_peer_name' => false]
+                ]);
+                $resp = @file_get_contents($url, false, $ctx);
+                if ($resp) {
+                    $d = json_decode($resp, true);
+                    if ($d && isset($d['country']) && $d['country'] !== '') {
+                        $loc = '';
                         if (isset($d['region']) && $d['region'] !== '') $loc .= $d['region'];
                         if (isset($d['city']) && $d['city'] !== '') $loc .= ' ' . $d['city'];
                         if (isset($d['org']) && $d['org'] !== '') $loc .= ' ' . $d['org'];
