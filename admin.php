@@ -1271,6 +1271,67 @@ function lazyLoadUsersPage(page, limit, search, onlineSet) {
         });
 }
 
+// ★ 补扫函数：round=1 第一轮补扫，round=2 第二轮补扫
+function doRetryScan(round) {
+    if (pendingIps.size === 0) {
+        console.log('[BatchIP] ✓ 补扫round' + round + '无待查IP，全部完成');
+        return;
+    }
+    const retryIps = [...pendingIps];
+    console.log('[BatchIP] ★ round' + round + '补扫 ' + retryIps.length + ' 个IP:', retryIps);
+    let rIdx = 0;
+    function retryNext() {
+        if (rIdx >= retryIps.length) {
+            console.log('[BatchIP] round' + round + '补扫完成，剩余未返回: ' + pendingIps.size);
+            if (round === 1) {
+                // ★ 第一轮补扫后等30秒再检查
+                console.log('[BatchIP] 等待30秒后检查漏网之鱼...');
+                setTimeout(() => {
+                    if (pendingIps.size === 0) {
+                        console.log('[BatchIP] ✓ 30秒后全部返回，补扫器歇菜');
+                        return;
+                    }
+                    console.log('[BatchIP] ★ 30秒后仍有 ' + pendingIps.size + ' 个漏网之鱼，单独补一次:', [...pendingIps]);
+                    doRetryScan(2);
+                }, 30000);
+            } else {
+                // ★ 第二轮补扫后不再重试
+                console.log('[BatchIP] ✓ 第二轮补扫完成，不再重试');
+            }
+            return;
+        }
+        const rBatch = retryIps.slice(rIdx, rIdx + batchSize);
+        rIdx += batchSize;
+        fetch('api/admin.php', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+            body: JSON.stringify({ action: 'batch_query_ips', ips: rBatch })
+        })
+        .then(r => r.text())
+        .then(text => {
+            try {
+                const r = JSON.parse(text);
+                if (r.success && r.data) {
+                    updateIpLocationDisplay(r.data);
+                    for (const ip of rBatch) {
+                        const loc = r.data[ip];
+                        if (loc && loc !== '查询失败' && loc !== '查询中...' && loc !== '-') {
+                            pendingIps.delete(ip);
+                        }
+                    }
+                }
+            } catch(e) { console.error('[BatchIP] 补扫JSON解析错误:', e); }
+            setTimeout(retryNext, 300);
+        })
+        .catch(e => {
+            console.error('[BatchIP] 补扫fetch错误:', e);
+            setTimeout(retryNext, 300);
+        });
+    }
+    retryNext();
+}
+
 // ★ 批量查询未缓存的IP归属地（串行，避免并发问题）
 function batchQueryIpLocations(ips) {
     if (!ips || ips.length === 0) {
@@ -1299,47 +1360,8 @@ function batchQueryIpLocations(ips) {
             const rate = total > 0 ? returned / total : 0;
             console.log('[BatchIP] Return rate: ' + (rate * 100).toFixed(0) + '% (' + returned + '/' + total + '), threshold: ' + (retryThreshold * 100).toFixed(0) + '%');
             if (rate >= retryThreshold && pendingIps.size > 0) {
-                console.log('[BatchIP] ★ 补扫 ' + pendingIps.size + ' 个漏掉的IP:', [...pendingIps]);
-                // 补扫一轮
-                const retryIps = [...pendingIps];
-                pendingIps.clear();
-                let rIdx = 0;
-                function retryNext() {
-                    if (rIdx >= retryIps.length) {
-                        console.log('[BatchIP] ✓ 补扫完成，剩余未返回: ' + pendingIps.size);
-                        return;
-                    }
-                    const rBatch = retryIps.slice(rIdx, rIdx + batchSize);
-                    rIdx += batchSize;
-                    fetch('api/admin.php', {
-                        method: 'POST',
-                        credentials: 'same-origin',
-                        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-                        body: JSON.stringify({ action: 'batch_query_ips', ips: rBatch })
-                    })
-                    .then(r => r.text())
-                    .then(text => {
-                        try {
-                            const r = JSON.parse(text);
-                            if (r.success && r.data) {
-                                updateIpLocationDisplay(r.data);
-                                // 从pending中移除已返回的
-                                for (const ip of rBatch) {
-                                    const loc = r.data[ip];
-                                    if (loc && loc !== '查询失败' && loc !== '查询中...' && loc !== '-') {
-                                        pendingIps.delete(ip);
-                                    }
-                                }
-                            }
-                        } catch(e) { console.error('[BatchIP] 补扫JSON解析错误:', e); }
-                        setTimeout(retryNext, 300);
-                    })
-                    .catch(e => {
-                        console.error('[BatchIP] 补扫fetch错误:', e);
-                        setTimeout(retryNext, 300);
-                    });
-                }
-                retryNext();
+                console.log('[BatchIP] ★ 第一轮补扫 ' + pendingIps.size + ' 个漏掉的IP:', [...pendingIps]);
+                doRetryScan(1);
                 return;
             }
             console.log('[BatchIP] 返回率<' + (retryThreshold * 100).toFixed(0) + '%或全部返回，不补扫');

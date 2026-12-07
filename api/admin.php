@@ -926,6 +926,10 @@ function retryQueryFailedIpLocations() {
  */
 function translateEnToCn($loc) {
     if (!$loc) return $loc;
+    // ★ 去掉 AS 号（如 "AS140638 China Telecom" → "China Telecom"）
+    $loc = preg_replace('/\bAS\d+\b/', '', $loc);
+    $loc = trim($loc);
+    if ($loc === '') return '';
     static $map = [
         'Beijing'=>'北京','Shanghai'=>'上海','Tianjin'=>'天津','Chongqing'=>'重庆',
         'Hebei'=>'河北','Shanxi'=>'山西','Liaoning'=>'辽宁','Jilin'=>'吉林',
