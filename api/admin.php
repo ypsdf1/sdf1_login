@@ -2326,8 +2326,8 @@ function adminBatchQueryIps() {
             $ips = array_map('trim', $ips);
         }
 
-        // 限制每次最多2个（避免单批超时：每个IP最多5秒 × 2 = 10秒，安全于30秒PHP限制）
-        $batch = array_slice($ips, 0, 2);
+        // 限制每次最多3个（每个IP最多10秒 × 3 = 30秒，安全于60秒PHP限制）
+        $batch = array_slice($ips, 0, 3);
         $results = [];
 
         foreach ($batch as $ip) {
@@ -2341,7 +2341,7 @@ function adminBatchQueryIps() {
         }
 
         // 返回结果和剩余未查询的IP
-        $remaining = array_slice($ips, 2);
+        $remaining = array_slice($ips, 3);
         $ipCfg = loadIpCfg();
         exit(json_encode([
             'success' => true,
