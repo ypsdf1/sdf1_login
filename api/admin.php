@@ -1232,6 +1232,21 @@ function queryIpViaProvider($provider, $ip, &$bestResult) {
                 $resp = @file_get_contents($url, false, $ctx);
                 if ($resp) {
                     $d = json_decode($resp, true);
+                    if ($d && isset($d['code']) && $d['code'] == 200 && isset($d['data']) && is_array($d['data'])) {
+                        // ★ 新格式：data.Province + data.City + data.isp
+                        $province = isset($d['data']['Province']) ? $d['data']['Province'] : '';
+                        $city = isset($d['data']['City']) ? $d['data']['City'] : '';
+                        $isp = isset($d['data']['isp']) ? $d['data']['isp'] : '';
+                        if ($province !== '' && $city !== '') {
+                            $loc = $province . $city;
+                            if ($isp !== '') $loc .= ' ' . $isp;
+                            if (isValidIpLocationFormat($loc)) return $loc;
+                            // 退回 省+市（无运营商）
+                            $loc = $province . $city;
+                            if (isValidIpLocationFormat($loc)) return $loc;
+                        }
+                    }
+                    // ★ 旧格式兼容：code=1 + ip_add 字符串
                     if ($d && isset($d['code']) && $d['code'] == 1 && isset($d['ip_add']) && $d['ip_add'] !== '' && strpos($d['ip_add'], '中国 ') !== 0) {
                         $loc = trim($d['ip_add']);
                         if (isValidIpLocationFormat($loc)) return $loc;
