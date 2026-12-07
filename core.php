@@ -2561,6 +2561,12 @@ function isValidIpLocationFormat($loc) {
         return true;
     }
 
+    // ★ 纯省名（2-3字，不带市/州后缀）：如"四川"、"广东"、"内蒙古" → 有效
+    if (mb_strlen($locationPart) >= 2 && mb_strlen($locationPart) <= 3
+        && preg_match('/^[\x{4e00}-\x{9fa5}]+$/u', $locationPart)) {
+        return true;
+    }
+
     return false;
 }
 

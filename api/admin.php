@@ -962,7 +962,11 @@ function queryIpViaProvider($provider, $ip, &$bestResult) {
                 if ($resp) {
                     $d = json_decode($resp, true);
                     if ($d && isset($d['region']) && $d['region'] !== '' && strpos($d['region'], 'China') === false) {
-                        $loc = trim($d['region']);
+                        // ★ 去掉"中国 "前缀 + 内部分隔空格，拼成"内蒙古呼和浩特"格式（适配校验函数）
+                        $region = trim($d['region']);
+                        if (strpos($region, '中国 ') === 0) $region = substr($region, 3);
+                        $region = str_replace(' ', '', $region);
+                        $loc = $region;
                         if (isset($d['isp']) && $d['isp'] !== '') $loc .= ' ' . $d['isp'];
                         if (isValidIpLocationFormat($loc)) return $loc;
                         if (!$bestResult) $bestResult = $loc;
