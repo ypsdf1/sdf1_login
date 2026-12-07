@@ -176,12 +176,17 @@ public class IpApiManager {
         String chainHash = getChainHash();
         String cacheKey = ip + ":" + chainHash;
         String cached = cache.get(cacheKey);
-        if (cached != null) return cached;
+        if (cached != null) {
+            Bukkit.getLogger().info("[IpApi] cache hit: " + ip + " -> " + cached + " (chainHash=" + chainHash + ")");
+            return cached;
+        }
 
         // 按动态排序的供应商链依次尝试
         String[] chain = getProviderChain();
+        Bukkit.getLogger().info("[IpApi] query: " + ip + " chain=" + java.util.Arrays.toString(chain) + " hash=" + chainHash);
         for (String provider : chain) {
             String result = queryViaProvider(provider, ip);
+            Bukkit.getLogger().info("[IpApi]   " + provider + " -> " + (result == null ? "null" : result));
             if (result != null) { cache.put(cacheKey, result); return result; }
         }
         return null;
