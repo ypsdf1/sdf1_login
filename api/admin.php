@@ -1169,7 +1169,9 @@ function doQueryIpLocation($ip) {
     $maxTimePerIp = 8;
     $bestResult = null;
 
-    foreach (ipProviderChain() as $provider) {
+    // ★ ipProviderChain() 返回 [$chain, $hash]，必须解包取 $chain
+    list($chain, $chainHash) = ipProviderChain();
+    foreach ($chain as $provider) {
         if (microtime(true) - $startTime > $maxTimePerIp) break;
         $loc = queryIpViaProvider($provider, $ip, $bestResult);
         if ($loc !== null) {
