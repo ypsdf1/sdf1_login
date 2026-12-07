@@ -410,8 +410,10 @@ public class IpApiManager {
                 if (obj.has("region") && !obj.get("region").getAsString().isEmpty()) {
                     // ★ 去掉"中国"前缀（含/不含空格）+ 内部分隔空格（仅中文region）
                     String region = obj.get("region").getAsString().trim();
+                    Bukkit.getLogger().info("[IpApi] uapipro raw region=\"" + region + "\"");
                     if (region.startsWith("中国 ")) region = region.substring(3);
                     else if (region.startsWith("中国")) region = region.substring(2);
+                    Bukkit.getLogger().info("[IpApi] uapipro after strip=\"" + region + "\"");
                     // ★ 英文region（如"China Beijing"）不走去空格逻辑，交给translateEnToCn翻译
                     if (!region.codePoints().anyMatch(cp -> cp >= 0x4e00 && cp <= 0x9fff)) {
                         // 纯英文：保留原样，translateEnToCn会翻译
@@ -419,14 +421,22 @@ public class IpApiManager {
                         // 中文：去掉内部分隔空格
                         region = region.replace(" ", "");
                     }
+                    Bukkit.getLogger().info("[IpApi] uapipro after space-strip=\"" + region + "\"");
                     String loc = region;
                     if (obj.has("isp") && !obj.get("isp").getAsString().isEmpty()) {
                         loc += " " + obj.get("isp").getAsString();
                     }
+                    Bukkit.getLogger().info("[IpApi] uapipro loc=\"" + loc + "\" valid=" + isValidFormat(loc));
                     if (isValidFormat(loc)) return loc;
+                } else {
+                    Bukkit.getLogger().info("[IpApi] uapipro no region field, json=" + json.substring(0, Math.min(json.length(), 200)));
                 }
+            } else {
+                Bukkit.getLogger().info("[IpApi] uapipro HTTP " + resp.statusCode() + " body=" + resp.body().substring(0, Math.min(resp.body().length(), 200)));
             }
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            Bukkit.getLogger().info("[IpApi] uapipro EXCEPTION: " + e.getMessage());
+        }
         return null;
     }
 
