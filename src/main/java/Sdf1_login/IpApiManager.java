@@ -86,6 +86,40 @@ public class IpApiManager {
         EN2CN.put("Telecom", "电信"); EN2CN.put("Unicom", "联通");
         EN2CN.put("Mobile", "移动"); EN2CN.put("Tietong", "铁通");
         EN2CN.put("China", ""); // ★ 国家名不是省名，翻译为空
+        // ★ 英文公司名后缀/长尾词 → 空（剥离残留英文）
+        EN2CN.put("Communications", "");
+        EN2CN.put("Communication", "");
+        EN2CN.put("Group", "");
+        EN2CN.put("Co.", "");
+        EN2CN.put("Ltd.", "");
+        EN2CN.put("Limited", "");
+        EN2CN.put("Corporation", "");
+        EN2CN.put("Corp", "");
+        EN2CN.put("Inc", "");
+        EN2CN.put("LLC", "");
+        EN2CN.put("Inc.", "");
+        EN2CN.put("Co", "");
+        EN2CN.put("Ltd", "");
+        EN2CN.put("Network", "");
+        EN2CN.put("Network Technologies", "");
+        EN2CN.put("Technologies", "");
+        EN2CN.put("Technology", "");
+        EN2CN.put("Telecom", "");
+        EN2CN.put("Telecommunications", "");
+        EN2CN.put("Broadband", "");
+        EN2CN.put("Wireless", "");
+        EN2CN.put("Internet", "");
+        EN2CN.put("Services", "");
+        EN2CN.put("Service", "");
+        EN2CN.put("Solutions", "");
+        EN2CN.put("Solution", "");
+        EN2CN.put("Systems", "");
+        EN2CN.put("System", "");
+        EN2CN.put("Holding", "");
+        EN2CN.put("Holdings", "");
+        EN2CN.put("China Mobile Communications", "");
+        EN2CN.put("China Telecom Corporation", "");
+        EN2CN.put("China Unicom", "");
     }
 
     /** 英文地名翻译为中文（逐词替换，未命中保留原文） */
@@ -410,10 +444,8 @@ public class IpApiManager {
                 if (obj.has("region") && !obj.get("region").getAsString().isEmpty()) {
                     // ★ 去掉"中国"前缀（含/不含空格）+ 内部分隔空格（仅中文region）
                     String region = obj.get("region").getAsString().trim();
-                    Bukkit.getLogger().info("[IpApi] uapipro raw region=\"" + region + "\"");
                     if (region.startsWith("中国 ")) region = region.substring(3);
                     else if (region.startsWith("中国")) region = region.substring(2);
-                    Bukkit.getLogger().info("[IpApi] uapipro after strip=\"" + region + "\"");
                     // ★ 英文region（如"China Beijing"）不走去空格逻辑，交给translateEnToCn翻译
                     if (!region.codePoints().anyMatch(cp -> cp >= 0x4e00 && cp <= 0x9fff)) {
                         // 纯英文：保留原样，translateEnToCn会翻译
@@ -421,18 +453,12 @@ public class IpApiManager {
                         // 中文：去掉内部分隔空格
                         region = region.replace(" ", "");
                     }
-                    Bukkit.getLogger().info("[IpApi] uapipro after space-strip=\"" + region + "\"");
                     String loc = region;
                     if (obj.has("isp") && !obj.get("isp").getAsString().isEmpty()) {
                         loc += " " + obj.get("isp").getAsString();
                     }
-                    Bukkit.getLogger().info("[IpApi] uapipro loc=\"" + loc + "\" valid=" + isValidFormat(loc));
                     if (isValidFormat(loc)) return loc;
-                } else {
-                    Bukkit.getLogger().info("[IpApi] uapipro no region field, json=" + json.substring(0, Math.min(json.length(), 200)));
                 }
-            } else {
-                Bukkit.getLogger().info("[IpApi] uapipro HTTP " + resp.statusCode() + " body=" + resp.body().substring(0, Math.min(resp.body().length(), 200)));
             }
         } catch (Exception e) {
             Bukkit.getLogger().info("[IpApi] uapipro EXCEPTION: " + e.getMessage());

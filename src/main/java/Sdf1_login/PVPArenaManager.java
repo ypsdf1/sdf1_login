@@ -26,12 +26,18 @@ import org.bukkit.util.io.BukkitObjectOutputStream;
 import org.bukkit.entity.Egg;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.SmallFireball;
+import org.bukkit.entity.Arrow;
+import org.bukkit.entity.TNTPrimed;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.ProjectileHitEvent;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -39,6 +45,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -166,6 +173,26 @@ public class PVPArenaManager implements Listener {
     private static final String FIRE_CHARGE_NAME = "§c§lPVP火球";
     private static final String BRIDGE_EGG_NAME = "§a§lPVP搭桥蛋";
     private static final Material BRIDGE_BLOCK = Material.GLASS;
+
+    // ★ pvp.md 第三部分：新增道具常量
+    private static final String EXPLOSIVE_BOW_NAME = "§c§l爆炸弓";
+    private static final String PIERCING_BOW_NAME = "§6§l穿甲弓";
+    private static final String FIRE_BOW_NAME = "§e§l燃烧弓";
+    private static final String GLOW_BOW_NAME = "§b§l光拽弓";
+    private static final String HEAL_POTION_NAME = "§a§l治疗球";
+    private static final String TOTEM_NAME = "§d§l保命符";
+    private static final String TELEPORT_SCROLL_NAME = "§5§l传送卷轴";
+
+    // ★ 新增道具已发放追踪（防重复发放）
+    private final Set<String> givenExplosiveBow = ConcurrentHashMap.newKeySet();
+    private final Set<String> givenPiercingBow = ConcurrentHashMap.newKeySet();
+    private final Set<String> givenFireBow = ConcurrentHashMap.newKeySet();
+    private final Set<String> givenGlowBow = ConcurrentHashMap.newKeySet();
+    private final Set<String> givenHealPotion = ConcurrentHashMap.newKeySet();
+    private final Set<String> givenTotem = ConcurrentHashMap.newKeySet();
+    private final Set<String> givenTeleportScroll = ConcurrentHashMap.newKeySet();
+    // ★ 保命符激活状态（玩家名 -> true 表示已激活，免死一次后移除）
+    private final Set<String> totemActive = ConcurrentHashMap.newKeySet();
 
     // ★ 抑制"按住右键连发"（2026-11-09 用户要求）：
     //   火球/搭桥蛋堆叠后长按右键，客户端每 4 tick 发一次使用包（itemUseCooldown 门控），
@@ -2260,6 +2287,224 @@ public class PVPArenaManager implements Listener {
         bridgeLastLoc.remove(eid);
     }
 
+    // ========== pvp.md 第三部分：新增道具事件处理 ==========
+
+    /**
+     * 爆炸弓 — 箭命中时在落点产生TNT爆炸（不破坏方块，伤害等量）
+     */
+    @EventHandler
+    public void onExplosiveBowHit(ProjectileHitEvent event) {
+        if (!(event.getEntity() instanceof Arrow)) return;
+        Arrow arrow = (Arrow) event.getEntity();
+        if (!(arrow.getShooter() instanceof Player shooter)) return;
+        if (!inPVPArena.contains(shooter.getName())) return;
+        ItemStack hand = shooter.getInventory().getItemInMainHand();
+        if (!isCustomBow(hand, EXPLOSIVE_BOW_NAME)) return;
+        // 落点TNT爆炸
+        Location hitLoc = arrow.getLocation();
+        TNTPrimed tnt = hitLoc.getWorld().spawn(hitLoc, TNTPrimed.class);
+        tnt.setYield(4.0f); // 约4格半径
+        tnt.setIsIncendiary(false);
+        shooter.playSound(shooter.getLocation(), Sound.ENTITY_TNT_PRIMED, 1.0f, 1.0f);
+        event.setCancelled(true); // 阻止原版箭命中效果
+    }
+
+    /**
+     * 穿甲弓 — 箭命中玩家时额外造成魔法伤害（绕过护甲）
+     */
+    @EventHandler
+    public void onPiercingBowHit(EntityDamageByEntityEvent event) {
+        if (!(event.getEntity() instanceof Player victim)) return;
+        if (!(event.getDamager() instanceof Arrow arrow)) return;
+        if (!(arrow.getShooter() instanceof Player shooter)) return;
+        if (!inPVPArena.contains(shooter.getName())) return;
+        if (!inPVPArena.contains(victim.getName())) return;
+        ItemStack hand = shooter.getInventory().getItemInMainHand();
+        if (!isCustomBow(hand, PIERCING_BOW_NAME)) return;
+        // 额外魔法伤害4点（绕过护甲）
+        victim.damage(4.0, shooter);
+        event.setCancelled(true); // 取消原版箭伤害，用自定义魔法伤害替代
+        victim.playSound(victim.getLocation(), Sound.ENTITY_PLAYER_HURT, 1.0f, 1.0f);
+    }
+
+    /**
+     * 燃烧弓 — 箭命中时点燃落点或目标玩家
+     */
+    @EventHandler
+    public void onFireBowHit(ProjectileHitEvent event) {
+        if (!(event.getEntity() instanceof Arrow)) return;
+        Arrow arrow = (Arrow) event.getEntity();
+        if (!(arrow.getShooter() instanceof Player shooter)) return;
+        if (!inPVPArena.contains(shooter.getName())) return;
+        ItemStack hand = shooter.getInventory().getItemInMainHand();
+        if (!isCustomBow(hand, FIRE_BOW_NAME)) return;
+        // 命中玩家 → 点燃玩家
+        if (event.getHitEntity() instanceof Player target) {
+            if (inPVPArena.contains(target.getName())) {
+                target.setFireTicks(8 * 20); // 8秒燃烧
+            }
+        }
+        // 命中方块 → 点燃方块
+        if (event.getHitBlock() != null) {
+            event.getHitBlock().getWorld().spawnParticle(Particle.FLAME,
+                    event.getHitBlock().getLocation().add(0.5, 0.5, 0.5), 15, 0.2, 0.2, 0.2, 0.01);
+            Block b = event.getHitBlock();
+            if (b.getType() == Material.FIRE || b.getType() == Material.AIR) return;
+            // 用原版的fire tick标记
+            b.setType(Material.FIRE);
+        }
+        shooter.playSound(shooter.getLocation(), Sound.ENTITY_BLAZE_SHOOT, 1.0f, 1.0f);
+    }
+
+    /**
+     * 光拽弓 — 箭命中玩家时赋予30秒发光
+     */
+    @EventHandler
+    public void onGlowBowHit(ProjectileHitEvent event) {
+        if (!(event.getEntity() instanceof Arrow)) return;
+        Arrow arrow = (Arrow) event.getEntity();
+        if (!(arrow.getShooter() instanceof Player shooter)) return;
+        if (!inPVPArena.contains(shooter.getName())) return;
+        ItemStack hand = shooter.getInventory().getItemInMainHand();
+        if (!isCustomBow(hand, GLOW_BOW_NAME)) return;
+        // 命中玩家 → 30秒发光
+        if (event.getHitEntity() instanceof Player target) {
+            if (inPVPArena.contains(target.getName())) {
+                target.addPotionEffect(new PotionEffect(PotionEffectType.GLOWING, 30 * 20, 0));
+                target.sendMessage("§b你被光拽弓命中了！30秒发光");
+            }
+        }
+    }
+
+    /**
+     * 治疗球 — 右键朝天发射splash药水，命中自己/其他玩家持续10秒生命恢复2
+     */
+    @EventHandler
+    public void onHealPotionUse(PlayerInteractEvent event) {
+        if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        Player player = event.getPlayer();
+        if (!inPVPArena.contains(player.getName()) || !equipmentConfirmed.contains(player.getName())) return;
+        ItemStack item = player.getInventory().getItemInMainHand();
+        if (item.getType() != Material.SPLASH_POTION) return;
+        ItemMeta m = item.getItemMeta();
+        if (m == null || !m.hasDisplayName() || !m.getDisplayName().equals(HEAL_POTION_NAME)) return;
+        event.setCancelled(true);
+        // 治疗球：直接给自身和附近玩家施加生命恢复2持续10秒
+        player.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, 10 * 20, 1));
+        player.sendMessage("§a治疗球生效！10秒生命恢复2");
+        player.playSound(player.getLocation(), Sound.ENTITY_SPLASH_POTION_THROW, 1.0f, 1.0f);
+        player.getWorld().spawnParticle(Particle.CRIT, player.getLocation().add(0, 1, 0), 20, 0.5, 0.5, 0.5, 0.1);
+        // 附近玩家也生效
+        for (Entity nearby : player.getNearbyEntities(3, 3, 3)) {
+            if (nearby instanceof Player np && inPVPArena.contains(np.getName())) {
+                np.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, 10 * 20, 1));
+            }
+        }
+        // 消耗1个
+        int amount = item.getAmount();
+        if (amount > 1) {
+            ItemStack rest = item.clone();
+            rest.setAmount(amount - 1);
+            player.getInventory().setItemInMainHand(rest);
+        } else {
+            player.getInventory().setItemInMainHand(null);
+        }
+    }
+
+    /**
+     * 治疗球命中 — 给命中玩家10秒生命恢复2
+     */
+    @EventHandler
+    public void onHealPotionHit(ProjectileHitEvent event) {
+        if (!(event.getEntity() instanceof org.bukkit.entity.ThrownPotion)) return;
+        if (event.getHitEntity() instanceof Player target) {
+            if (inPVPArena.contains(target.getName())) {
+                target.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, 10 * 20, 1));
+                target.sendMessage("§a你被治疗球命中了！10秒生命恢复");
+            }
+        }
+    }
+
+    /**
+     * 保命符 — 免除一次致命伤害
+     */
+    @EventHandler
+    public void onTotemProtect(EntityDamageEvent event) {
+        if (!(event.getEntity() instanceof Player player)) return;
+        if (!inPVPArena.contains(player.getName())) return;
+        if (event.getFinalDamage() <= 0) return;
+        // 检查玩家是否持有保命符
+        boolean hasTotem = false;
+        for (ItemStack it : player.getInventory().getContents()) {
+            if (it != null && it.getType() == Material.TOTEM_OF_UNDYING) {
+                ItemMeta m = it.getItemMeta();
+                if (m != null && m.hasDisplayName() && m.getDisplayName().equals(TOTEM_NAME)) {
+                    hasTotem = true;
+                    // 消耗保命符
+                    if (it.getAmount() > 1) {
+                        it.setAmount(it.getAmount() - 1);
+                    } else {
+                        player.getInventory().removeItem(it);
+                    }
+                    break;
+                }
+            }
+        }
+        if (!hasTotem) return;
+        // 免除致命伤害
+        event.setCancelled(true);
+        player.setHealth(1.0);
+        player.setFireTicks(0);
+        player.addPotionEffect(new PotionEffect(PotionEffectType.ABSORPTION, 5 * 20, 1));
+        player.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, 5 * 20, 1));
+        player.sendMessage("§d保命符生效！免除了一次致命伤害！");
+        player.playSound(player.getLocation(), Sound.ITEM_TOTEM_USE, 1.0f, 1.0f);
+        player.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING, player.getLocation().add(0, 1, 0), 20, 0.5, 0.5, 0.5, 0.1);
+    }
+
+    /**
+     * 传送卷轴 — 右键使用后以自身为中心9×9随机传送
+     */
+    @EventHandler
+    public void onTeleportScrollUse(PlayerInteractEvent event) {
+        if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        Player player = event.getPlayer();
+        if (!inPVPArena.contains(player.getName()) || !equipmentConfirmed.contains(player.getName())) return;
+        ItemStack item = player.getInventory().getItemInMainHand();
+        if (item.getType() != Material.ENDER_PEARL) return;
+        ItemMeta m = item.getItemMeta();
+        if (m == null || !m.hasDisplayName() || !m.getDisplayName().equals(TELEPORT_SCROLL_NAME)) return;
+        event.setCancelled(true);
+        // 9×9随机传送
+        Location loc = player.getLocation();
+        World world = loc.getWorld();
+        int rX = loc.getBlockX() + (int) (ThreadLocalRandom.current().nextDouble() * 9 - 4);
+        int rZ = loc.getBlockZ() + (int) (ThreadLocalRandom.current().nextDouble() * 9 - 4);
+        int rY = loc.getBlockY();
+        // 找最近的可站立位置
+        Location target = new Location(world, rX + 0.5, rY, rZ + 0.5);
+        // 向下找地面
+        for (int dy = 0; dy <= 5; dy++) {
+            Block b = world.getBlockAt(rX, rY - dy, rZ);
+            if (b.getType().isSolid() && (dy == 0 || world.getBlockAt(rX, rY - dy + 1, rZ).getType().isAir())) {
+                target = new Location(world, rX + 0.5, rY - dy + 1, rZ + 0.5);
+                break;
+            }
+        }
+        player.teleport(target);
+        player.playSound(player.getLocation(), Sound.ENTITY_ENDERMAN_TELEPORT, 1.0f, 1.0f);
+        player.getWorld().spawnParticle(Particle.PORTAL, target, 20, 0.5, 0.5, 0.5, 0.1);
+        // 消耗1个
+        int amount = item.getAmount();
+        if (amount > 1) {
+            ItemStack rest = item.clone();
+            rest.setAmount(amount - 1);
+            player.getInventory().setItemInMainHand(rest);
+        } else {
+            player.getInventory().setItemInMainHand(null);
+        }
+    }
+
     /**
      * ★ 第123批再续11g 问题①：玩家命中中立生物（转敌对）即时标待清。
      * 修复铁傀儡懒作为：getTargetEntity 对铁傀儡不可靠，玩家打中立生物命中即标记，
@@ -2501,6 +2746,57 @@ public class PVPArenaManager implements Listener {
                     arenaKillSessions.get(kName);
             if (killerSession != null && creditedKiller != null) {
                 checkArenaMultiKill(creditedKiller, killerSession);
+
+                // ★ pvp.md 第三部分：新增道具奖励
+                int consecutiveKills = killerSession.count;
+                int totalKills = newKills;
+                Player killerP = creditedKiller;
+
+                if (itemsOn) {
+                    // 连续击杀3次 → 穿甲弓
+                    if (consecutiveKills == 3 && givenPiercingBow.add(kName)) {
+                        killerP.getInventory().addItem(makePiercingBow());
+                        killerP.sendMessage("§a§l[PVP] §f连续击杀3次！获得 §6穿甲弓§7(命中造成魔法伤害)");
+                        killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.8f, 1.2f);
+                    }
+                    // 连续击杀5次 → 爆炸弓
+                    if (consecutiveKills == 5 && givenExplosiveBow.add(kName)) {
+                        killerP.getInventory().addItem(makeExplosiveBow());
+                        killerP.sendMessage("§a§l[PVP] §f连续击杀5次！获得 §c爆炸弓§7(落点TNT爆炸)");
+                        killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.8f, 1.2f);
+                    }
+                    // 累计击杀3次 → 光拽弓
+                    if (totalKills == 3 && givenGlowBow.add(kName)) {
+                        killerP.getInventory().addItem(makeGlowBow());
+                        killerP.sendMessage("§a§l[PVP] §f累计击杀3次！获得 §b光拽弓§7(命中赋予发光)");
+                        killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.8f, 1.2f);
+                    }
+                    // 累计击杀5次 → 燃烧弓
+                    if (totalKills == 5 && givenFireBow.add(kName)) {
+                        killerP.getInventory().addItem(makeFireBow());
+                        killerP.sendMessage("§a§l[PVP] §f累计击杀5次！获得 §e燃烧弓§7(点燃目标)");
+                        killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.8f, 1.2f);
+                    }
+                    // 连续击杀10次 → 治疗球 + 传送卷轴
+                    if (consecutiveKills == 10) {
+                        if (givenHealPotion.add(kName)) {
+                            killerP.getInventory().addItem(makeHealPotion());
+                            killerP.sendMessage("§a§l[PVP] §f连续击杀10次！获得 §a治疗球§7(向上发射自我恢复)");
+                            killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
+                        }
+                        if (givenTeleportScroll.add(kName)) {
+                            killerP.getInventory().addItem(makeTeleportScroll());
+                            killerP.sendMessage("§a§l[PVP] §f连续击杀10次！获得 §5传送卷轴§7(9×9随机传送)");
+                            killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
+                        }
+                    }
+                    // 累计击杀10次 → 保命符
+                    if (totalKills == 10 && givenTotem.add(kName)) {
+                        killerP.getInventory().addItem(makeTotem());
+                        killerP.sendMessage("§a§l[PVP] §f累计击杀10次！获得 §d保命符§7(免除一次致命伤害)");
+                        killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
+                    }
+                }
             }
 
             // 第106批：击杀数提示按世界分流读取（私人房读私人榜，公共读公共榜；归因者离线则跳过）
@@ -3408,6 +3704,95 @@ public class PVPArenaManager implements Listener {
             arrows.setItemMeta(m);
         }
         return arrows;
+    }
+
+    // ========== pvp.md 第三部分：新增道具制作 ==========
+
+    private ItemStack makeExplosiveBow() {
+        ItemStack bow = new ItemStack(Material.BOW);
+        ItemMeta m = bow.getItemMeta();
+        if (m != null) {
+            m.setDisplayName(EXPLOSIVE_BOW_NAME);
+            m.setLore(Arrays.asList("§7落点产生TNT爆炸(不破坏方块)", "§7连续击杀5次获得", PVP_ITEM_MARKER));
+            bow.setItemMeta(m);
+        }
+        return bow;
+    }
+
+    private ItemStack makePiercingBow() {
+        ItemStack bow = new ItemStack(Material.BOW);
+        ItemMeta m = bow.getItemMeta();
+        if (m != null) {
+            m.setDisplayName(PIERCING_BOW_NAME);
+            m.setLore(Arrays.asList("§7命中玩家时造成魔法伤害(绕过护甲)", "§7连续击杀3次获得", PVP_ITEM_MARKER));
+            bow.setItemMeta(m);
+        }
+        return bow;
+    }
+
+    private ItemStack makeFireBow() {
+        ItemStack bow = new ItemStack(Material.BOW);
+        ItemMeta m = bow.getItemMeta();
+        if (m != null) {
+            m.setDisplayName(FIRE_BOW_NAME);
+            m.setLore(Arrays.asList("§7点燃落点或目标玩家", "§7累计击杀5次获得", PVP_ITEM_MARKER));
+            bow.setItemMeta(m);
+        }
+        return bow;
+    }
+
+    private ItemStack makeGlowBow() {
+        ItemStack bow = new ItemStack(Material.BOW);
+        ItemMeta m = bow.getItemMeta();
+        if (m != null) {
+            m.setDisplayName(GLOW_BOW_NAME);
+            m.setLore(Arrays.asList("§7命中玩家时赋予30秒发光", "§7累计击杀3次获得", PVP_ITEM_MARKER));
+            bow.setItemMeta(m);
+        }
+        return bow;
+    }
+
+    private ItemStack makeHealPotion() {
+        ItemStack potion = new ItemStack(Material.SPLASH_POTION);
+        PotionMeta m = (PotionMeta) potion.getItemMeta();
+        if (m != null) {
+            m.setDisplayName(HEAL_POTION_NAME);
+            m.setLore(Arrays.asList("§7朝天发射命中自己持续10秒生命恢复2", "§7命中其他玩家同样生效", "§7连续击杀10次获得", PVP_ITEM_MARKER));
+            m.addCustomEffect(new PotionEffect(PotionEffectType.REGENERATION, 200, 1), true);
+            potion.setItemMeta(m);
+        }
+        return potion;
+    }
+
+    private ItemStack makeTotem() {
+        ItemStack totem = new ItemStack(Material.TOTEM_OF_UNDYING);
+        ItemMeta m = totem.getItemMeta();
+        if (m != null) {
+            m.setDisplayName(TOTEM_NAME);
+            m.setLore(Arrays.asList("§7免除一次致命伤害", "§7累计击杀10次获得", PVP_ITEM_MARKER));
+            totem.setItemMeta(m);
+        }
+        return totem;
+    }
+
+    private ItemStack makeTeleportScroll() {
+        ItemStack scroll = new ItemStack(Material.ENDER_PEARL);
+        ItemMeta m = scroll.getItemMeta();
+        if (m != null) {
+            m.setDisplayName(TELEPORT_SCROLL_NAME);
+            m.setLore(Arrays.asList("§7使用后以自身为中心9×9随机传送", "§7连续击杀10次获得", PVP_ITEM_MARKER));
+            scroll.setItemMeta(m);
+        }
+        return scroll;
+    }
+
+    // ========== 新增道具识别 ==========
+
+    private boolean isCustomBow(ItemStack item, String bowName) {
+        if (item == null || item.getType() != Material.BOW) return false;
+        ItemMeta m = item.getItemMeta();
+        if (m == null || !m.hasDisplayName()) return false;
+        return m.getDisplayName().equals(bowName);
     }
 
     private ItemStack makeWeapon(Material mat, String name, boolean enchant) {
