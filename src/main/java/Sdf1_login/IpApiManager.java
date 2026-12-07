@@ -658,7 +658,9 @@ public class IpApiManager {
         if (loc == null || loc.isEmpty()) return false;
         if (loc.startsWith("中国 -") || loc.startsWith("中国 - -")) return false;
         // ★ 有空格即可（位置+运营商），不要求中文——英文结果也是有效归属地
-        if (loc.indexOf(' ') < 0) return false;
-        return true;
+        if (loc.indexOf(' ') >= 0) return true;
+        // ★ 无空格格式：如"江苏南京"、"福建南平"（省+市无运营商）→ 纯中文2-6字有效
+        if (loc.codePoints().allMatch(cp -> cp >= 0x4e00 && cp <= 0x9fff) && loc.length() >= 2 && loc.length() <= 6) return true;
+        return false;
     }
 }
