@@ -16,6 +16,7 @@ error_reporting(E_ALL);
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
 ini_set('memory_limit', '256M');
+ini_set('max_execution_time', '60'); // ★ IP查询批量可能慢，给60秒
 
 // 仅刷新当前文件的OPcache（不要opcache_reset——会重置整个服务器缓存导致竞态条件）
 if (function_exists('opcache_invalidate')) { @opcache_invalidate(__FILE__); }
