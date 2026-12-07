@@ -10,6 +10,30 @@ import org.bukkit.Bukkit;
 public class ConfigManager {
 
     private static final Logger logger = Logger.getLogger("Sdf1_login");
+
+    /**
+     * ★ 通配排除规则：匹配的资源文件不参与自动同步（首装释放/安全升级）。
+     * <p>
+     * 适用场景：文件含 null 值、嵌套结构特殊、由独立 Manager（如 saveResource）管理，
+     * syncAllResourceTemplates 的 mergeJsonMissing/removeRootLevelDuplicates
+     * 会误判 null 为"缺失键"导致键被删（2026-12-07 ipcfg.json 事故）。
+     * <p>
+     * 新增排除只需加一行 glob 模式，无需改逻辑。支持 * 通配。
+     */
+    private static final String[] SYNC_EXCLUDE_GLOBS = {
+            "plugin.yml",              // 插件描述文件
+            "*ipcfg.json",             // IP 查询接口配置（null 值多，由 Main.saveResource 管理）
+            // 后续如需排除更多文件，在此追加 glob 即可
+    };
+
+    /** 检查资源名是否命中排除规则（glob 匹配，路径相对 jar 根目录）。 */
+    private static boolean isSyncExcluded(String resourceName) {
+        for (String glob : SYNC_EXCLUDE_GLOBS) {
+            String pat = glob.replace(".", "\\\\.").replace("*", ".*");
+            if (resourceName.matches(pat)) return true;
+        }
+        return false;
+    }
     private final File dataFolder;
     private final Map<String, String> messages
             = new LinkedHashMap<>();
@@ -1542,7 +1566,8 @@ public class ConfigManager {
                     String name = je.getName();
                     if (name.startsWith("META-INF/")) continue;
                     if (name.endsWith(".class")) continue;
-                    if (name.equals("plugin.yml")) continue; // 插件描述文件，不是配置模板
+                    // ★ 通配排除：命中 SYNC_EXCLUDE_GLOBS 的资源不参与自动同步
+                    if (isSyncExcluded(name)) continue;
                     try {
                         byte[] tpl;
                         try (InputStream in = jf.getInputStream(je)) {
