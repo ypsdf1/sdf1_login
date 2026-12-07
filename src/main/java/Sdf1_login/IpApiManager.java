@@ -729,6 +729,7 @@ public class IpApiManager {
      * ★ 省级后缀（省/自治区/内蒙古）后面必须有城市级后缀（市/州/盟/地区/区/县），否则无效。
      *   如"江苏省 电信"→locationPart="江苏省"→省后无城市→无效，跳过该供应商顺位下一个。
      * ★ 纯中文 locationPart（如"江苏南京"、"内蒙古呼和浩特"）→ 直接有效，不要求城市后缀。
+     * ★ 运营商可能含空格（如"China Telecom"），用第一个空格分割 locationPart，纯中文直接有效。
      */
     private static boolean isValidFormat(String loc) {
         if (loc == null || loc.isEmpty()) return false;
@@ -738,14 +739,14 @@ public class IpApiManager {
             if (loc.codePoints().allMatch(cp -> cp >= 0x4e00 && cp <= 0x9fff) && loc.length() >= 2 && loc.length() <= 6) return true;
             return false;
         }
-        // ★ 有空格：以最后一个空格分隔 locationPart 和 operatorPart
-        int lastSpace = loc.lastIndexOf(' ');
-        String locationPart = loc.substring(0, lastSpace).trim();
-        String operatorPart = loc.substring(lastSpace + 1).trim();
+        // ★ 有空格：优先用第一个空格分割（运营商可能含空格如"China Telecom"）
+        int firstSpace = loc.indexOf(' ');
+        String locationPart = loc.substring(0, firstSpace).trim();
+        String operatorPart = loc.substring(firstSpace + 1).trim();
         if (locationPart.isEmpty()) return false;
-        // ★ 纯中文 locationPart（如"江苏南京"、"内蒙古呼和浩特"）→ 直接有效
+        // ★ 纯中文 locationPart（如"内蒙古呼和浩特"）→ 直接有效，不管运营商是什么
         if (locationPart.codePoints().allMatch(cp -> cp >= 0x4e00 && cp <= 0x9fff)) return true;
-        // ★ 英文结果直接有效（如 "Beijing China Telecom"）
+        // ★ 英文结果直接有效（如 "Beijing China Telecom" → locationPart="Beijing"）
         if (locationPart.matches("[a-zA-Z][a-zA-Z0-9 ,.'\\-()]*")) return true;
         // ★ 直辖市：北京/天津/上海/重庆
         if (locationPart.equals("北京") || locationPart.equals("北京市")
