@@ -155,6 +155,14 @@ public class IpApiManager {
         return chain.toArray(new String[0]);
     }
 
+    /** 获取当前供应商链的 hash（用于缓存失效：链变了旧缓存自动作废） */
+    private static String getChainHash() {
+        String[] chain = getProviderChain();
+        StringBuilder sb = new StringBuilder();
+        for (String p : chain) { if (sb.length() > 0) sb.append(','); sb.append(p); }
+        return Integer.toHexString(sb.toString().hashCode());
+    }
+
     /**
      * 查询 IP 归属地（动态供应商链）
      * @return 归属地字符串，失败返回 null
@@ -164,15 +172,17 @@ public class IpApiManager {
                 || ip.startsWith("10.") || ip.startsWith("192.168.")) {
             return "内网IP";
         }
-        // 缓存命中
-        String cached = cache.get(ip);
+        // ★ 缓存 key 带 chain_hash：供应商链变更时旧缓存自动失效
+        String chainHash = getChainHash();
+        String cacheKey = ip + ":" + chainHash;
+        String cached = cache.get(cacheKey);
         if (cached != null) return cached;
 
         // 按动态排序的供应商链依次尝试
         String[] chain = getProviderChain();
         for (String provider : chain) {
             String result = queryViaProvider(provider, ip);
-            if (result != null) { cache.put(ip, result); return result; }
+            if (result != null) { cache.put(cacheKey, result); return result; }
         }
         return null;
     }
