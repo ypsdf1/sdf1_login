@@ -104,7 +104,7 @@ public class IpApiManager {
         EN2CN.put("Network Technologies", "");
         EN2CN.put("Technologies", "");
         EN2CN.put("Technology", "");
-        EN2CN.put("Telecom", "");
+        // ★ 不覆盖 Telecom/Unicom（它们是运营商名不是公司后缀，映射为空会覆盖之前的"电信"/"联通"）
         EN2CN.put("Telecommunications", "");
         EN2CN.put("Broadband", "");
         EN2CN.put("Wireless", "");
@@ -119,7 +119,6 @@ public class IpApiManager {
         EN2CN.put("Holdings", "");
         EN2CN.put("China Mobile Communications", "");
         EN2CN.put("China Telecom Corporation", "");
-        EN2CN.put("China Unicom", "");
     }
 
     /** 英文地名翻译为中文（逐词替换，未命中保留原文） */
@@ -140,12 +139,14 @@ public class IpApiManager {
                 sb.append(cn);
                 first = false;
             } else {
+                // ★ 未命中的英文词：如果是纯英文（含字母），跳过（剥离残留英文公司名）
+                if (part.matches("[a-zA-Z][a-zA-Z0-9.,'\\-()]*")) continue;
                 if (!first) sb.append(" ");
                 sb.append(part);
                 first = false;
             }
         }
-        return sb.toString();
+        return sb.toString().trim();
     }
 
     /**

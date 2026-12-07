@@ -2627,7 +2627,11 @@ public class PVPArenaManager implements Listener {
             //   2杀：16熟食补血 + 1火焰弹
             //   5杀：16箭 + 1搭桥蛋 + 1火焰弹 + 替换全身装备(头盔胸甲裤子靴子)
             //   自定义模式"道具开启=关"时击杀不发任何道具
-            int newKills = pvpKills.get(kName);
+            // ★ 修复：私人房读 privateKills，公共读 pvpKills（之前硬编码 pvpKills 导致私人房 newKills 恒 0）
+            boolean killerInPrivate = isPrivateRoomWorld(player.getWorld().getName());
+            int newKills = killerInPrivate
+                    ? privateKills.getOrDefault(kName, 0)
+                    : pvpKills.getOrDefault(kName, 0);
             // ★ 2026-12-04：killsToSwap=0（--kill=false 关闭击杀换装）→ 永不换装（MAX_VALUE 让取模永不命中）
             int swapN = customKillsToSwap.getOrDefault(kName, 5);
             if (swapN <= 0) swapN = Integer.MAX_VALUE;
@@ -3261,7 +3265,7 @@ public class PVPArenaManager implements Listener {
         //   选装（GUI 可点），选完点确认才把 lock 定死给后续玩家；非房主在 forceEquip 下
         //   lock 一旦固化即锁定。原先硬编码 0=铁套直接定死，房主进屋就是铁套、无选装机会。
         boolean isFirst = isOwner && (lockedWeaponOwner == null);
-        if (isFirst) {
+        if (isFirst && forceEquip) {
             lockedWeaponOwner = name;
             lockedWeaponTier = 0;
             lockedArmorOwner = name;
