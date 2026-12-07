@@ -210,7 +210,11 @@ public class IpApiManager {
                 com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
                 if (obj.has("region") && !obj.get("region").getAsString().isEmpty()
                         && !obj.get("region").getAsString().contains("China")) {
-                    String loc = obj.get("region").getAsString().trim();
+                    // ★ 去掉"中国 "前缀 + 内部分隔空格，拼成"内蒙古呼和浩特"格式（适配校验函数）
+                    String region = obj.get("region").getAsString().trim();
+                    if (region.startsWith("中国 ")) region = region.substring(3);
+                    region = region.replace(" ", "");
+                    String loc = region;
                     if (obj.has("isp") && !obj.get("isp").getAsString().isEmpty()) {
                         loc += " " + obj.get("isp").getAsString();
                     }
@@ -438,15 +442,17 @@ public class IpApiManager {
     }
 
     /**
-     * 格式校验（与 PHP 端 isValidIpLocationFormat 一致）
+     * 格式校验：非空、非英文格式、含中文即可（不限定具体省/市名，避免内蒙古/呼和浩特等漏判）
      */
     private static boolean isValidFormat(String loc) {
         if (loc == null || loc.isEmpty()) return false;
         if (loc.startsWith("China")) return false;
         if (loc.startsWith("中国 -") || loc.startsWith("中国 - -")) return false;
-        // 必须包含省份/城市/运营商信息中的至少一个
-        return loc.contains("省") || loc.contains("市") || loc.contains("州")
-                || loc.contains("广东") || loc.contains("北京") || loc.contains("上海")
-                || loc.contains("四川") || loc.contains("江苏") || loc.contains("浙江");
+        // 含中文即认为有效（不限定具体省/市关键词，覆盖内蒙古/呼和浩特等）
+        for (int i = 0; i < loc.length(); i++) {
+            char c = loc.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) return true; // CJK 统一汉字
+        }
+        return false;
     }
 }
