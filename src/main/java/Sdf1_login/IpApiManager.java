@@ -139,8 +139,6 @@ public class IpApiManager {
                 sb.append(cn);
                 first = false;
             } else {
-                // ★ 未命中的英文词：如果是纯英文（含字母），跳过（剥离残留英文公司名）
-                if (part.matches("[a-zA-Z][a-zA-Z0-9.,'\\-()]*")) continue;
                 if (!first) sb.append(" ");
                 sb.append(part);
                 first = false;

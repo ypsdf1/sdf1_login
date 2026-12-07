@@ -27,7 +27,6 @@ import org.bukkit.entity.Egg;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.SmallFireball;
 import org.bukkit.entity.Arrow;
-import org.bukkit.entity.TNTPrimed;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
@@ -1406,6 +1405,26 @@ public class PVPArenaManager implements Listener {
         // ★ 第121批续8：世界解散 → 全部玩家盾牌违规计数清零（三振清零条件②）
         shieldViolations.clear();
 
+        // ★ 2026-12-07 用户定调（问题4+6）：PVP连杀记录与奖励待领状态跟房间共存亡——
+        //   清零条件B（房间解散/世界销毁）→ 本房全部玩家的连杀会话/连杀播报标记/
+        //   保命符激活态/七类奖励已领标记一次性清零，下一局进新房重新起算、重新可领。
+        //   （清零条件A——玩家死亡——已在 onPlayerDeath 内对受害者实现。）
+        //   ★ 先取名单再遣返：下面 teleport 之后 world.getPlayers() 就空了。
+        List<String> roomPlayers = new ArrayList<>();
+        for (Player p : world.getPlayers()) roomPlayers.add(p.getName());
+        if (!roomPlayers.isEmpty()) {
+            arenaKillSessions.keySet().removeAll(roomPlayers);
+            arenaTripleAnnounced.removeAll(roomPlayers);
+            totemActive.removeAll(roomPlayers);
+            givenExplosiveBow.removeAll(roomPlayers);
+            givenPiercingBow.removeAll(roomPlayers);
+            givenFireBow.removeAll(roomPlayers);
+            givenGlowBow.removeAll(roomPlayers);
+            givenHealPotion.removeAll(roomPlayers);
+            givenTotem.removeAll(roomPlayers);
+            givenTeleportScroll.removeAll(roomPlayers);
+        }
+
         // 兜底：把仍在世界内的玩家送回主世界。
         // ★ 若取到的落点本身还在本世界内（复活点被锁在竞技场），必须强制改用主世界出生点，
         //   否则玩家传了等于没传 → unloadWorld 必失败 → 目录删不掉 → 假"删除成功"。
@@ -2290,7 +2309,10 @@ public class PVPArenaManager implements Listener {
     // ========== pvp.md 第三部分：新增道具事件处理 ==========
 
     /**
-     * 爆炸弓 — 箭命中时在落点产生TNT爆炸（不破坏方块，伤害等量）
+     * 爆炸弓 — 箭命中时在落点【即刻】产生爆炸（★ 2026-12-07 用户定调：
+     * "爆炸弓讲究一个及时，没时间等TNT慢慢炸，那样人都跑远了"）。
+     * 弃用 TNTPrimed 实体（有引信延迟+实体寿命），改用 World#createExplosion 瞬时爆炸：
+     *   功率4.0（与旧TNT的yield等价，半径约4格）、fire=false（不引燃方块）。
      */
     @EventHandler
     public void onExplosiveBowHit(ProjectileHitEvent event) {
@@ -2300,11 +2322,9 @@ public class PVPArenaManager implements Listener {
         if (!inPVPArena.contains(shooter.getName())) return;
         ItemStack hand = shooter.getInventory().getItemInMainHand();
         if (!isCustomBow(hand, EXPLOSIVE_BOW_NAME)) return;
-        // 落点TNT爆炸
+        // ★ 即时爆炸：无引信、无TNT实体，落点瞬间结算伤害
         Location hitLoc = arrow.getLocation();
-        TNTPrimed tnt = hitLoc.getWorld().spawn(hitLoc, TNTPrimed.class);
-        tnt.setYield(4.0f); // 约4格半径
-        tnt.setIsIncendiary(false);
+        hitLoc.getWorld().createExplosion(hitLoc, 4.0f, false);
         shooter.playSound(shooter.getLocation(), Sound.ENTITY_TNT_PRIMED, 1.0f, 1.0f);
         event.setCancelled(true); // 阻止原版箭命中效果
     }
@@ -2372,6 +2392,17 @@ public class PVPArenaManager implements Listener {
             if (inPVPArena.contains(target.getName())) {
                 target.addPotionEffect(new PotionEffect(PotionEffectType.GLOWING, 30 * 20, 0));
                 target.sendMessage("§b你被光拽弓命中了！30秒发光");
+                // ★ 2026-12-07 用户实测：发光效果自然过期后客户端残留白边发光轮廓。
+                //   修复：到期后+1秒缓冲由服务端显式 removePotionEffect 强制刷新客户端状态，
+                //   消除"效果没了、边还在"的视觉残留。
+                final String tName = target.getName();
+                Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                    Player tp = Bukkit.getPlayerExact(tName);
+                    if (tp != null && tp.isOnline() && tp.getWorld() != null
+                            && isPVPWorld(tp.getWorld())) {
+                        tp.removePotionEffect(PotionEffectType.GLOWING);
+                    }
+                }, 30 * 20 + 20);
             }
         }
     }
@@ -3717,9 +3748,11 @@ public class PVPArenaManager implements Listener {
         ItemMeta m = bow.getItemMeta();
         if (m != null) {
             m.setDisplayName(EXPLOSIVE_BOW_NAME);
-            m.setLore(Arrays.asList("§7落点产生TNT爆炸(不破坏方块)", "§7连续击杀5次获得", PVP_ITEM_MARKER));
+            m.setLore(Arrays.asList("§7落点即刻爆炸(半径约4格)", "§7连续击杀5次获得", PVP_ITEM_MARKER));
             bow.setItemMeta(m);
         }
+        // ★ 耐久3：最多射3发，射出即由MC自行销毁（不自己做报废记账）
+        bow.setDurability((short) 3);
         return bow;
     }
 
@@ -3731,6 +3764,8 @@ public class PVPArenaManager implements Listener {
             m.setLore(Arrays.asList("§7命中玩家时造成魔法伤害(绕过护甲)", "§7连续击杀3次获得", PVP_ITEM_MARKER));
             bow.setItemMeta(m);
         }
+        // ★ 耐久3：最多射3发，射出即由MC自行销毁
+        bow.setDurability((short) 3);
         return bow;
     }
 
@@ -3742,6 +3777,8 @@ public class PVPArenaManager implements Listener {
             m.setLore(Arrays.asList("§7点燃落点或目标玩家", "§7累计击杀5次获得", PVP_ITEM_MARKER));
             bow.setItemMeta(m);
         }
+        // ★ 耐久3：最多射3发，射出即由MC自行销毁
+        bow.setDurability((short) 3);
         return bow;
     }
 
@@ -3753,6 +3790,8 @@ public class PVPArenaManager implements Listener {
             m.setLore(Arrays.asList("§7命中玩家时赋予30秒发光", "§7累计击杀3次获得", PVP_ITEM_MARKER));
             bow.setItemMeta(m);
         }
+        // ★ 耐久3：最多射3发，射出即由MC自行销毁
+        bow.setDurability((short) 3);
         return bow;
     }
 
