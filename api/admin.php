@@ -953,6 +953,14 @@ function translateEnToCn($loc) {
         'China Telecom'=>'电信','China Unicom'=>'联通','China Mobile'=>'移动',
         'China Tietong'=>'铁通','Telecom'=>'电信','Unicom'=>'联通',
         'Mobile'=>'移动','Tietong'=>'铁通','China'=>'', // ★ 国家名不是省名，翻译为空
+        // ★ 英文公司名后缀/长尾词 → 空（剥离残留英文）
+        'Communications'=>'','Communication'=>'','Group'=>'','Co.'=>'','Ltd.'=>'',
+        'Limited'=>'','Corporation'=>'','Corp'=>'','Inc'=>'','LLC'=>'','Inc.'=>'',
+        'Co'=>'','Ltd'=>'','Network'=>'','Technologies'=>'','Technology'=>'',
+        'Telecom'=>'','Telecommunications'=>'','Broadband'=>'','Wireless'=>'',
+        'Internet'=>'','Services'=>'','Service'=>'','Solutions'=>'','Solution'=>'',
+        'Systems'=>'','System'=>'','Holding'=>'','Holdings'=>'',
+        'Co.,'=>'', // ★ 带逗号的Co.
     ];
     $parts = preg_split('/\s+/', $loc);
     $out = [];
