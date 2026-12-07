@@ -271,7 +271,7 @@ public class IpApiManager {
 
     /** 供应商固定顺序（默认使用键提到最前，其余按此顺序顺延） */
     private static final String[] ALL_PROVIDERS = {
-            "uapipro", "ip9", "ip-api", "ip-sb", "ipinfo", "ipwhois", "夏柔API"
+            "uapipro", "ip9", "ip-api", "ip-sb", "ipinfo", "ipwhois", "ipwho", "夏柔API"
     };
 
     /** 获取动态排序后的供应商链（默认使用提到最前，其余按固定顺序） */
@@ -384,6 +384,7 @@ public class IpApiManager {
             case "ip-sb":      return queryViaIpSb(ip);
             case "ipinfo":     return queryViaIpinfo(ip);
             case "ipwhois":    return queryViaIpwhois(ip);
+            case "ipwho":      return queryViaIpwho(ip);
             case "夏柔API":     return queryViaAa1(ip);
             default:           return null;
         }
@@ -622,7 +623,52 @@ public class IpApiManager {
         return null;
     }
 
-    // ========== 供应商7: 夏柔API aa1.cn（兜底） ==========
+    // ========== 供应商7b: ipwho.org（强制要密钥） ==========
+    private static String queryViaIpwho(String ip) {
+        // ★ ipwho.org 强制要密钥——key为空且默认使用是ipwho则跳过
+        String ipwhoKey = getKey("ipwho");
+        if (ipwhoKey == null || ipwhoKey.isEmpty()) {
+            String defaultProvider = "uapipro";
+            if (ipCfg != null) {
+                com.google.gson.JsonElement dp = ipCfg.get("默认使用");
+                if (dp != null && !dp.isJsonNull() && !dp.getAsString().isEmpty()) {
+                    defaultProvider = dp.getAsString();
+                }
+            }
+            if ("ipwho".equals(defaultProvider)) return null; // ★ 跳过，不浪费时间
+        }
+        try {
+            String url = "https://api.ipwho.org/" + ip + "?token=" + ipwhoKey + "&fields=country,region,city,org";
+            URL u = new URL(url);
+            HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(3000);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 SDF1_IP_Lookup/1.0");
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                String json = sb.toString();
+                com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+                if (obj.has("country") && !obj.get("country").getAsString().isEmpty()) {
+                    StringBuilder loc = new StringBuilder();
+                    if (obj.has("region") && !obj.get("region").getAsString().isEmpty())
+                        loc.append(obj.get("region").getAsString());
+                    if (obj.has("city") && !obj.get("city").getAsString().isEmpty())
+                        loc.append(" ").append(obj.get("city").getAsString());
+                    if (obj.has("org") && !obj.get("org").getAsString().isEmpty())
+                        loc.append(" ").append(obj.get("org").getAsString());
+                    String s = loc.toString().trim();
+                    if (isValidFormat(s)) return s;
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    // ========== 供应商8: 夏柔API aa1.cn（兜底） ==========
     private static String queryViaAa1(String ip) {
         try {
             String url = "https://v.api.aa1.cn/api/ipcha-baidu/?ip=" + ip;

@@ -5,7 +5,9 @@
     "填了你的key就代表实名请求",
     "请求将被运营商计费",
     "留空、填写null则表示匿名请求",
-    "请求不会被运营商计费"
+    "请求不会被运营商计费",
+    "默认顺序是uapipro→ip9→ip-api→ip.sb→ipinfo→ipwhois",
+    "ipwho需要到官网ipwho.org申请密钥，留空会自动跳过"
   ],
   "reboot": 5,
   "key": {
@@ -14,7 +16,8 @@
       "baseurl": "",
       "token": null
     },
-    "ipwhois": null
+    "ipwhois": null,
+    "ipwho": null
   },
   "默认使用": "uapipro",
   "可选供应商": [
@@ -24,6 +27,7 @@
     "ip.sb",
     "ipinfo",
     "ipwhois",
-    "夏柔API"
+    "夏柔API",
+    "ipwho"
   ]
 }
