@@ -12,23 +12,28 @@ public class ConfigManager {
     private static final Logger logger = Logger.getLogger("Sdf1_login");
 
     /**
-     * ★ 通配排除规则：匹配的资源文件不参与自动同步（首装释放/安全升级）。
+     * ★ 通配智能 JSON 处理器：匹配的资源文件走 upgradeSmartJson 而非 upgradeJsonMissing。
      * <p>
-     * 适用场景：文件含 null 值、嵌套结构特殊、由独立 Manager（如 saveResource）管理，
-     * syncAllResourceTemplates 的 mergeJsonMissing/removeRootLevelDuplicates
-     * 会误判 null 为"缺失键"导致键被删（2026-12-07 ipcfg.json 事故）。
+     * 适用场景：文件含 null 值、空字符串等"合法但特殊"的键值，
+     * 普通 mergeJsonMissing 会把 null 当"缺失键"重新插入，removeRootLevelDuplicates
+     * 会删"模板里没有的根级键"，组合导致键被误删（2026-12-07 ipcfg.json 事故）。
      * <p>
-     * 新增排除只需加一行 glob 模式，无需改逻辑。支持 * 通配。
+     * 智能处理器行为：
+     *   - null / 空字符串 → 视为合法值，不碰（不当缺失键重插，不删）
+     *   - 真正的新增键（JAR 模板有、文件完全没有）→ 补入
+     *   - 已有键值 → 原样保留
+     *   - 不删任何已有键
+     * <p>
+     * 新增通配只需加一行 glob，无需改逻辑。支持 * 通配。
      */
-    private static final String[] SYNC_EXCLUDE_GLOBS = {
-            "plugin.yml",              // 插件描述文件
-            "*ipcfg.json",             // IP 查询接口配置（null 值多，由 Main.saveResource 管理）
-            // 后续如需排除更多文件，在此追加 glob 即可
+    private static final String[] SYNC_SMART_JSON_GLOBS = {
+            "*ipcfg.json",             // IP 查询接口配置（null 值多）
+            // 后续如需更多文件走智能合并，在此追加 glob 即可
     };
 
-    /** 检查资源名是否命中排除规则（glob 匹配，路径相对 jar 根目录）。 */
-    private static boolean isSyncExcluded(String resourceName) {
-        for (String glob : SYNC_EXCLUDE_GLOBS) {
+    /** 检查资源名是否命中智能 JSON 通配规则（glob 匹配，路径相对 jar 根目录）。 */
+    private static boolean isSmartJson(String resourceName) {
+        for (String glob : SYNC_SMART_JSON_GLOBS) {
             String pat = glob.replace(".", "\\\\.").replace("*", ".*");
             if (resourceName.matches(pat)) return true;
         }
@@ -1566,8 +1571,7 @@ public class ConfigManager {
                     String name = je.getName();
                     if (name.startsWith("META-INF/")) continue;
                     if (name.endsWith(".class")) continue;
-                    // ★ 通配排除：命中 SYNC_EXCLUDE_GLOBS 的资源不参与自动同步
-                    if (isSyncExcluded(name)) continue;
+                    if (name.equals("plugin.yml")) continue; // 插件描述文件，不是配置模板
                     try {
                         byte[] tpl;
                         try (InputStream in = jf.getInputStream(je)) {
@@ -1587,10 +1591,14 @@ public class ConfigManager {
                         String label = "通用模板:" + name;
                         String lower = name.toLowerCase(Locale.ROOT);
                         boolean ok;
+                        // ★ 通配智能 JSON：null/空字符串视为合法值不碰，新增键仍补入
+                        if (isSmartJson(name)) {
+                            ok = upgradeSmartJson(target, tpl, label);
+                        }
                         // ★ 第81批：供应商.json 结构特殊（嵌套键名→URL字符串，非同构对象），
                         //   upgradeJsonMissing 的递归补键逻辑会把它搞坏（空对象+写回空对象）。
                         //   这里特殊处理：如果原文件解析后键数 < 模板键数，直接用模板覆盖。
-                        if (lower.endsWith(".json") && name.contains("供应商")) {
+                        else if (lower.endsWith(".json") && name.contains("供应商")) {
                             com.google.gson.JsonElement tplEl2 = com.google.gson.JsonParser.parseString(
                                 new String(tpl, StandardCharsets.UTF_8));
                             com.google.gson.JsonElement curEl2 = com.google.gson.JsonParser.parseString(
@@ -1669,6 +1677,123 @@ public class ConfigManager {
      *
      * @return true=本次执行了升级写入
      */
+    /**
+     * ★ 通配智能 JSON 合并（2026-12-07）：匹配 SYNC_SMART_JSON_GLOBS 的资源走此路径。
+     * <p>
+     * 与 upgradeJsonMissing 的区别：
+     *   - null / 空字符串 → 视为合法值，不碰（不当缺失键重插，不删）
+     *   - 真正的新增键（JAR 模板有、文件完全没有该键名）→ 补入
+     *   - 已有键值 → 原样保留（含 null、空字符串）
+     *   - 不删任何已有键（用户自定义的键也保留）
+     *   - 不重排键顺序
+     * <p>
+     * 解决 ipcfg.json 事故：mergeJsonMissing 把 null 当"缺失"重插，
+     * removeRootLevelDuplicates 删"模板根级无此键"，组合误删 uapipro/ipwhois。
+     */
+    private boolean upgradeSmartJson(File file, byte[] tplBytes, String label) {
+        try {
+            String tplText = new String(tplBytes, StandardCharsets.UTF_8);
+            if (!tplText.isEmpty() && tplText.charAt(0) == UnicodeChars.BOM) tplText = tplText.substring(1);
+            byte[] cur = java.nio.file.Files.readAllBytes(file.toPath());
+            String oldText = new String(cur, StandardCharsets.UTF_8);
+            if (!oldText.isEmpty() && oldText.charAt(0) == UnicodeChars.BOM) oldText = oldText.substring(1);
+            com.google.gson.JsonElement tplEl;
+            try {
+                tplEl = com.google.gson.JsonParser.parseString(tplText);
+            } catch (Exception e) {
+                logger.warning("[" + label + "] 智能合并：模板 JSON 解析失败，跳过");
+                return false;
+            }
+            if (!tplEl.isJsonObject()) return false;
+            com.google.gson.JsonElement oldEl;
+            try {
+                oldEl = com.google.gson.JsonParser.parseString(oldText);
+            } catch (Exception e) {
+                logger.warning("[" + label + "] 智能合并：原文件 JSON 解析失败，跳过不动");
+                return false;
+            }
+            if (!oldEl.isJsonObject()) return false;
+            com.google.gson.JsonObject root = oldEl.getAsJsonObject();
+            List<String> added = new ArrayList<>();
+            boolean merged = mergeSmartJsonMissing(root, tplEl.getAsJsonObject(), "", added);
+            if (!merged) {
+                return false; // 无新增键，幂等
+            }
+            // ① 备份原文件 → .bak 并逐字节校验（失败=取消，原文件不动）
+            File bak = new File(file.getParentFile(), file.getName() + ".bak");
+            java.nio.file.Files.copy(file.toPath(), bak.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            boolean bakOk = bak.exists() && bak.length() == file.length();
+            if (bakOk) {
+                try {
+                    bakOk = Arrays.equals(cur, java.nio.file.Files.readAllBytes(bak.toPath()));
+                } catch (Exception e) { bakOk = false; }
+            }
+            if (!bakOk) {
+                bak.delete();
+                logger.warning("[" + label + "] ★智能合并取消：备份 .bak 校验不通过，原文件未改动");
+                return false;
+            }
+            // ② 写回（pretty + 不转义 HTML），写后复解析校验
+            com.google.gson.Gson g = new com.google.gson.GsonBuilder()
+                    .setPrettyPrinting().disableHtmlEscaping().create();
+            try {
+                byte[] out = g.toJson(root).getBytes(StandardCharsets.UTF_8);
+                java.nio.file.Files.write(file.toPath(), out);
+                com.google.gson.JsonParser.parseString(
+                        new String(out, StandardCharsets.UTF_8)).getAsJsonObject();
+            } catch (Exception e) {
+                try {
+                    java.nio.file.Files.copy(bak.toPath(), file.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    logger.warning("[" + label + "] ★智能合并失败：写入/校验出错，已从 "
+                            + bak.getName() + " 还原原文件");
+                } catch (Exception e2) {
+                    logger.severe("[" + label + "] ★智能合并失败且还原失败！完整备份仍在: "
+                            + bak.getAbsolutePath());
+                }
+                return false;
+            }
+            logger.info("[" + label + "] 智能合并完成：补入 " + added.size()
+                    + " 个新增键 " + added + "，null/空字符串值原样保留，不删任何键；备份: " + bak.getName());
+            return true;
+        } catch (Exception e) {
+            logger.warning("[" + label + "] 智能合并异常（已跳过，保持原文件）: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * ★ 智能合并递归：只补"文件完全没有"的键，null/空字符串视为合法值不碰。
+     * <p>
+     * 与 mergeJsonMissing 的核心区别：
+     *   mergeJsonMissing: have == null || have.isJsonNull() → 当缺失重插
+     *   mergeSmartJsonMissing: 只有 have == null（键完全不存在）才补入；
+     *                          have.isJsonNull() → 合法值，不碰
+     */
+    private boolean mergeSmartJsonMissing(com.google.gson.JsonObject target,
+            com.google.gson.JsonObject tpl, String path, List<String> added) {
+        boolean changed = false;
+        for (Map.Entry<String, com.google.gson.JsonElement> en : tpl.entrySet()) {
+            String k = en.getKey();
+            if (k.startsWith("#")) continue; // 模板示例说明键，不算配置
+            com.google.gson.JsonElement have = target.get(k);
+            if (have == null) {
+                // ★ 键完全不存在 → 补入模板值（无论模板值是 null 还是其他）
+                target.add(k, en.getValue().deepCopy());
+                added.add(path + k);
+                changed = true;
+            } else if (have.isJsonObject() && en.getValue().isJsonObject()) {
+                // 嵌套对象 → 递归
+                changed |= mergeSmartJsonMissing(have.getAsJsonObject(),
+                        en.getValue().getAsJsonObject(), path + k + ".", added);
+            }
+            // ★ have != null（含 isJsonNull()）→ 已有值，原样保留，不碰
+            //   这就是和普通 mergeJsonMissing 的关键区别：null 不再当"缺失"
+        }
+        return changed;
+    }
+
     private boolean upgradeJsonMissing(File file, byte[] tplBytes, String label) {
         try {
             String tplText = new String(tplBytes, StandardCharsets.UTF_8);
