@@ -926,8 +926,6 @@ function retryQueryFailedIpLocations() {
  */
 function translateEnToCn($loc) {
     if (!$loc) return $loc;
-    // 已含中文不翻译
-    if (preg_match('/[\x{4e00}-\x{9fa5}]/u', $loc)) return $loc;
     static $map = [
         'Beijing'=>'北京','Shanghai'=>'上海','Tianjin'=>'天津','Chongqing'=>'重庆',
         'Hebei'=>'河北','Shanxi'=>'山西','Liaoning'=>'辽宁','Jilin'=>'吉林',
@@ -950,12 +948,13 @@ function translateEnToCn($loc) {
         'Nanchang'=>'南昌','Fuzhou'=>'福州',
         'China Telecom'=>'电信','China Unicom'=>'联通','China Mobile'=>'移动',
         'China Tietong'=>'铁通','Telecom'=>'电信','Unicom'=>'联通',
-        'Mobile'=>'移动','Tietong'=>'铁通',
+        'Mobile'=>'移动','Tietong'=>'铁通','China'=>'', // ★ 国家名不是省名，翻译为空
     ];
     $parts = preg_split('/\s+/', $loc);
     $out = [];
     foreach ($parts as $p) {
-        $out[] = isset($map[$p]) ? $map[$p] : $p;
+        $cn = isset($map[$p]) ? $map[$p] : $p;
+        if ($cn !== '') $out[] = $cn; // ★ 翻译为空则跳过
     }
     return implode(' ', $out);
 }
@@ -1140,7 +1139,8 @@ function queryIpViaProvider($provider, $ip, &$bestResult) {
                     if ($d && isset($d['country']) && $d['country'] !== '') {
                         $loc = '';
                         // ★ 不拼 country（"CN"前缀），直接 region+city+org
-                        if (isset($d['region']) && $d['region'] !== '') $loc .= $d['region'];
+                        // ★ region="China" 是国家名不是省名，跳过
+                        if (isset($d['region']) && $d['region'] !== '' && $d['region'] !== 'China') $loc .= $d['region'];
                         if (isset($d['city']) && $d['city'] !== '') $loc .= ' ' . $d['city'];
                         if (isset($d['org']) && $d['org'] !== '') $loc .= ' ' . $d['org'];
                         $loc = trim($loc);
@@ -1213,13 +1213,16 @@ function doQueryIpLocation($ip) {
     if (isset($cache[$ip])) return $cache[$ip];
 
     $startTime = microtime(true);
-    $maxTimePerIp = 8;
+    $maxTimePerIp = 5; // ★ 每个IP最多5秒（7供应商×2秒超时=14秒，但5秒上限提前截断）
     $bestResult = null;
 
     // ★ ipProviderChain() 返回 [$chain, $hash]，必须解包取 $chain
     list($chain, $chainHash) = ipProviderChain();
     foreach ($chain as $provider) {
-        if (microtime(true) - $startTime > $maxTimePerIp) break;
+        if (microtime(true) - $startTime > $maxTimePerIp) {
+            @error_log("[IP_QUERY] IP timeout (5s): $ip, tried " . count($chain) . " providers");
+            break;
+        }
         $loc = queryIpViaProvider($provider, $ip, $bestResult);
         if ($loc !== null) {
             // ★ 英文结果翻译为中文
