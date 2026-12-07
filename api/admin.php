@@ -1020,8 +1020,8 @@ function queryIpViaProvider($provider, $ip, &$bestResult) {
                     if ($d && isset($d['region']) && $d['region'] !== '') {
                         // ★ 去掉"中国"前缀（含/不含空格）+ 内部分隔空格（仅中文region）
                         $region = trim($d['region']);
-                        if (strpos($region, '中国 ') === 0) $region = substr($region, 3);
-                        elseif (strpos($region, '中国') === 0) $region = substr($region, 2);
+                        if (strpos($region, '中国 ') === 0) $region = mb_substr($region, 3);
+                        elseif (strpos($region, '中国') === 0) $region = mb_substr($region, 2);
                         // ★ 英文region（如"China Beijing"）不走去空格逻辑，交给translateEnToCn翻译
                         if (!preg_match('/[\x{4e00}-\x{9fa5}]/u', $region)) {
                             // 纯英文：保留原样，translateEnToCn会翻译
