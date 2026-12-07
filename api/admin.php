@@ -751,28 +751,39 @@ function queryIpLocation($ip) {
     // 按IP查询本地缓存表
     try {
         $db = getDB();
-        $stmt = $db->prepare("SELECT location FROM player_ip_locations WHERE ip_address = :ip LIMIT 1");
+        $stmt = $db->prepare("SELECT location, chain_hash FROM player_ip_locations WHERE ip_address = :ip LIMIT 1");
         $stmt->bindValue(':ip', $ip, SQLITE3_TEXT);
         $result = $stmt->execute();
         $row = $result->fetchArray(SQLITE3_ASSOC);
         if ($row && isset($row['location'])) {
             $cachedLoc = $row['location'];
-            // ★ 使用统一格式校验
-            $isValidFormat = isValidIpLocationFormat($cachedLoc);
-            
-            if (!$isValidFormat) {
-                // 无效缓存，直接删除
-                @error_log("[IP_QUERY] Invalid cache (will query API): $ip -> $cachedLoc");
+            $cachedHash = isset($row['chain_hash']) ? $row['chain_hash'] : '';
+            // ★ 供应商链变更时缓存失效
+            list($curChain, $curHash) = ipProviderChain();
+            if ($cachedHash !== $curHash) {
+                @error_log("[IP_QUERY] Chain mismatch (will query API): $ip -> $cachedLoc (hash: $cachedHash != $curHash)");
                 try {
                     $stmt2 = $db->prepare("DELETE FROM player_ip_locations WHERE ip_address = :ip");
                     $stmt2->bindValue(':ip', $ip, SQLITE3_TEXT);
                     $stmt2->execute();
                 } catch (\Throwable $e) {}
             } else {
-                // 格式正确，直接使用
-                @error_log("[IP_QUERY] Cache hit (database): $ip -> $cachedLoc");
-                $memCache[$ip] = ['location' => $cachedLoc, 'ip' => $ip];
-                return $memCache[$ip];
+                // ★ 使用统一格式校验
+                $isValidFormat = isValidIpLocationFormat($cachedLoc);
+                if (!$isValidFormat) {
+                    // 无效缓存，直接删除
+                    @error_log("[IP_QUERY] Invalid cache (will query API): $ip -> $cachedLoc");
+                    try {
+                        $stmt2 = $db->prepare("DELETE FROM player_ip_locations WHERE ip_address = :ip");
+                        $stmt2->bindValue(':ip', $ip, SQLITE3_TEXT);
+                        $stmt2->execute();
+                    } catch (\Throwable $e) {}
+                } else {
+                    // 格式正确，直接使用
+                    @error_log("[IP_QUERY] Cache hit (database): $ip -> $cachedLoc");
+                    $memCache[$ip] = ['location' => $cachedLoc, 'ip' => $ip];
+                    return $memCache[$ip];
+                }
             }
         }
     } catch (\Throwable $e) {
@@ -829,12 +840,14 @@ function queryIpLocation($ip) {
 
         if ($shouldStore) {
             try {
+                list($curChain, $curHash) = ipProviderChain();
                 $db = getDB();
-                $stmt = $db->prepare("INSERT OR REPLACE INTO player_ip_locations (player_name, ip_address, location, updated_at) VALUES (:player, :ip, :loc, :time)");
+                $stmt = $db->prepare("INSERT OR REPLACE INTO player_ip_locations (player_name, ip_address, location, updated_at, chain_hash) VALUES (:player, :ip, :loc, :time, :hash)");
                 $stmt->bindValue(':player', 'global', SQLITE3_TEXT);
                 $stmt->bindValue(':ip', $ip, SQLITE3_TEXT);
                 $stmt->bindValue(':loc', $storeLoc, SQLITE3_TEXT);
                 $stmt->bindValue(':time', time(), SQLITE3_INTEGER);
+                $stmt->bindValue(':hash', $curHash, SQLITE3_TEXT);
                 $stmt->execute();
             } catch (Exception $e) {
                 // 表不存在则忽略
@@ -887,10 +900,12 @@ function retryQueryFailedIpLocations() {
                 if ($retryValid) {
                     // 更新缓存表
                     try {
-                        $stmt2 = $db->prepare("UPDATE player_ip_locations SET location = :loc, updated_at = :time WHERE ip_address = :ip");
+                        $stmt2 = $db->prepare("UPDATE player_ip_locations SET location = :loc, updated_at = :time, chain_hash = :hash WHERE ip_address = :ip");
                         $stmt2->bindValue(':loc', $retryLoc, SQLITE3_TEXT);
                         $stmt2->bindValue(':ip', $ip, SQLITE3_TEXT);
                         $stmt2->bindValue(':time', time(), SQLITE3_INTEGER);
+                        list($curChain, $curHash) = ipProviderChain();
+                        $stmt2->bindValue(':hash', $curHash, SQLITE3_TEXT);
                         $stmt2->execute();
                     } catch (Exception $e) {}
                 } else {
@@ -930,6 +945,7 @@ function loadIpCfg() {
 
 /**
  * 供应商固定顺序（默认使用键提到最前，其余按此顺序顺延）
+ * 返回 [chain, hash] — hash 用于缓存失效（供应商链变了就清缓存）
  */
 function ipProviderChain() {
     $all = ['uapipro', 'ip9', 'ip-api', 'ip-sb', 'ipinfo', 'ipwhois', '夏柔API'];
@@ -939,7 +955,8 @@ function ipProviderChain() {
     foreach ($all as $p) {
         if ($p !== $default) $chain[] = $p;
     }
-    return $chain;
+    $hash = md5(implode(',', $chain));
+    return [$chain, $hash];
 }
 
 /**
@@ -1193,29 +1210,41 @@ function queryIpLocationWithTimeout($ip, $timeout) {
     // 2. 查数据库缓存
     try {
         $db = getDB();
-        $stmt = $db->prepare("SELECT location FROM player_ip_locations WHERE ip_address = :ip LIMIT 1");
+        $stmt = $db->prepare("SELECT location, chain_hash FROM player_ip_locations WHERE ip_address = :ip LIMIT 1");
         $stmt->bindValue(':ip', $ip, SQLITE3_TEXT);
         $result = $stmt->execute();
         $row = $result->fetchArray(SQLITE3_ASSOC);
         if ($row && isset($row['location'])) {
             $cachedLoc = $row['location'];
-            // 格式校验
-            if (strpos($cachedLoc, 'China - ') === 0
-                || strpos($cachedLoc, '中国 ') === 0
-                || $cachedLoc === '内网IP'
-                || $cachedLoc === '查询失败'
-                || $cachedLoc === '-'
-                || $cachedLoc === '--') {
-                // 无效，删除
+            $cachedHash = isset($row['chain_hash']) ? $row['chain_hash'] : '';
+            // ★ 供应商链变更时缓存失效
+            list($curChain, $curHash) = ipProviderChain();
+            if ($cachedHash !== $curHash) {
+                // 链变了，删旧缓存重新查
                 try {
                     $stmt2 = $db->prepare("DELETE FROM player_ip_locations WHERE ip_address = :ip");
                     $stmt2->bindValue(':ip', $ip, SQLITE3_TEXT);
                     $stmt2->execute();
                 } catch (Exception $e) {}
             } else {
-                // 有效缓存，返回
-                $memCache2[$ip] = ['location' => $cachedLoc, 'ip' => $ip];
-                return $memCache2[$ip];
+                // 格式校验
+                if (strpos($cachedLoc, 'China - ') === 0
+                    || strpos($cachedLoc, '中国 ') === 0
+                    || $cachedLoc === '内网IP'
+                    || $cachedLoc === '查询失败'
+                    || $cachedLoc === '-'
+                    || $cachedLoc === '--') {
+                    // 无效，删除
+                    try {
+                        $stmt2 = $db->prepare("DELETE FROM player_ip_locations WHERE ip_address = :ip");
+                        $stmt2->bindValue(':ip', $ip, SQLITE3_TEXT);
+                        $stmt2->execute();
+                    } catch (Exception $e) {}
+                } else {
+                    // 有效缓存，返回
+                    $memCache2[$ip] = ['location' => $cachedLoc, 'ip' => $ip];
+                    return $memCache2[$ip];
+                }
             }
         }
     } catch (Exception $e) {}
@@ -1254,11 +1283,13 @@ function queryIpLocationWithTimeout($ip, $timeout) {
             // 存库
             try {
                 $db = getDB();
-                $stmt = $db->prepare("INSERT OR REPLACE INTO player_ip_locations (player_name, ip_address, location, updated_at) VALUES (:player, :ip, :loc, :time)");
+                list($curChain, $curHash) = ipProviderChain();
+                $stmt = $db->prepare("INSERT OR REPLACE INTO player_ip_locations (player_name, ip_address, location, updated_at, chain_hash) VALUES (:player, :ip, :loc, :time, :hash)");
                 $stmt->bindValue(':player', 'global', SQLITE3_TEXT);
                 $stmt->bindValue(':ip', $ip, SQLITE3_TEXT);
                 $stmt->bindValue(':loc', $storeLoc, SQLITE3_TEXT);
                 $stmt->bindValue(':time', time(), SQLITE3_INTEGER);
+                $stmt->bindValue(':hash', $curHash, SQLITE3_TEXT);
                 $stmt->execute();
             } catch (Exception $e) {}
         }
@@ -1463,14 +1494,19 @@ function adminListUsers() {
             try {
                 $validIps = array_filter($uniqueIps, fn($ip) => $ip && $ip !== '-');
                 if (!empty($validIps)) {
-                    // 先读缓存
+                    // 先读缓存（★ 带 chain_hash：供应商链变更时旧缓存失效）
+                    list($curChain, $curHash) = ipProviderChain();
                     $placeholders = implode(',', array_fill(0, count($validIps), '?'));
-                    $locStmt = $db->prepare("SELECT ip_address, location FROM player_ip_locations WHERE ip_address IN ($placeholders) AND location != '查询失败'");
+                    $locStmt = $db->prepare("SELECT ip_address, location, chain_hash FROM player_ip_locations WHERE ip_address IN ($placeholders) AND location != '查询失败'");
                     $idx = 1;
                     foreach ($validIps as $ip) { $locStmt->bindValue($idx++, $ip, SQLITE3_TEXT); }
                     $locResult = $locStmt->execute();
                     while ($row = $locResult->fetchArray(SQLITE3_ASSOC)) {
-                        if (!isValidIpLocationFormat($row['location'])) {
+                        $storedHash = isset($row['chain_hash']) ? $row['chain_hash'] : '';
+                        if ($storedHash !== $curHash) {
+                            // ★ 供应商链变了，旧缓存作废
+                            $invalidIps4[] = $row['ip_address'];
+                        } elseif (!isValidIpLocationFormat($row['location'])) {
                             $invalidIps4[] = $row['ip_address'];
                         } else {
                             $locCache[$row['ip_address']] = $row['location'];
@@ -1492,14 +1528,17 @@ function adminListUsers() {
                     $queryLimit = min(count($uncachedIps), 10);
                     for ($qi = 0; $qi < $queryLimit; $qi++) {
                         $ip = $uncachedIps[$qi];
-                        $locData = queryIpLocationWithTimeout($ip, 2);
+                        // ★ 走供应商链（ipcfg.json「默认使用」决定顺序），与单查路径一致
+                        $locData = doQueryIpLocation($ip);
                         if ($locData && $locData['location'] && $locData['location'] !== '查询失败' && isValidIpLocationFormat($locData['location'])) {
                             $locCache[$ip] = $locData['location'];
                             try {
-                                $insStmt = $db->prepare("INSERT OR REPLACE INTO player_ip_locations (player_name, ip_address, location, updated_at) VALUES ('global', :ip, :loc, :time)");
+                                list($curChain, $curHash) = ipProviderChain();
+                                $insStmt = $db->prepare("INSERT OR REPLACE INTO player_ip_locations (player_name, ip_address, location, updated_at, chain_hash) VALUES ('global', :ip, :loc, :time, :hash)");
                                 $insStmt->bindValue(':ip', $ip, SQLITE3_TEXT);
                                 $insStmt->bindValue(':loc', $locData['location'], SQLITE3_TEXT);
                                 $insStmt->bindValue(':time', time(), SQLITE3_INTEGER);
+                                $insStmt->bindValue(':hash', $curHash, SQLITE3_TEXT);
                                 $insStmt->execute();
                             } catch (\Throwable $e) {}
                         }
@@ -1856,15 +1895,17 @@ function adminListUsersPaginated() {
                 $validIps = array_filter($uniqueIps, fn($ip) => $ip && $ip !== '-');
                 if (!empty($validIps)) {
                     $placeholders = implode(',', array_fill(0, count($validIps), '?'));
-                    $locStmt = $db->prepare("SELECT ip_address, location FROM player_ip_locations WHERE ip_address IN ($placeholders)");
+                    list($curChain, $curHash) = ipProviderChain();
+                    $locStmt = $db->prepare("SELECT ip_address, location, chain_hash FROM player_ip_locations WHERE ip_address IN ($placeholders)");
                     $idx = 1;
                     foreach ($validIps as $ip) { $locStmt->bindValue($idx++, $ip, SQLITE3_TEXT); }
                     $locResult = $locStmt->execute();
                     while ($row = $locResult->fetchArray(SQLITE3_ASSOC)) {
-                        // ★ 格式校验：无效格式直接标记清理，不返回给前端
-                        if (!isValidIpLocationFormat($row['location'])) {
+                        // ★ 供应商链变更时旧缓存作废
+                        $storedHash = isset($row['chain_hash']) ? $row['chain_hash'] : '';
+                        if ($storedHash !== $curHash || !isValidIpLocationFormat($row['location'])) {
                             $invalidIps[] = $row['ip_address'];
-                            @error_log("[IP_QUERY] adminListUsersPaginated: invalid format detected: " . $row['ip_address'] . " => " . $row['location']);
+                            @error_log("[IP_QUERY] adminListUsersPaginated: stale/invalid cache: " . $row['ip_address'] . " => " . $row['location']);
                         } else {
                             $locCache[$row['ip_address']] = $row['location'];
                         }
@@ -2299,15 +2340,17 @@ function adminListOnlinePlayers() {
                 $validIps = array_filter($uniqueIps, fn($ip) => $ip && $ip !== '-');
                 if (!empty($validIps)) {
                     $placeholders = implode(',', array_fill(0, count($validIps), '?'));
-                    $locStmt = $db->prepare("SELECT ip_address, location FROM player_ip_locations WHERE ip_address IN ($placeholders) AND location != '查询失败'");
+                    list($curChain, $curHash) = ipProviderChain();
+                    $locStmt = $db->prepare("SELECT ip_address, location, chain_hash FROM player_ip_locations WHERE ip_address IN ($placeholders) AND location != '查询失败'");
                     $idx = 1;
                     foreach ($validIps as $ip) {
                         $locStmt->bindValue($idx++, $ip, SQLITE3_TEXT);
                     }
                     $locResult = $locStmt->execute();
                     while ($row = $locResult->fetchArray(SQLITE3_ASSOC)) {
-                        // ★ 格式校验：无效格式不返回，标记清理
-                        if (!isValidIpLocationFormat($row['location'])) {
+                        // ★ 供应商链变更时旧缓存作废
+                        $storedHash = isset($row['chain_hash']) ? $row['chain_hash'] : '';
+                        if ($storedHash !== $curHash || !isValidIpLocationFormat($row['location'])) {
                             $invalidIps2[] = $row['ip_address'];
                         } else {
                             $locCache[$row['ip_address']] = $row['location'];
@@ -2402,12 +2445,15 @@ function adminListActivePlayers() {
                 $validIps = array_filter($uniqueIps, fn($ip) => $ip && $ip !== '-');
                 if (!empty($validIps)) {
                     $placeholders = implode(',', array_fill(0, count($validIps), '?'));
-                    $locStmt = $db->prepare("SELECT ip_address, location FROM player_ip_locations WHERE ip_address IN ($placeholders) AND location != '查询失败'");
+                    list($curChain, $curHash) = ipProviderChain();
+                    $locStmt = $db->prepare("SELECT ip_address, location, chain_hash FROM player_ip_locations WHERE ip_address IN ($placeholders) AND location != '查询失败'");
                     $idx = 1;
                     foreach ($validIps as $ip) { $locStmt->bindValue($idx++, $ip, SQLITE3_TEXT); }
                     $locResult = $locStmt->execute();
                     while ($row = $locResult->fetchArray(SQLITE3_ASSOC)) {
-                        if (!isValidIpLocationFormat($row['location'])) {
+                        // ★ 供应商链变更时旧缓存作废
+                        $storedHash = isset($row['chain_hash']) ? $row['chain_hash'] : '';
+                        if ($storedHash !== $curHash || !isValidIpLocationFormat($row['location'])) {
                             $invalidIps3[] = $row['ip_address'];
                         } else {
                             $locCache[$row['ip_address']] = $row['location'];

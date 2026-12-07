@@ -2096,8 +2096,20 @@ function initTables($db, $side = null) {
             location TEXT DEFAULT '',
             updated_at INTEGER DEFAULT 0,
             player_name TEXT DEFAULT 'global',
+            chain_hash TEXT DEFAULT '',
             UNIQUE(ip_address)
         )");
+        // ★ 迁移：补 chain_hash 列（供应商链变更时自动失效旧缓存）
+        try {
+            $colCheck = $db->query("PRAGMA table_info(player_ip_locations)");
+            $hasChainHash = false;
+            while ($c = $colCheck->fetchArray(SQLITE3_ASSOC)) {
+                if ($c['name'] === 'chain_hash') { $hasChainHash = true; break; }
+            }
+            if (!$hasChainHash) {
+                $db->exec("ALTER TABLE player_ip_locations ADD COLUMN chain_hash TEXT DEFAULT ''");
+            }
+        } catch (\Throwable $e) {}
 
         // ★ 玩家每日登录记录表（用于计算累计在线天数）
         $db->exec("CREATE TABLE IF NOT EXISTS player_daily_logins (
