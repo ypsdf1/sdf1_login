@@ -43,6 +43,8 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
@@ -193,6 +195,14 @@ public class PVPArenaManager implements Listener {
     private final Set<String> givenTeleportScroll = ConcurrentHashMap.newKeySet();
     // ★ 保命符激活状态（玩家名 -> true 表示已激活，免死一次后移除）
     private final Set<String> totemActive = ConcurrentHashMap.newKeySet();
+
+    // ★ PVP 武器配置（tool.json 驱动）—— 每个武器的启用/连杀/目标
+    private static class ToolConfig {
+        boolean enabled = true;     // 启用该武器
+        boolean consecutive = true; // true=连杀达标才给，false=累计达标即可
+        int target = 3;             // 目标击杀数
+    }
+    private final Map<String, ToolConfig> toolConfig = new ConcurrentHashMap<>();
 
     // ★ 抑制"按住右键连发"（2026-11-09 用户要求）：
     //   火球/搭桥蛋堆叠后长按右键，客户端每 4 tick 发一次使用包（itemUseCooldown 门控），
@@ -380,7 +390,31 @@ public class PVPArenaManager implements Listener {
      * 加载配置
      */
     private void loadConfig() {
-        // TODO: 从配置文件加载PVP装备列表
+        loadToolConfig();
+    }
+
+    /** ★ 加载 pvp/tool.json —— 每个武器的启用/连杀/目标配置 */
+    private void loadToolConfig() {
+        toolConfig.clear();
+        try {
+            File toolFile = new File(plugin.getDataFolder(), "pvp" + File.separator + "tool.json");
+            if (!toolFile.exists()) {
+                plugin.saveResource("pvp/tool.json", false);
+            }
+            String content = new String(Files.readAllBytes(toolFile.toPath()), StandardCharsets.UTF_8);
+            com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(content).getAsJsonObject();
+            for (String key : obj.keySet()) {
+                com.google.gson.JsonObject entry = obj.getAsJsonObject(key);
+                ToolConfig tc = new ToolConfig();
+                if (entry.has("启用该武器")) tc.enabled = entry.get("启用该武器").getAsBoolean();
+                if (entry.has("连杀")) tc.consecutive = entry.get("连杀").getAsBoolean();
+                if (entry.has("目标")) tc.target = entry.get("目标").getAsInt();
+                toolConfig.put(key, tc);
+            }
+            plugin.getLogger().info("[PVP] tool.json 已加载: " + toolConfig.size() + " 个武器配置");
+        } catch (Exception e) {
+            plugin.getLogger().warning("[PVP] tool.json 加载失败: " + e.getMessage());
+        }
     }
 
     /**
@@ -2310,10 +2344,9 @@ public class PVPArenaManager implements Listener {
     // ========== pvp.md 第三部分：新增道具事件处理 ==========
 
     /**
-     * 爆炸弓 — 箭命中时在落点【即刻】产生爆炸（★ 2026-12-07 用户定调：
-     * "爆炸弓讲究一个及时，没时间等TNT慢慢炸，那样人都跑远了"）。
-     * 弃用 TNTPrimed 实体（有引信延迟+实体寿命），改用 World#createExplosion 瞬时爆炸：
-     *   功率4.0（与旧TNT的yield等价，半径约4格）、fire=false（不引燃方块）。
+     * 爆炸弓 — 箭命中方块时在落点【即刻】产生爆炸（不破坏地形，只造TNT等量伤害）。
+     * ★ 2026-12-08 修复：ProjectileHitEvent 在箭命中玩家时可能不触发，
+     *   玩家命中改由 onExplosiveBowPlayerHit（EntityDamageByEntityEvent）处理。
      */
     @EventHandler
     public void onExplosiveBowHit(ProjectileHitEvent event) {
@@ -2323,17 +2356,43 @@ public class PVPArenaManager implements Listener {
         if (!inPVPArena.contains(shooter.getName())) return;
         ItemStack hand = shooter.getInventory().getItemInMainHand();
         if (!isCustomBow(hand, EXPLOSIVE_BOW_NAME)) return;
-        // ★ 即时爆炸：无引信、无TNT实体，落点瞬间结算伤害。
-        //   ★ 2026-12-07 用户定调：爆炸弓【不破坏地形】，只产生与TNT同等量的爆炸伤害
-        //   → 用四参重载显式 breakBlocks=false（前三参重载默认破坏方块）。
-        Location hitLoc = arrow.getLocation();
+        // 跳过实体命中——由 onExplosiveBowPlayerHit 处理（避免双触发）
+        if (event.getHitEntity() != null) return;
+        Block hitBlock = event.getHitBlock();
+        if (hitBlock == null) return;
+        Location hitLoc = hitBlock.getLocation().add(0.5, 0.5, 0.5);
         hitLoc.getWorld().createExplosion(hitLoc, 4.0f, false, false);
         shooter.playSound(shooter.getLocation(), Sound.ENTITY_TNT_PRIMED, 1.0f, 1.0f);
-        event.setCancelled(true); // 阻止原版箭命中效果
+        event.setCancelled(true);
     }
 
     /**
-     * 穿甲弓 — 箭命中玩家时额外造成魔法伤害（绕过护甲）
+     * 爆炸弓 — 箭命中玩家时在玩家位置【即刻】产生爆炸。
+     * ★ 2026-12-08 修复：ProjectileHitEvent 不触发于玩家命中，改走 EntityDamageByEntityEvent。
+     */
+    @EventHandler
+    public void onExplosiveBowPlayerHit(EntityDamageByEntityEvent event) {
+        if (!(event.getEntity() instanceof Player victim)) return;
+        if (!(event.getDamager() instanceof Arrow arrow)) return;
+        if (!(arrow.getShooter() instanceof Player shooter)) return;
+        if (!inPVPArena.contains(shooter.getName())) return;
+        if (!inPVPArena.contains(victim.getName())) return;
+        ItemStack hand = shooter.getInventory().getItemInMainHand();
+        if (!isCustomBow(hand, EXPLOSIVE_BOW_NAME)) return;
+        Location hitLoc = arrow.getLocation();
+        if (hitLoc != null && hitLoc.getWorld() != null) {
+            hitLoc.getWorld().createExplosion(hitLoc, 4.0f, false, false);
+        }
+        shooter.playSound(shooter.getLocation(), Sound.ENTITY_TNT_PRIMED, 1.0f, 1.0f);
+        event.setCancelled(true);
+    }
+
+    /**
+     * 穿甲弓 — 箭命中玩家时造成8点魔法伤害（4个心），无视护甲。
+     * ★ 2026-12-08 用户定调：伤害8点(4个心)；"必须让玩家脱光衣服"——
+     *   穿着衣服衣服就把伤害挡了。方案：临时卸护甲 → 调度任务内 damage(8.0) →
+     *   同栈恢复护甲。★ 不能在事件处理器内直接 victim.damage()——Paper 26.x
+     *   拦截同事件处理器内的 damage 调用，伤害被吞。改用 runTask 下一 tick 执行。
      */
     @EventHandler
     public void onPiercingBowHit(EntityDamageByEntityEvent event) {
@@ -2344,20 +2403,21 @@ public class PVPArenaManager implements Listener {
         if (!inPVPArena.contains(victim.getName())) return;
         ItemStack hand = shooter.getInventory().getItemInMainHand();
         if (!isCustomBow(hand, PIERCING_BOW_NAME)) return;
-        // ★ 魔法伤害4点、无视护甲（2026-12-07 用户定调：满血满护甲造成0伤害=bug）。
-        //   不能直接 setHealth 扣血——会绕过原版 DamageSource，击杀归因/保命符/死亡事件全丢。
-        //   方案：临时卸掉受害者护甲 → 走原版伤害管线（4点全额生效、归因=射手、
-        //   保命符可拦、死亡事件正常）→ 同栈内立即恢复护甲。同步执行，中间无人可读空甲状态。
-        ItemStack[] armor = victim.getInventory().getArmorContents();
-        victim.getInventory().setArmorContents(new ItemStack[] { null, null, null, null });
-        victim.damage(4.0, shooter);
-        victim.getInventory().setArmorContents(armor);
         event.setCancelled(true); // 取消原版箭伤害，用自定义魔法伤害替代
-        victim.playSound(victim.getLocation(), Sound.ENTITY_PLAYER_HURT, 1.0f, 1.0f);
+        // ★ 临时卸护甲 → 下一 tick damage(8.0) → 同栈恢复护甲
+        final ItemStack[] savedArmor = victim.getInventory().getArmorContents();
+        victim.getInventory().setArmorContents(new ItemStack[] { null, null, null, null });
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            victim.damage(8.0, shooter); // 8点=4个心，无视护甲（已卸）
+            victim.getInventory().setArmorContents(savedArmor); // 恢复护甲
+            victim.playSound(victim.getLocation(), Sound.ENTITY_PLAYER_HURT, 1.0f, 1.0f);
+        });
     }
 
     /**
-     * 燃烧弓 — 箭命中时点燃落点或目标玩家
+     * 燃烧弓 — 箭命中方块时点燃方块
+     * ★ 2026-12-08 修复：ProjectileHitEvent 不触发于玩家命中，
+     *   玩家命中改由 onFireBowPlayerHit（EntityDamageByEntityEvent）处理。
      */
     @EventHandler
     public void onFireBowHit(ProjectileHitEvent event) {
@@ -2367,21 +2427,31 @@ public class PVPArenaManager implements Listener {
         if (!inPVPArena.contains(shooter.getName())) return;
         ItemStack hand = shooter.getInventory().getItemInMainHand();
         if (!isCustomBow(hand, FIRE_BOW_NAME)) return;
-        // 命中玩家 → 点燃玩家
-        if (event.getHitEntity() instanceof Player target) {
-            if (inPVPArena.contains(target.getName())) {
-                target.setFireTicks(8 * 20); // 8秒燃烧
-            }
-        }
-        // 命中方块 → 点燃方块
-        if (event.getHitBlock() != null) {
-            event.getHitBlock().getWorld().spawnParticle(Particle.FLAME,
-                    event.getHitBlock().getLocation().add(0.5, 0.5, 0.5), 15, 0.2, 0.2, 0.2, 0.01);
-            Block b = event.getHitBlock();
-            if (b.getType() == Material.FIRE || b.getType() == Material.AIR) return;
-            // 用原版的fire tick标记
-            b.setType(Material.FIRE);
-        }
+        // 跳过实体命中——由 onFireBowPlayerHit 处理
+        if (event.getHitEntity() != null) return;
+        Block hitBlock = event.getHitBlock();
+        if (hitBlock == null) return;
+        hitBlock.getWorld().spawnParticle(Particle.FLAME,
+                hitBlock.getLocation().add(0.5, 0.5, 0.5), 15, 0.2, 0.2, 0.2, 0.01);
+        if (hitBlock.getType() == Material.FIRE || hitBlock.getType() == Material.AIR) return;
+        hitBlock.setType(Material.FIRE);
+        shooter.playSound(shooter.getLocation(), Sound.ENTITY_BLAZE_SHOOT, 1.0f, 1.0f);
+    }
+
+    /**
+     * 燃烧弓 — 箭命中玩家时点燃目标玩家
+     * ★ 2026-12-08 修复：ProjectileHitEvent 不触发于玩家命中，改走 EntityDamageByEntityEvent。
+     */
+    @EventHandler
+    public void onFireBowPlayerHit(EntityDamageByEntityEvent event) {
+        if (!(event.getEntity() instanceof Player victim)) return;
+        if (!(event.getDamager() instanceof Arrow arrow)) return;
+        if (!(arrow.getShooter() instanceof Player shooter)) return;
+        if (!inPVPArena.contains(shooter.getName())) return;
+        if (!inPVPArena.contains(victim.getName())) return;
+        ItemStack hand = shooter.getInventory().getItemInMainHand();
+        if (!isCustomBow(hand, FIRE_BOW_NAME)) return;
+        victim.setFireTicks(8 * 20); // 8秒燃烧
         shooter.playSound(shooter.getLocation(), Sound.ENTITY_BLAZE_SHOOT, 1.0f, 1.0f);
     }
 
@@ -2791,54 +2861,30 @@ public class PVPArenaManager implements Listener {
             if (killerSession != null && creditedKiller != null) {
                 checkArenaMultiKill(creditedKiller, killerSession);
 
-                // ★ pvp.md 第三部分：新增道具奖励
+                // ★ pvp.md 第三部分：新增道具奖励（tool.json 驱动）
                 int consecutiveKills = killerSession.count;
                 int totalKills = newKills;
                 Player killerP = creditedKiller;
 
                 if (itemsOn) {
-                    // 连续击杀3次 → 穿甲弓
-                    if (consecutiveKills == 3 && givenPiercingBow.add(kName)) {
-                        killerP.getInventory().addItem(makePiercingBow());
-                        killerP.sendMessage("§a§l[PVP] §f连续击杀3次！获得 §6穿甲弓§7(命中造成魔法伤害)");
+                    // 遍历 tool.json 中每个武器配置
+                    for (Map.Entry<String, ToolConfig> entry : toolConfig.entrySet()) {
+                        String weaponName = entry.getKey();
+                        ToolConfig tc = entry.getValue();
+                        if (!tc.enabled) continue; // 启用该武器=false → 跳过
+                        // 连杀=true → 用连续击杀数判断；连杀=false → 用累计击杀数判断
+                        int kills = tc.consecutive ? consecutiveKills : totalKills;
+                        if (kills != tc.target) continue;
+                        // 防重复发放
+                        Set<String> givenSet = weaponGivenSet(weaponName);
+                        if (givenSet == null || !givenSet.add(kName)) continue;
+                        // 发放
+                        ItemStack reward = makeToolReward(weaponName);
+                        if (reward == null) continue;
+                        killerP.getInventory().addItem(reward);
+                        String killType = tc.consecutive ? "连续击杀" : "累计击杀";
+                        killerP.sendMessage("§a§l[PVP] §f" + killType + tc.target + "次！获得 " + rewardName(weaponName));
                         killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.8f, 1.2f);
-                    }
-                    // 连续击杀5次 → 爆炸弓
-                    if (consecutiveKills == 5 && givenExplosiveBow.add(kName)) {
-                        killerP.getInventory().addItem(makeExplosiveBow());
-                        killerP.sendMessage("§a§l[PVP] §f连续击杀5次！获得 §c爆炸弓§7(落点TNT爆炸)");
-                        killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.8f, 1.2f);
-                    }
-                    // 累计击杀3次 → 光拽弓
-                    if (totalKills == 3 && givenGlowBow.add(kName)) {
-                        killerP.getInventory().addItem(makeGlowBow());
-                        killerP.sendMessage("§a§l[PVP] §f累计击杀3次！获得 §b光拽弓§7(命中赋予发光)");
-                        killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.8f, 1.2f);
-                    }
-                    // 累计击杀5次 → 燃烧弓
-                    if (totalKills == 5 && givenFireBow.add(kName)) {
-                        killerP.getInventory().addItem(makeFireBow());
-                        killerP.sendMessage("§a§l[PVP] §f累计击杀5次！获得 §e燃烧弓§7(点燃目标)");
-                        killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.8f, 1.2f);
-                    }
-                    // 连续击杀10次 → 治疗球 + 传送卷轴
-                    if (consecutiveKills == 10) {
-                        if (givenHealPotion.add(kName)) {
-                            killerP.getInventory().addItem(makeHealPotion());
-                            killerP.sendMessage("§a§l[PVP] §f连续击杀10次！获得 §a治疗球§7(向上发射自我恢复)");
-                            killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
-                        }
-                        if (givenTeleportScroll.add(kName)) {
-                            killerP.getInventory().addItem(makeTeleportScroll());
-                            killerP.sendMessage("§a§l[PVP] §f连续击杀10次！获得 §5传送卷轴§7(9×9随机传送)");
-                            killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
-                        }
-                    }
-                    // 累计击杀10次 → 保命符
-                    if (totalKills == 10 && givenTotem.add(kName)) {
-                        killerP.getInventory().addItem(makeTotem());
-                        killerP.sendMessage("§a§l[PVP] §f累计击杀10次！获得 §d保命符§7(免除一次致命伤害)");
-                        killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
                     }
                 }
             }
@@ -3851,6 +3897,50 @@ public class PVPArenaManager implements Listener {
         return m.getDisplayName().equals(bowName);
     }
 
+    // ========== tool.json 驱动的奖励发放辅助 ==========
+
+    /** 武器名 → 对应的 givenXxx Set（防重复发放） */
+    private Set<String> weaponGivenSet(String weaponName) {
+        switch (weaponName) {
+            case "穿甲弓":   return givenPiercingBow;
+            case "爆炸弓":   return givenExplosiveBow;
+            case "光拽弓":   return givenGlowBow;
+            case "燃烧弓":   return givenFireBow;
+            case "治疗球":   return givenHealPotion;
+            case "传送卷轴": return givenTeleportScroll;
+            case "保命符":   return givenTotem;
+            default:        return null;
+        }
+    }
+
+    /** 武器名 → 制作方法 */
+    private ItemStack makeToolReward(String weaponName) {
+        switch (weaponName) {
+            case "穿甲弓":   return makePiercingBow();
+            case "爆炸弓":   return makeExplosiveBow();
+            case "光拽弓":   return makeGlowBow();
+            case "燃烧弓":   return makeFireBow();
+            case "治疗球":   return makeHealPotion();
+            case "传送卷轴": return makeTeleportScroll();
+            case "保命符":   return makeTotem();
+            default:        return null;
+        }
+    }
+
+    /** 武器名 → 显示名（带颜色码） */
+    private String rewardName(String weaponName) {
+        switch (weaponName) {
+            case "穿甲弓":   return "§6穿甲弓§7(命中造成魔法伤害)";
+            case "爆炸弓":   return "§c爆炸弓§7(落点爆炸)";
+            case "光拽弓":   return "§b光拽弓§7(命中赋予发光)";
+            case "燃烧弓":   return "§e燃烧弓§7(点燃目标)";
+            case "治疗球":   return "§a治疗球§7(自我恢复)";
+            case "传送卷轴": return "§5传送卷轴§7(9×9随机传送)";
+            case "保命符":   return "§d保命符§7(免除一次致命伤害)";
+            default:        return weaponName;
+        }
+    }
+
     private ItemStack makeWeapon(Material mat, String name, boolean enchant) {
         ItemStack item = new ItemStack(mat);
         ItemMeta meta = item.getItemMeta();
@@ -4434,6 +4524,8 @@ public class PVPArenaManager implements Listener {
      * cfg 为 null 时等同默认搭配（即原 /pvp join 行为）。
      */
     public void joinArena(Player player, PVPCustomModeManager.CustomConfig cfg) {
+        // ★ 2026-12-08：公共房间发起时懒重载 tool.json
+        loadToolConfig();
         // ★ 12-04（用户定调）：已在竞技场内的玩家不需要再 join——保留期内房主就在
         //   私人房世界里，再跑 join 命令逻辑不成立（世界没空，不存在「开新房」）。
         if (isPVPWorld(player.getWorld())) {
@@ -5523,6 +5615,8 @@ public class PVPArenaManager implements Listener {
      */
     public void createRoom(Player owner, PVPCustomModeManager.CustomConfig cfg,
                            java.util.Map<String, String> kvMap) {
+        // ★ 2026-12-08：队伍房间发起时懒重载 tool.json
+        loadToolConfig();
         String name = owner.getName();
         for (RoomInfo r : roomByCode.values()) {
             if (name.equals(r.captain)) {
@@ -6044,6 +6138,8 @@ public class PVPArenaManager implements Listener {
      */
     public void createPasswordRoom(Player owner, String pwd,
                                    PVPCustomModeManager.CustomConfig cfg) {
+        // ★ 2026-12-08：密码房间发起时懒重载 tool.json
+        loadToolConfig();
         String name = owner.getName();
         if (privateRooms.containsKey(name)) {
             owner.sendMessage("§c你已创建私人房间，请勿重复创建");
@@ -6191,6 +6287,8 @@ public class PVPArenaManager implements Listener {
      * 创建私人房间并进入（private 分支入口）
      */
     public void joinPrivateArena(Player owner) {
+        // ★ 2026-12-08：私人房间发起时懒重载 tool.json
+        loadToolConfig();
         String name = owner.getName();
         if (privateRooms.containsKey(name)) {
             owner.sendMessage("§c你已创建私人房间，请勿重复创建");
