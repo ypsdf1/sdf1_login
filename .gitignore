@@ -175,6 +175,11 @@ test.*
 !/src/main/resources/ipapi
 !/src/main/resources/ipapi/**
 
+# ★ PVP tool.json 单独放行（pvp 目录下其他文件未做完不入库；全部做完后改为穿透解封整个目录）
+!/src/main/resources/pvp/
+/src/main/resources/pvp/*
+!/src/main/resources/pvp/tool.json
+
 
 # 临时 commit message 文件（120批教训：勿入库）
 .gitcommit_msg_*
