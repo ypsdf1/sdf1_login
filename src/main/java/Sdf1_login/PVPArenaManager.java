@@ -2852,9 +2852,6 @@ public class PVPArenaManager implements Listener {
                 broadcastWithSound(endMsg,
                         org.bukkit.Sound.ENTITY_ENDER_DRAGON_GROWL);
             }
-            // 无论如何，死者连杀清零
-            arenaKillSessions.remove(vName);
-
             // 多杀通报（全服播报；归因者离线则跳过）
             PVPManager.KillSession killerSession =
                     arenaKillSessions.get(kName);
@@ -2897,6 +2894,12 @@ public class PVPArenaManager implements Listener {
                 creditedKiller.sendMessage("§a§l击杀 " + vName + "§a 当前击杀: " + curKills);
             }
         }
+        // ★ 2026-12-09 修复：玩家死亡（无论被击杀还是意外死亡）一律清空其连杀会话。
+        //   之前放在 if(kName!=null) 块内，意外死亡（摔死/溺水/环境伤害）时 kName=null，
+        //   整个块被跳过 → 受害者连杀会话不清零 → 意外死亡后仍继续累加连杀（用户实测 bug）。
+        arenaKillSessions.remove(vName);
+        arenaTripleAnnounced.remove(vName);
+
         // 总榜死亡数（第106批：公共/私人分流——私人房只记私人榜，不写公共DB会话）
         boolean victimInPrivate = isPrivateRoomWorld(player.getWorld().getName());
         if (victimInPrivate) {
