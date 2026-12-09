@@ -617,6 +617,11 @@ public class PVPArenaManager implements Listener {
 
     /** 玩家进入PVP世界时登记战绩并显示侧边栏（第106批：公共/私人分流，战绩互不相通） */
     private void registerPlayerStats(Player p) {
+        // ★ 2026-12-09 观赏模式：不登记战绩、不显示计分板（玩家间不能互掐，无意义）
+        if (lookModePlayers.contains(p.getName())) {
+            p.setScoreboard(Bukkit.getScoreboardManager().getMainScoreboard());
+            return;
+        }
         if (isPrivateRoomWorld(p.getWorld().getName())) {
             privateKills.putIfAbsent(p.getName(), 0);
             privateDeaths.putIfAbsent(p.getName(), 0);
@@ -4764,6 +4769,12 @@ public class PVPArenaManager implements Listener {
             }
         }
         World pvpWorld = Bukkit.getWorld(pvpWorldName);
+
+        // ★ 2026-12-09 修复：/pvp join 无参时若房间进行中则拒绝（模板房仅 quickstart 接管）
+        if (cfg == null && isArenaOccupied()) {
+            player.sendMessage("§c当前房间正在进行中，请等待结束后再加入（QuickStart 可创建新房）");
+            return;
+        }
 
         // ★ 多人保护：世界中仍有其他玩家在战斗 → 复用同一局，直接加入（不删除、不重建、不干预出生点）
         if (pvpWorld != null && !pvpWorld.getPlayers().isEmpty()) {

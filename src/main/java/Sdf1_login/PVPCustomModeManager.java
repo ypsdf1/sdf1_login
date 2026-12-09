@@ -602,7 +602,14 @@ public class PVPCustomModeManager {
             if (content == null) return null;
             com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(content).getAsJsonObject();
             CustomConfig cfg = new CustomConfig();
-            // 中文键
+            // ★ 模板默认全部关闭（opt-in 模式）：未显式指定的项默认为 false
+            cfg.forceEquip = false;
+            cfg.itemsOn = false;
+            cfg.killsToSwap = 0;
+            cfg.blockBreakPlace = false;
+            cfg.bareHands = false;
+            cfg.look = false;
+            // 中文键（显式指定则覆盖默认）
             if (obj.has("强制装备")) cfg.forceEquip = obj.get("强制装备").getAsBoolean();
             if (obj.has("道具开启")) cfg.itemsOn = obj.get("道具开启").getAsBoolean();
             if (obj.has("击杀换装")) cfg.killsToSwap = obj.get("击杀换装").getAsInt();
@@ -622,16 +629,23 @@ public class PVPCustomModeManager {
                 String rv = obj.get("房间类型").getAsString();
                 cfg.roomType = ("私人".equals(rv) || "private".equalsIgnoreCase(rv)) ? RoomType.PRIVATE : RoomType.PUBLIC;
             }
-            // 英文键（.md 内联 JSON 用）
+            // 英文键（.md 内联 JSON 用，显式指定则覆盖默认）
+            if (obj.has("force")) cfg.forceEquip = obj.get("force").getAsBoolean();
             if (obj.has("block")) cfg.blockBreakPlace = obj.get("block").getAsBoolean();
             if (obj.has("tool")) cfg.itemsOn = obj.get("tool").getAsBoolean();
             if (obj.has("item")) cfg.itemsOn = obj.get("item").getAsBoolean();
             if (obj.has("kill")) cfg.killsToSwap = obj.get("kill").getAsInt();
             if (obj.has("air")) cfg.bareHands = obj.get("air").getAsBoolean();
             if (obj.has("look")) cfg.look = obj.get("look").getAsBoolean();
-            if (obj.has("start")) cfg.forceEquip = obj.get("start").getAsBoolean();
             if (obj.has("seed")) {
-                try { cfg.seed = obj.get("seed").getAsLong(); } catch (Exception ignored) {}
+                try {
+                    com.google.gson.JsonElement seedEl = obj.get("seed");
+                    if (seedEl.isJsonPrimitive() && seedEl.getAsJsonPrimitive().isString()) {
+                        cfg.seed = Long.parseLong(seedEl.getAsString());
+                    } else {
+                        cfg.seed = seedEl.getAsLong();
+                    }
+                } catch (Exception ignored) {}
             }
             return cfg;
         } catch (Exception e) {
