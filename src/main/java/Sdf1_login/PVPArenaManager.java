@@ -2673,7 +2673,6 @@ public class PVPArenaManager implements Listener {
         if (hand == null || hand.getType() != Material.TNT) return;
         ItemMeta m = hand.getItemMeta();
         if (m == null || !m.hasDisplayName() || !m.getDisplayName().equals(POTATO_MINE_NAME)) return;
-        event.setCancelled(true);
         Block clicked = event.getClickedBlock();
         if (clicked == null) return;
         // ★ TNT 下沉-1格（放在点击方块的下方）；下方非空气则退回点击位置
@@ -2687,6 +2686,8 @@ public class PVPArenaManager implements Listener {
         final Block finalTntBlock = tntBlock;
         String key = mineKey(tntBlock);
         if (potatoMines.containsKey(key)) return; // 已有雷
+        // ★ 全部条件确认通过后才取消事件（防止 return 导致事件取消但物品未消耗→退回背包）
+        event.setCancelled(true);
         // 放置 TNT 方块（视觉标记，不引爆）
         tntBlock.setType(Material.TNT);
         PotatoMineData data = new PotatoMineData(player.getName());
