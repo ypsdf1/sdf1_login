@@ -37,7 +37,7 @@ public class IpApiManager {
     private static final ConcurrentHashMap<String, String> cache = new ConcurrentHashMap<>();
 
     /** ★ 英文地名→中文翻译表（ipinfo/ipwhois/ip-sb 等返回英文时翻译） */
-    private static final java.util.Map<String, String> EN2CN = new java.util.HashMap<>();
+    private static final java.util.Map<String, String> EN2CN = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     static {
         // 直辖市
         EN2CN.put("Beijing", "北京"); EN2CN.put("Shanghai", "上海");
