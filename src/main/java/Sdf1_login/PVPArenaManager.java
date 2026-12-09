@@ -210,8 +210,8 @@ public class PVPArenaManager implements Listener {
         boolean armed;      // 是否已布防（20秒后）
         BukkitTask armTask; // 布防墙钟轮询任务
         long armTime;       // 布防墙钟时间戳（毫秒）
-        Block tntBlock;     // TNT 方块（下沉-1格）
-        Block plateBlock;  // 压力板方块（TNT 上方）
+        Location tntLoc;    // TNT方块坐标（布防后TNT方块被移除，用坐标定位爆炸中心）
+        Block plateBlock;   // 压力板方块（TNT 上方）
         Material originalBlock; // ★ 放置时记录的原始方块，爆炸后恢复
         PotatoMineData(String owner) { this.owner = owner; }
     }
@@ -2709,7 +2709,7 @@ public class PVPArenaManager implements Listener {
         // 放置 TNT 方块（视觉标记，不引爆）
         tntBlock.setType(Material.TNT);
         PotatoMineData data = new PotatoMineData(player.getName());
-        data.tntBlock = tntBlock;
+        data.tntLoc = tntLoc.clone(); // ★ 存储TNT坐标（布防后TNT方块被移除，用坐标定位爆炸）
         data.originalBlock = originalBlockType;
         data.armTime = System.currentTimeMillis() + 20_000; // ★ 墙钟：20秒后布防
         potatoMines.put(key, data);
@@ -2724,6 +2724,9 @@ public class PVPArenaManager implements Listener {
                     plateBlock.setType(Material.STONE_PRESSURE_PLATE);
                     data.plateBlock = plateBlock;
                 }
+                // ★ 布防后立即移除TNT方块——防止压力板红石信号点燃TNT走普通引信
+                //   TNT方块在孵化期是视觉标记，布防后只留压力板，爆炸由代码瞬爆
+                finalTntBlock.setType(data.originalBlock);
                 finalTntBlock.getWorld().spawnParticle(Particle.CRIT, finalTntBlock.getLocation().add(0.5, 0.5, 0.5), 10, 0.3, 0.3, 0.3, 0.05);
             }
         }, 20L, 20L); // 每1秒检查一次
@@ -2745,7 +2748,23 @@ public class PVPArenaManager implements Listener {
         Block block = event.getBlock();
         String key = mineKey(block);
         PotatoMineData data = potatoMines.get(key);
-        if (data == null) return;
+        if (data == null) {
+            // ★ 布防后TNT方块已移除，检查是否踩到压力板位置的压力板
+            for (PotatoMineData d : potatoMines.values()) {
+                if (d.plateBlock != null && d.plateBlock.equals(block)) {
+                    data = d;
+                    potatoMines.remove(mineKey(d.tntLoc.getBlock()));
+                    if (data.armTask != null) data.armTask.cancel();
+                    event.setCancelled(true);
+                    block.setType(Material.AIR);
+                    if (data.tntLoc.getBlock().getType() != data.originalBlock) {
+                        data.tntLoc.getBlock().setType(data.originalBlock);
+                    }
+                    return;
+                }
+            }
+            return;
+        }
         potatoMines.remove(key);
         if (data.armTask != null) data.armTask.cancel();
         // ★ 无论孵化期还是布防后：取消原版破坏，恢复原始方块（不掉落TNT）
@@ -2781,12 +2800,16 @@ public class PVPArenaManager implements Listener {
         }
         if (data == null || !data.armed) return;
         if (player.getName().equals(data.owner)) return; // 种植者免疫
-        // ★ 下一tick瞬爆（触发用tick，不等TNT引信）
+        // ★ 立即清理压力板+移除数据（防止其他人同tick再踩触发重复爆炸）
+        String key = mineKey(data.tntLoc.getBlock());
+        potatoMines.remove(key);
+        if (data.armTask != null) data.armTask.cancel();
+        if (data.plateBlock != null) data.plateBlock.setType(Material.AIR);
+        // ★ 下一tick瞬爆（触发用tick，不等TNT引信——TNT方块布防时已移除）
         final PotatoMineData fData = data;
-        final Block fPlate = data.plateBlock;
         Bukkit.getScheduler().runTask(plugin, () -> {
-            Location loc = fData.tntBlock.getLocation().add(0.5, 0.5, 0.5);
-            World world = fData.tntBlock.getWorld();
+            Location loc = fData.tntLoc.clone().add(0.5, 0.5, 0.5);
+            World world = fData.tntLoc.getWorld();
             // 收集爆炸范围内的玩家（排除种植者）
             List<Player> victims = new ArrayList<>();
             for (Player p : world.getPlayers()) {
@@ -2811,12 +2834,6 @@ public class PVPArenaManager implements Listener {
                     pvpKills.put(fData.owner, pvpKills.getOrDefault(fData.owner, 0) + kills);
                 }
             }
-            // 销毁雷：恢复原始方块（爆炸后地形复原）
-            String key = mineKey(fData.tntBlock);
-            potatoMines.remove(key);
-            fData.tntBlock.setType(fData.originalBlock); // ★ 恢复放置前的原始方块
-            if (fPlate != null) fPlate.setType(Material.AIR);
-            if (fData.armTask != null) fData.armTask.cancel();
         });
     }
 

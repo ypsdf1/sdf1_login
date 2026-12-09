@@ -399,6 +399,16 @@ public class AchievementEffectGuard implements Listener {
         // ===== PVP 路径 =====
         if (pvpPreExisting.containsKey(uid)) {
             if (!isPVPWorld(p)) {
+                // ★ 2026-12-09 修复成就作弊：离场前先撤销进场后获得的成就（快照里没有的），
+                //   再清快照。否则玩家穿装备→退出→重进时，新快照包含上一局残留的装备成就，
+                //   定时器永远不撤销 → 装备加成成就永久保留。
+                Set<String> preExisting = pvpPreExisting.get(uid);
+                if (preExisting != null) {
+                    for (String key : allGuardedKeys()) {
+                        if (preExisting.contains(key)) continue;
+                        revokeAll(p, key, "离场撤销：进场前未获得的成就（防退出重进快照污染）");
+                    }
+                }
                 inPvpWorld.remove(uid);
                 pvpPreExisting.remove(uid);
             } else {
