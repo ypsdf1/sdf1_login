@@ -1850,6 +1850,15 @@ public class PVPArenaManager implements Listener {
         backupInventory(player, isPrivateRoomWorld(player.getWorld().getName()));
         clearInventory(player);
 
+        // ★ 2026-12-09 观赏模式：跳过选装 GUI，直接标记已确认（观赏者不参与战斗，无需装备）
+        if (lookModePlayers.contains(playerName)) {
+            equipmentConfirmed.add(playerName);
+            cancelKickTimeout(playerName);
+            player.sendMessage("§b§l[PVP] 观赏模式已就绪——仅观赏地形，不受伤害");
+            plugin.getLogger().info("[PVP] 观赏模式玩家 " + playerName + " 跳过选装GUI，直接就绪");
+            return;
+        }
+
         // 打开装备选择GUI
         openEquipmentSelection(player);
 
@@ -2797,6 +2806,11 @@ public class PVPArenaManager implements Listener {
         if (!(event.getEntity() instanceof Player)) return;
         Player player = (Player) event.getEntity();
         String name = player.getName();
+        // ★ 2026-12-09 观赏模式：lookModePlayers 免疫一切伤害（摔落/溺水/玩家/爆炸等）
+        if (lookModePlayers.contains(name)) {
+            event.setCancelled(true);
+            return;
+        }
         // 在PVP世界中但未确认装备 → 取消所有伤害
         // ★ 第124批续21：pvp_test（PVPTestManager 固定靶场）排除在外——靶场是「练习生物打玩家」
         //   的专属场景，伤害完全交给 PVPTestManager 的固定伤害逻辑；若此处也对靶场取消，
