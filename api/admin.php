@@ -962,6 +962,9 @@ function translateEnToCn($loc) {
         'Internet'=>'','Services'=>'','Service'=>'','Solutions'=>'','Solution'=>'',
         'Systems'=>'','System'=>'','Holding'=>'','Holdings'=>'',
         'Co.,'=>'', // ★ 带逗号的Co.
+        'Company'=>'','Company,'=>'','Enterprise'=>'','Enterprises'=>'',
+        'Pte'=>'','Pte.'=>'','Sdn'=>'','Bhd'=>'','AG'=>'','GmbH'=>'',
+        'SA'=>'','NV'=>'','BV'=>'','PLC'=>'','LP'=>'','LLP'=>'','Ltd,'=>'',
     ];
     $parts = preg_split('/\s+/', $loc);
     $out = [];
