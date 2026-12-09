@@ -11879,6 +11879,14 @@ public class Main extends JavaPlugin
 
         // 绑定邮箱
         if (cmdName.equals("绑定邮箱")) {
+            // ★ 2026-12-09 /email reload → 重读 SMTP 配置
+            if (args.length >= 1 && args[0].equalsIgnoreCase("reload")) {
+                config.reloadSmtp();
+                sender.sendMessage("§aSMTP 配置已重新加载");
+                sender.sendMessage("§7  邮箱验证模式=" + config.getEmailValidationMode());
+                sender.sendMessage("§7  邮箱后缀列表=" + config.getEmailSuffixList());
+                return true;
+            }
             // ★ 3.0 安全修复：邮箱绑定必须登录后才能执行（未登录越权绑邮箱 + 任意收件人 SMTP 滥发）
             if (sender instanceof Player && isFrozen((Player) sender)) {
                 sender.sendMessage("§c§l[登录] §f你还未登录，无法使用该命令。请先使用 §e/l <密码> §f登录");

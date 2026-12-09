@@ -207,7 +207,8 @@ public class PVPArenaManager implements Listener {
     private static class PotatoMineData {
         String owner;       // 种植者名
         boolean armed;      // 是否已布防（20秒后）
-        BukkitTask armTask; // 布防定时任务
+        BukkitTask armTask; // 布防墙钟轮询任务
+        long armTime;       // 布防墙钟时间戳（毫秒）
         Block tntBlock;     // TNT 方块（下沉-1格）
         Block plateBlock;  // 压力板方块（TNT 上方）
         PotatoMineData(String owner) { this.owner = owner; }
@@ -2659,7 +2660,7 @@ public class PVPArenaManager implements Listener {
     // ========== 土豆雷事件处理 ==========
 
     /** 土豆雷 — 右键地面种植（TNT 下沉-1格，20秒后上方放压力板） */
-    @EventHandler
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onPotatoMinePlace(PlayerInteractEvent event) {
         if (event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
         Player player = event.getPlayer();
@@ -2671,28 +2672,37 @@ public class PVPArenaManager implements Listener {
         event.setCancelled(true);
         Block clicked = event.getClickedBlock();
         if (clicked == null) return;
-        // ★ TNT 下沉-1格（放在点击方块的下方）
+        // ★ TNT 下沉-1格（放在点击方块的下方）；下方非空气则退回点击位置
         Location tntLoc = clicked.getLocation().subtract(0, 1, 0);
         Block tntBlock = tntLoc.getBlock();
-        if (!tntBlock.getType().isAir()) return;
+        if (!tntBlock.getType().isAir()) {
+            // 下方非空气 → 尝试点击位置本身
+            tntBlock = clicked;
+            if (!tntBlock.getType().isAir()) return;
+        }
+        final Block finalTntBlock = tntBlock;
         String key = mineKey(tntBlock);
         if (potatoMines.containsKey(key)) return; // 已有雷
         // 放置 TNT 方块（视觉标记，不引爆）
         tntBlock.setType(Material.TNT);
         PotatoMineData data = new PotatoMineData(player.getName());
         data.tntBlock = tntBlock;
+        data.armTime = System.currentTimeMillis() + 20_000; // ★ 墙钟：20秒后布防
         potatoMines.put(key, data);
-        // 20秒布防后，在 TNT 上方放压力板
-        data.armTask = Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            data.armed = true;
-            // 在 TNT 上方放压力板
-            Block plateBlock = tntBlock.getLocation().add(0, 1, 0).getBlock();
-            if (plateBlock.getType().isAir()) {
-                plateBlock.setType(Material.STONE_PRESSURE_PLATE);
-                data.plateBlock = plateBlock;
+        // ★ 布防用墙钟轮询（每20tick检查一次时间戳，不依赖tick计数）
+        data.armTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            if (System.currentTimeMillis() >= data.armTime) {
+                data.armed = true;
+                if (data.armTask != null) data.armTask.cancel();
+                // 在 TNT 上方放压力板
+                Block plateBlock = finalTntBlock.getLocation().add(0, 1, 0).getBlock();
+                if (plateBlock.getType().isAir()) {
+                    plateBlock.setType(Material.STONE_PRESSURE_PLATE);
+                    data.plateBlock = plateBlock;
+                }
+                finalTntBlock.getWorld().spawnParticle(Particle.CRIT, finalTntBlock.getLocation().add(0.5, 0.5, 0.5), 10, 0.3, 0.3, 0.3, 0.05);
             }
-            tntBlock.getWorld().spawnParticle(Particle.CRIT, tntBlock.getLocation().add(0.5, 0.5, 0.5), 10, 0.3, 0.3, 0.3, 0.05);
-        }, 20 * 20);
+        }, 20L, 20L); // 每1秒检查一次
         // 消耗1个
         int amount = hand.getAmount();
         if (amount > 1) {
@@ -2719,8 +2729,8 @@ public class PVPArenaManager implements Listener {
         if (data.plateBlock != null) data.plateBlock.setType(Material.AIR); // 清理压力板
     }
 
-    /** 土豆雷 — 踩压力板触发 → 立即爆炸，击杀数=炸死人数 */
-    @EventHandler
+    /** 土豆雷 — 踩压力板触发 → 下一tick瞬爆，击杀数=炸死人数 */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onPotatoMineTrigger(PlayerMoveEvent event) {
         if (event.getTo() == null) return;
         Player player = event.getPlayer();
@@ -2735,39 +2745,43 @@ public class PVPArenaManager implements Listener {
         }
         if (data == null || !data.armed) return;
         if (player.getName().equals(data.owner)) return; // 种植者免疫
-        // ★ 立即爆炸（不等 TNT 引信）
-        Location loc = data.tntBlock.getLocation().add(0.5, 0.5, 0.5);
-        World world = data.tntBlock.getWorld();
-        // 收集爆炸范围内的玩家（排除种植者）
-        List<Player> victims = new ArrayList<>();
-        for (Player p : world.getPlayers()) {
-            if (p.getLocation().distance(loc) <= 4.0 && !p.getName().equals(data.owner)) {
-                victims.add(p);
+        // ★ 下一tick瞬爆（触发用tick，不等TNT引信）
+        final PotatoMineData fData = data;
+        final Block fPlate = data.plateBlock;
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            Location loc = fData.tntBlock.getLocation().add(0.5, 0.5, 0.5);
+            World world = fData.tntBlock.getWorld();
+            // 收集爆炸范围内的玩家（排除种植者）
+            List<Player> victims = new ArrayList<>();
+            for (Player p : world.getPlayers()) {
+                if (p.getLocation().distance(loc) <= 4.0 && !p.getName().equals(fData.owner)) {
+                    victims.add(p);
+                }
             }
-        }
-        // 即死所有范围内玩家
-        for (Player v : victims) {
-            v.setHealth(0);
-            v.sendMessage("§c§l你踩中了土豆雷！");
-        }
-        // 视觉爆炸（不破坏地形）
-        world.createExplosion(loc, 4.0f, false, false);
-        // ★ 击杀数=炸死人数（非写死+1）
-        int kills = victims.size();
-        if (kills > 0) {
-            boolean inPrivate = isPrivateRoomWorld(world.getName());
-            if (inPrivate) {
-                privateKills.put(data.owner, privateKills.getOrDefault(data.owner, 0) + kills);
-            } else {
-                pvpKills.put(data.owner, pvpKills.getOrDefault(data.owner, 0) + kills);
+            // 即死所有范围内玩家
+            for (Player v : victims) {
+                v.setHealth(0);
+                v.sendMessage("§c§l你踩中了土豆雷！");
             }
-        }
-        // 销毁雷
-        String key = mineKey(data.tntBlock);
-        potatoMines.remove(key);
-        data.tntBlock.setType(Material.AIR);
-        if (data.plateBlock != null) data.plateBlock.setType(Material.AIR);
-        if (data.armTask != null) data.armTask.cancel();
+            // 视觉爆炸（不破坏地形）
+            world.createExplosion(loc, 4.0f, false, false);
+            // ★ 击杀数=炸死人数
+            int kills = victims.size();
+            if (kills > 0) {
+                boolean inPrivate = isPrivateRoomWorld(world.getName());
+                if (inPrivate) {
+                    privateKills.put(fData.owner, privateKills.getOrDefault(fData.owner, 0) + kills);
+                } else {
+                    pvpKills.put(fData.owner, pvpKills.getOrDefault(fData.owner, 0) + kills);
+                }
+            }
+            // 销毁雷
+            String key = mineKey(fData.tntBlock);
+            potatoMines.remove(key);
+            fData.tntBlock.setType(Material.AIR);
+            if (fPlate != null) fPlate.setType(Material.AIR);
+            if (fData.armTask != null) fData.armTask.cancel();
+        });
     }
 
     private String mineKey(Block block) {
