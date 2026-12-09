@@ -30,6 +30,7 @@ import org.bukkit.entity.SmallFireball;
 import org.bukkit.entity.Arrow;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockIgniteEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.ProjectileHitEvent;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
@@ -2766,6 +2767,19 @@ public class PVPArenaManager implements Listener {
         event.setCancelled(true);
         block.setType(data.originalBlock); // ★ 恢复放置前的原始方块
         if (data.plateBlock != null) data.plateBlock.setType(Material.AIR);
+    }
+
+    /** 土豆雷 — 禁止打火石/火焰弹等点燃 TNT（只能通过踩压力板触发） */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onPotatoMineIgnite(BlockIgniteEvent event) {
+        Block block = event.getBlock();
+        if (block.getType() != Material.TNT) return;
+        String key = mineKey(block);
+        if (potatoMines.containsKey(key)) {
+            event.setCancelled(true);
+            org.bukkit.entity.Player p = event.getPlayer();
+            plugin.getLogger().info("[土豆雷] 阻止点燃: player=" + (p != null ? p.getName() : "null") + " key=" + key);
+        }
     }
 
     /** 土豆雷 — 踩压力板触发 → 下一tick瞬爆，击杀数=炸死人数 */
