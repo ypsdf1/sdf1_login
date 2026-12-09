@@ -966,6 +966,8 @@ function translateEnToCn($loc) {
         'Pte'=>'','Pte.'=>'','Sdn'=>'','Bhd'=>'','AG'=>'','GmbH'=>'',
         'SA'=>'','NV'=>'','BV'=>'','PLC'=>'','LP'=>'','LLP'=>'','Ltd,'=>'',
     ];
+    // ★ 2026-12-09：大小写不敏感查找（CHINA UNICOM / communications 等大小写变体都能命中）
+    $lowerMap = array_change_key_case($map, CASE_LOWER);
     $parts = preg_split('/\s+/', $loc);
     $out = [];
     foreach ($parts as $p) {
@@ -973,7 +975,8 @@ function translateEnToCn($loc) {
         //   命中且翻译非空 → 追加中文；命中但翻译为空 → 跳过（如 China、Co.）；
         //   未命中 → 原样保留（★ 2026-12-07：删掉"未命中纯英文词跳过"规则——
         //   它会把 "Unicom," 这类带标点/长尾词连同运营商名一起剥光，变成光秃秃的"湖南长沙"）
-        $cn = array_key_exists($p, $map) ? $map[$p] : null;
+        $lp = strtolower($p);
+        $cn = array_key_exists($lp, $lowerMap) ? $lowerMap[$lp] : null;
         if ($cn === null) {
             $out[] = $p;
         } elseif ($cn === '') {
