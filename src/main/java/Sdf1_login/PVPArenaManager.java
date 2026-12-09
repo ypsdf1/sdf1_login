@@ -2670,18 +2670,10 @@ public class PVPArenaManager implements Listener {
     public void onPotatoMinePlace(PlayerInteractEvent event) {
         Player player = event.getPlayer();
         String pName = player.getName();
+        // ★ 不在PVP世界 → 静默退出（不刷屏）
+        if (!inPVPArena.contains(pName)) return;
+        if (event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
         ItemStack hand = player.getInventory().getItemInMainHand();
-        // ★ 入口日志：排查为什么 handler 不触发
-        if (hand != null && hand.getType() == Material.TNT) {
-            plugin.getLogger().info("[土豆雷] 入口: player=" + pName + " action=" + event.getAction()
-                + " inArena=" + inPVPArena.contains(pName)
-                + " cancelled=" + event.isCancelled()
-                + " hand=" + hand.getType() + " name=" + (hand.getItemMeta() != null && hand.getItemMeta().hasDisplayName() ? hand.getItemMeta().getDisplayName() : "null"));
-        }
-        if (event.getAction() != Action.RIGHT_CLICK_BLOCK) {
-            plugin.getLogger().info("[土豆雷] return1: action=" + event.getAction() + " 非右键方块");
-            return;
-        }
         // ★ 拦截打火石/火焰弹等点燃土豆雷 TNT（Paper 26.x BlockIgniteEvent 可能不触发）
         if (hand != null && (hand.getType() == Material.FLINT_AND_STEEL || hand.getType() == Material.FIRE_CHARGE)) {
             Block clicked = event.getClickedBlock();
@@ -2689,46 +2681,27 @@ public class PVPArenaManager implements Listener {
                 String ignKey = mineKey(clicked);
                 if (potatoMines.containsKey(ignKey)) {
                     event.setCancelled(true);
-                    plugin.getLogger().info("[土豆雷] 阻止打火石点燃: player=" + pName + " key=" + ignKey);
+                    plugin.getLogger().info("[土豆雷] 阻止打火石点燃: player=" + pName);
                     return;
                 }
             }
         }
-        if (!inPVPArena.contains(pName)) {
-            plugin.getLogger().info("[土豆雷] return2: player=" + pName + " 不在arena中");
-            return;
-        }
-        if (hand == null || hand.getType() != Material.TNT) {
-            plugin.getLogger().info("[土豆雷] return3: hand=" + (hand == null ? "null" : hand.getType().name()));
-            return;
-        }
+        if (hand == null || hand.getType() != Material.TNT) return;
         ItemMeta m = hand.getItemMeta();
-        if (m == null) {
-            plugin.getLogger().info("[土豆雷] return4: itemMeta=null");
-            return;
-        }
+        if (m == null) return;
         // ★ 名字或 lore marker 任一匹配即可（防颜色码格式差异导致匹配失败）
         String dn = m.getDisplayName();
         boolean nameMatch = dn != null && (dn.equals(POTATO_MINE_NAME) || dn.contains("土豆雷"));
         boolean loreMatch = m.getLore() != null && m.getLore().contains(PVP_ITEM_MARKER);
-        if (!nameMatch && !loreMatch) {
-            plugin.getLogger().info("[土豆雷] return5: 名字/lore不匹配 name=" + dn + " lore=" + (m.getLore() != null ? m.getLore() : "null"));
-            return;
-        }
+        if (!nameMatch && !loreMatch) return;
         Block clicked = event.getClickedBlock();
-        if (clicked == null) {
-            plugin.getLogger().info("[土豆雷] return6: clickedBlock=null");
-            return;
-        }
+        if (clicked == null) return;
         // ★ TNT 下沉-1格（放在点击方块的下方），无论原方块是什么都直接放
         Location tntLoc = clicked.getLocation().subtract(0, 1, 0);
         Block tntBlock = tntLoc.getBlock();
         final Block finalTntBlock = tntBlock;
         String key = mineKey(tntBlock);
-        if (potatoMines.containsKey(key)) {
-            plugin.getLogger().info("[土豆雷] return8: 该位置已有雷 key=" + key);
-            return;
-        }
+        if (potatoMines.containsKey(key)) return; // 已有雷
         // ★ 全部条件确认通过后才取消事件（防止 return 导致事件取消但物品未消耗→退回背包）
         event.setCancelled(true);
         // ★ 记录原始方块，爆炸后恢复
@@ -2789,8 +2762,6 @@ public class PVPArenaManager implements Listener {
         String key = mineKey(block);
         if (potatoMines.containsKey(key)) {
             event.setCancelled(true);
-            org.bukkit.entity.Player p = event.getPlayer();
-            plugin.getLogger().info("[土豆雷] 阻止点燃: player=" + (p != null ? p.getName() : "null") + " key=" + key);
         }
     }
 
@@ -2809,11 +2780,7 @@ public class PVPArenaManager implements Listener {
             if (d.plateBlock != null && d.plateBlock.equals(feet)) { data = d; break; }
         }
         if (data == null || !data.armed) return;
-        plugin.getLogger().info("[土豆雷] 触发检查: player=" + player.getName() + " owner=" + data.owner + " armed=" + data.armed);
-        if (player.getName().equals(data.owner)) {
-            plugin.getLogger().info("[土豆雷] 主人免疫: player=" + player.getName() + " 不触发");
-            return;
-        } // 种植者免疫
+        if (player.getName().equals(data.owner)) return; // 种植者免疫
         // ★ 下一tick瞬爆（触发用tick，不等TNT引信）
         final PotatoMineData fData = data;
         final Block fPlate = data.plateBlock;
