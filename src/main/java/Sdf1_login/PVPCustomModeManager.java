@@ -579,14 +579,23 @@ public class PVPCustomModeManager {
     public CustomConfig loadQuickStartTemplate(String tplName) {
         try {
             java.io.File baseDir = new java.io.File(plugin.getDataFolder(), "pvp");
-            // 1) 优先 .json
+            if (!baseDir.exists()) baseDir.mkdirs();
+            // ★ 从 jar 释放模板文件到 plugins/Sdf1_login/pvp/（首次运行/升级时自愈）
+            //   文件不存在或为空（0字节）时才释放，避免覆盖用户自定义
             java.io.File tplFile = new java.io.File(baseDir, tplName + ".json");
+            if (!tplFile.exists() || tplFile.length() == 0) {
+                try { plugin.saveResource("pvp/" + tplName + ".json", false); } catch (Exception ignored) {}
+            }
+            java.io.File mdFile = new java.io.File(baseDir, tplName + ".md");
+            if (!mdFile.exists() || mdFile.length() == 0) {
+                try { plugin.saveResource("pvp/" + tplName + ".md", false); } catch (Exception ignored) {}
+            }
+            // 1) 优先 .json
             String content = null;
             if (tplFile.exists()) {
                 content = new String(java.nio.file.Files.readAllBytes(tplFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
             } else {
                 // 2) 退而求其次 .md：提取 ```json ... ``` 内联块
-                java.io.File mdFile = new java.io.File(baseDir, tplName + ".md");
                 if (mdFile.exists()) {
                     String md = new String(java.nio.file.Files.readAllBytes(mdFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
                     int s = md.indexOf("```json");
@@ -599,7 +608,10 @@ public class PVPCustomModeManager {
                     }
                 }
             }
-            if (content == null) return null;
+            if (content == null) {
+                plugin.getLogger().warning("[QuickStart] 模板 " + tplName + " 不存在（jar 内也无 pvp/" + tplName + ".json 或 .md）");
+                return null;
+            }
             com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(content).getAsJsonObject();
             CustomConfig cfg = new CustomConfig();
             // ★ 模板默认全部关闭（opt-in 模式）：未显式指定的项默认为 false
