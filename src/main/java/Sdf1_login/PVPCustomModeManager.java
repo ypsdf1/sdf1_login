@@ -645,7 +645,10 @@ public class PVPCustomModeManager {
                     } else {
                         cfg.seed = seedEl.getAsLong();
                     }
-                } catch (Exception ignored) {}
+                    plugin.getLogger().info("[QuickStart] 模板 " + tplName + " seed=" + cfg.seed);
+                } catch (Exception e) {
+                    plugin.getLogger().warning("[QuickStart] 模板 " + tplName + " seed解析失败: " + e.getMessage());
+                }
             }
             return cfg;
         } catch (Exception e) {

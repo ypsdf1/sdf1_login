@@ -501,6 +501,7 @@ public class PVPArenaManager implements Listener {
         this.pvpWorldName = PVP_WORLD_NAME + "_" + Long.toUnsignedString(worldSeedRandom.nextLong());
 
         long seedVal = (seed != null) ? seed : worldSeedRandom.nextLong();
+        plugin.getLogger().info("[PVP] createPVPWorld seed入参=" + seed + " 实际seed=" + seedVal);
         WorldCreator c = new WorldCreator(pvpWorldName);
         c.environment(World.Environment.NORMAL);
         // ★ 真实自然地形：丘陵/水域/洞穴/树木由 Minecraft 生成（非人造）
@@ -4767,20 +4768,20 @@ public class PVPArenaManager implements Listener {
                 return;
             }
         } else {
+            // ★ 2026-12-09 修复：无参 join 强制清旧配置 + 新建默认（防止继承上一局观赏模式等残留）
+            customCfg.remove(player.getName()); // 清掉该玩家旧配置
             // ★ 第121批续16-遗留修复：join 无参默认 = 强制装备+附魔+自由盾。
             //   原逻辑无参 join 时 cfg==null → customModeOwner 永不认定 → lock 永不固化
             //   → 所有玩家 weaponLocked=false 全员自由选装（截图 bug：强制装备强了个寂寞）。
             //   修复：无参 join 也写入默认 CustomConfig（forceEquip=true/enchant 默认开/盾 FREE）
             //   并认定房主，让第一个人开 GUI 时即固化 lock，后续玩家只能调配盾/弓弩。
-            if (customModeOwner == null) {
-                PVPCustomModeManager.CustomConfig def = new PVPCustomModeManager.CustomConfig();
-                def.forceEquip = true;
-                def.shieldMode = PVPCustomModeManager.ShieldMode.FREE;
-                customCfg.put(player.getName(), def);
-                customModeOwner = player.getName();
-                plugin.getLogger().info("[PVP] 默认模式开局房主(无参join): " + player.getName()
-                        + " 配置=" + def.describe());
-            }
+            PVPCustomModeManager.CustomConfig def = new PVPCustomModeManager.CustomConfig();
+            def.forceEquip = true;
+            def.shieldMode = PVPCustomModeManager.ShieldMode.FREE;
+            customCfg.put(player.getName(), def);
+            customModeOwner = player.getName();
+            plugin.getLogger().info("[PVP] 默认模式开局房主(无参join): " + player.getName()
+                    + " 配置=" + def.describe());
         }
         World pvpWorld = Bukkit.getWorld(pvpWorldName);
 
