@@ -2682,6 +2682,18 @@ public class PVPArenaManager implements Listener {
             plugin.getLogger().info("[土豆雷] return1: action=" + event.getAction() + " 非右键方块");
             return;
         }
+        // ★ 拦截打火石/火焰弹等点燃土豆雷 TNT（Paper 26.x BlockIgniteEvent 可能不触发）
+        if (hand != null && (hand.getType() == Material.FLINT_AND_STEEL || hand.getType() == Material.FIRE_CHARGE)) {
+            Block clicked = event.getClickedBlock();
+            if (clicked != null && clicked.getType() == Material.TNT) {
+                String ignKey = mineKey(clicked);
+                if (potatoMines.containsKey(ignKey)) {
+                    event.setCancelled(true);
+                    plugin.getLogger().info("[土豆雷] 阻止打火石点燃: player=" + pName + " key=" + ignKey);
+                    return;
+                }
+            }
+        }
         if (!inPVPArena.contains(pName)) {
             plugin.getLogger().info("[土豆雷] return2: player=" + pName + " 不在arena中");
             return;
@@ -2797,7 +2809,11 @@ public class PVPArenaManager implements Listener {
             if (d.plateBlock != null && d.plateBlock.equals(feet)) { data = d; break; }
         }
         if (data == null || !data.armed) return;
-        if (player.getName().equals(data.owner)) return; // 种植者免疫
+        plugin.getLogger().info("[土豆雷] 触发检查: player=" + player.getName() + " owner=" + data.owner + " armed=" + data.armed);
+        if (player.getName().equals(data.owner)) {
+            plugin.getLogger().info("[土豆雷] 主人免疫: player=" + player.getName() + " 不触发");
+            return;
+        } // 种植者免疫
         // ★ 下一tick瞬爆（触发用tick，不等TNT引信）
         final PotatoMineData fData = data;
         final Block fPlate = data.plateBlock;
