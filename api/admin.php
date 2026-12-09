@@ -965,6 +965,11 @@ function translateEnToCn($loc) {
         'Company'=>'','Company,'=>'','Enterprise'=>'','Enterprises'=>'',
         'Pte'=>'','Pte.'=>'','Sdn'=>'','Bhd'=>'','AG'=>'','GmbH'=>'',
         'SA'=>'','NV'=>'','BV'=>'','PLC'=>'','LP'=>'','LLP'=>'','Ltd,'=>'',
+        // ★ 2026-12-09 补漏：骨干网名/公司后缀变体
+        'China169'=>'',     // 联通骨干网 ASN 名
+        'Backbone'=>'',     // 骨干网
+        'Co.,Ltd'=>'',     // 公司后缀（无空格连写）
+        'Chinanet'=>'电信', // 电信骨干网名→电信
     ];
     // ★ 2026-12-09：大小写不敏感查找（CHINA UNICOM / communications 等大小写变体都能命中）
     $lowerMap = array_change_key_case($map, CASE_LOWER);
