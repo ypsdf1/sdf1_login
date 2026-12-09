@@ -590,29 +590,42 @@ public class PVPCustomModeManager {
             if (!mdFile.exists() || mdFile.length() == 0) {
                 try { plugin.saveResource("pvp/" + tplName + ".md", false); } catch (Exception ignored) {}
             }
-            // 1) 优先 .json
-            String content = null;
-            if (tplFile.exists()) {
-                content = new String(java.nio.file.Files.readAllBytes(tplFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
-            } else {
-                // 2) 退而求其次 .md：提取 ```json ... ``` 内联块
-                if (mdFile.exists()) {
-                    String md = new String(java.nio.file.Files.readAllBytes(mdFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
-                    int s = md.indexOf("```json");
-                    if (s >= 0) {
-                        s = md.indexOf('\n', s);
-                        int e = md.indexOf("```", s + 1);
-                        if (s >= 0 && e > s) {
-                            content = md.substring(s + 1, e).trim();
-                        }
+            // ★ 防护：.json 和 .md 都解析成 JsonObject，按键数打分，高分胜出作为最终模板
+            //   防止残留的不完整 .json（如只有 {"观赏模式":true}）覆盖 .md 里的 seed 等完整配置
+            java.util.Map.Entry<com.google.gson.JsonObject, String> best = null;
+            int bestScore = -1;
+            // 1) 解析 .json
+            if (tplFile.exists() && tplFile.length() > 0) {
+                try {
+                    String json = new String(java.nio.file.Files.readAllBytes(tplFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                    com.google.gson.JsonObject jsonObj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+                    int score = jsonObj.size();
+                    if (score > bestScore) { bestScore = score; best = new java.util.AbstractMap.SimpleEntry<>(jsonObj, "json"); }
+                } catch (Exception ignored) {}
+            }
+            // 2) 解析 .md 内联 JSON 块
+            if (mdFile.exists() && mdFile.length() > 0) {
+                String md = new String(java.nio.file.Files.readAllBytes(mdFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                int s = md.indexOf("```json");
+                if (s >= 0) {
+                    s = md.indexOf('\n', s);
+                    int e = md.indexOf("```", s + 1);
+                    if (s >= 0 && e > s) {
+                        String mdJson = md.substring(s + 1, e).trim();
+                        try {
+                            com.google.gson.JsonObject mdObj = com.google.gson.JsonParser.parseString(mdJson).getAsJsonObject();
+                            int score = mdObj.size();
+                            if (score > bestScore) { bestScore = score; best = new java.util.AbstractMap.SimpleEntry<>(mdObj, "md"); }
+                        } catch (Exception ignored) {}
                     }
                 }
             }
-            if (content == null) {
+            if (best == null) {
                 plugin.getLogger().warning("[QuickStart] 模板 " + tplName + " 不存在（jar 内也无 pvp/" + tplName + ".json 或 .md）");
                 return null;
             }
-            com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(content).getAsJsonObject();
+            plugin.getLogger().info("[QuickStart] 模板 " + tplName + " 选用 " + best.getValue() + "（" + bestScore + " 键）");
+            com.google.gson.JsonObject obj = best.getKey();
             CustomConfig cfg = new CustomConfig();
             // ★ 模板默认全部关闭（opt-in 模式）：未显式指定的项默认为 false
             cfg.forceEquip = false;

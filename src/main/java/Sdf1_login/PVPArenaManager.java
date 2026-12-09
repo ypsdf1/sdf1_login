@@ -1819,10 +1819,13 @@ public class PVPArenaManager implements Listener {
         // 标记进入PVP世界
         inPVPArena.add(playerName);
         // ★ 2026-12-09 观赏模式：cfg.look=true → 加入观赏模式集合（不得互掐）
+        //   cfg.look=false → 强制清除旧标记（防止上一局观赏模式残留导致普通房被免疫）
         PVPCustomModeManager.CustomConfig joinCfg = customCfg.get(playerName);
         if (joinCfg != null && joinCfg.look) {
             lookModePlayers.add(playerName);
             player.sendMessage("§b§l[PVP] §f你已进入观赏模式——仅观赏地形，不得互掐");
+        } else {
+            lookModePlayers.remove(playerName);
         }
         // ★ 第124批续7：加入竞技场那一刻立即读成就进场快照（公开/私人房都走这里）。
         //   此刻背包未清、玩家未穿插件装备，obtain_armor 等装备成就不可能 done，
