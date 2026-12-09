@@ -575,14 +575,34 @@ public class PVPCustomModeManager {
         return c != null ? c : new CustomConfig();
     }
 
-    /** ★ 2026-12-09 QuickStart：从 pvp 目录 JSON 模板加载配置快速开局 */
+    /** ★ QuickStart：从 pvp 目录模板加载配置（支持 .json 直接读 / .md 内联 JSON 块） */
     public CustomConfig loadQuickStartTemplate(String tplName) {
         try {
-            java.io.File tplFile = new java.io.File(plugin.getDataFolder(), "pvp" + java.io.File.separator + tplName + ".json");
-            if (!tplFile.exists()) return null;
-            String content = new String(java.nio.file.Files.readAllBytes(tplFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            java.io.File baseDir = new java.io.File(plugin.getDataFolder(), "pvp");
+            // 1) 优先 .json
+            java.io.File tplFile = new java.io.File(baseDir, tplName + ".json");
+            String content = null;
+            if (tplFile.exists()) {
+                content = new String(java.nio.file.Files.readAllBytes(tplFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            } else {
+                // 2) 退而求其次 .md：提取 ```json ... ``` 内联块
+                java.io.File mdFile = new java.io.File(baseDir, tplName + ".md");
+                if (mdFile.exists()) {
+                    String md = new String(java.nio.file.Files.readAllBytes(mdFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                    int s = md.indexOf("```json");
+                    if (s >= 0) {
+                        s = md.indexOf('\n', s);
+                        int e = md.indexOf("```", s + 1);
+                        if (s >= 0 && e > s) {
+                            content = md.substring(s + 1, e).trim();
+                        }
+                    }
+                }
+            }
+            if (content == null) return null;
             com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(content).getAsJsonObject();
             CustomConfig cfg = new CustomConfig();
+            // 中文键
             if (obj.has("强制装备")) cfg.forceEquip = obj.get("强制装备").getAsBoolean();
             if (obj.has("道具开启")) cfg.itemsOn = obj.get("道具开启").getAsBoolean();
             if (obj.has("击杀换装")) cfg.killsToSwap = obj.get("击杀换装").getAsInt();
@@ -601,6 +621,17 @@ public class PVPCustomModeManager {
             if (obj.has("房间类型")) {
                 String rv = obj.get("房间类型").getAsString();
                 cfg.roomType = ("私人".equals(rv) || "private".equalsIgnoreCase(rv)) ? RoomType.PRIVATE : RoomType.PUBLIC;
+            }
+            // 英文键（.md 内联 JSON 用）
+            if (obj.has("block")) cfg.blockBreakPlace = obj.get("block").getAsBoolean();
+            if (obj.has("tool")) cfg.itemsOn = obj.get("tool").getAsBoolean();
+            if (obj.has("item")) cfg.itemsOn = obj.get("item").getAsBoolean();
+            if (obj.has("kill")) cfg.killsToSwap = obj.get("kill").getAsInt();
+            if (obj.has("air")) cfg.bareHands = obj.get("air").getAsBoolean();
+            if (obj.has("look")) cfg.look = obj.get("look").getAsBoolean();
+            if (obj.has("start")) cfg.forceEquip = obj.get("start").getAsBoolean();
+            if (obj.has("seed")) {
+                try { cfg.seed = obj.get("seed").getAsLong(); } catch (Exception ignored) {}
             }
             return cfg;
         } catch (Exception e) {

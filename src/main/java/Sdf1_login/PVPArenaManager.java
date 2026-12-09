@@ -208,6 +208,8 @@ public class PVPArenaManager implements Listener {
         String owner;       // 种植者名
         boolean armed;      // 是否已布防（20秒后）
         BukkitTask armTask; // 布防定时任务
+        Block tntBlock;     // TNT 方块（下沉-1格）
+        Block plateBlock;  // 压力板方块（TNT 上方）
         PotatoMineData(String owner) { this.owner = owner; }
     }
 
@@ -2642,7 +2644,7 @@ public class PVPArenaManager implements Listener {
 
     // ========== 土豆雷事件处理 ==========
 
-    /** 土豆雷 — 右键地面种植 */
+    /** 土豆雷 — 右键地面种植（TNT 下沉-1格，20秒后上方放压力板） */
     @EventHandler
     public void onPotatoMinePlace(PlayerInteractEvent event) {
         if (event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
@@ -2653,21 +2655,29 @@ public class PVPArenaManager implements Listener {
         ItemMeta m = hand.getItemMeta();
         if (m == null || !m.hasDisplayName() || !m.getDisplayName().equals(POTATO_MINE_NAME)) return;
         event.setCancelled(true);
-        // 种植在脚下方块
-        Block target = event.getClickedBlock();
-        if (target == null) return;
-        // 不能种在已有方块上（必须是空气）
-        if (!target.getType().isAir()) return;
-        String key = mineKey(target);
+        Block clicked = event.getClickedBlock();
+        if (clicked == null) return;
+        // ★ TNT 下沉-1格（放在点击方块的下方）
+        Location tntLoc = clicked.getLocation().subtract(0, 1, 0);
+        Block tntBlock = tntLoc.getBlock();
+        if (!tntBlock.getType().isAir()) return;
+        String key = mineKey(tntBlock);
         if (potatoMines.containsKey(key)) return; // 已有雷
         // 放置 TNT 方块（视觉标记，不引爆）
-        target.setType(Material.TNT);
+        tntBlock.setType(Material.TNT);
         PotatoMineData data = new PotatoMineData(player.getName());
+        data.tntBlock = tntBlock;
         potatoMines.put(key, data);
-        // 20秒布防
+        // 20秒布防后，在 TNT 上方放压力板
         data.armTask = Bukkit.getScheduler().runTaskLater(plugin, () -> {
             data.armed = true;
-            target.getWorld().spawnParticle(Particle.CRIT, target.getLocation().add(0.5, 0.5, 0.5), 10, 0.3, 0.3, 0.3, 0.05);
+            // 在 TNT 上方放压力板
+            Block plateBlock = tntBlock.getLocation().add(0, 1, 0).getBlock();
+            if (plateBlock.getType().isAir()) {
+                plateBlock.setType(Material.STONE_PRESSURE_PLATE);
+                data.plateBlock = plateBlock;
+            }
+            tntBlock.getWorld().spawnParticle(Particle.CRIT, tntBlock.getLocation().add(0.5, 0.5, 0.5), 10, 0.3, 0.3, 0.3, 0.05);
         }, 20 * 20);
         // 消耗1个
         int amount = hand.getAmount();
@@ -2691,35 +2701,58 @@ public class PVPArenaManager implements Listener {
         event.setCancelled(true); // 取消原版破坏（不掉落）
         potatoMines.remove(key);
         if (data.armTask != null) data.armTask.cancel();
-        block.setType(Material.AIR); // 手动销毁
+        block.setType(Material.AIR); // 手动销毁 TNT
+        if (data.plateBlock != null) data.plateBlock.setType(Material.AIR); // 清理压力板
     }
 
-    /** 土豆雷 — 玩家踩中已布防雷 → 即死 + 种植者+1击杀 */
+    /** 土豆雷 — 踩压力板触发 → 立即爆炸，击杀数=炸死人数 */
     @EventHandler
     public void onPotatoMineTrigger(PlayerMoveEvent event) {
         if (event.getTo() == null) return;
         Player player = event.getPlayer();
         if (!inPVPArena.contains(player.getName())) return;
-        Block feet = event.getTo().getWorld().getBlockAt(event.getTo().getBlockX(), event.getTo().getBlockY(), event.getTo().getBlockZ());
-        String key = mineKey(feet);
-        PotatoMineData data = potatoMines.get(key);
+        // 检查脚下方块是否为土豆雷的压力板
+        Block feet = event.getTo().getWorld().getBlockAt(
+            event.getTo().getBlockX(), event.getTo().getBlockY(), event.getTo().getBlockZ());
+        // 先查压力板
+        PotatoMineData data = null;
+        for (PotatoMineData d : potatoMines.values()) {
+            if (d.plateBlock != null && d.plateBlock.equals(feet)) { data = d; break; }
+        }
         if (data == null || !data.armed) return;
         if (player.getName().equals(data.owner)) return; // 种植者免疫
-        // 爆炸击杀
-        Location loc = feet.getLocation().add(0.5, 0.5, 0.5);
-        feet.getWorld().createExplosion(loc, 4.0f, false, false);
-        player.setHealth(0); // 即死
-        // 种植者+1击杀
-        boolean inPrivate = isPrivateRoomWorld(player.getWorld().getName());
-        if (inPrivate) {
-            privateKills.put(data.owner, privateKills.getOrDefault(data.owner, 0) + 1);
-        } else {
-            pvpKills.put(data.owner, pvpKills.getOrDefault(data.owner, 0) + 1);
+        // ★ 立即爆炸（不等 TNT 引信）
+        Location loc = data.tntBlock.getLocation().add(0.5, 0.5, 0.5);
+        World world = data.tntBlock.getWorld();
+        // 收集爆炸范围内的玩家（排除种植者）
+        List<Player> victims = new ArrayList<>();
+        for (Player p : world.getPlayers()) {
+            if (p.getLocation().distance(loc) <= 4.0 && !p.getName().equals(data.owner)) {
+                victims.add(p);
+            }
+        }
+        // 即死所有范围内玩家
+        for (Player v : victims) {
+            v.setHealth(0);
+            v.sendMessage("§c§l你踩中了土豆雷！");
+        }
+        // 视觉爆炸（不破坏地形）
+        world.createExplosion(loc, 4.0f, false, false);
+        // ★ 击杀数=炸死人数（非写死+1）
+        int kills = victims.size();
+        if (kills > 0) {
+            boolean inPrivate = isPrivateRoomWorld(world.getName());
+            if (inPrivate) {
+                privateKills.put(data.owner, privateKills.getOrDefault(data.owner, 0) + kills);
+            } else {
+                pvpKills.put(data.owner, pvpKills.getOrDefault(data.owner, 0) + kills);
+            }
         }
         // 销毁雷
+        String key = mineKey(data.tntBlock);
         potatoMines.remove(key);
-        feet.setType(Material.AIR);
-        player.sendMessage("§c§l你踩中了土豆雷！");
+        data.tntBlock.setType(Material.AIR);
+        if (data.plateBlock != null) data.plateBlock.setType(Material.AIR);
         if (data.armTask != null) data.armTask.cancel();
     }
 
@@ -4867,6 +4900,12 @@ public class PVPArenaManager implements Listener {
     public boolean isPVPWorld(World w) {
         if (w == null) return false;
         return w.getName().startsWith("pvp_");
+    }
+
+    /** ★ QuickStart 用：PVP 世界是否已有其他玩家（有人=房间进行中，QuickStart 应拒绝） */
+    public boolean isArenaOccupied() {
+        World pvpWorld = Bukkit.getWorld(pvpWorldName);
+        return pvpWorld != null && !pvpWorld.getPlayers().isEmpty();
     }
 
     /**

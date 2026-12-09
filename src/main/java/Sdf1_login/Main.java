@@ -10426,10 +10426,15 @@ public class Main extends JavaPlugin
             // ★ 2026-12-09 QuickStart：/pvp quikstart <模板名> → 从 pvp 目录 JSON 模板快速开局
             if (args.length > 0 && args[0].equalsIgnoreCase("quikstart")
                     && args.length >= 2) {
+                // ★ 修复：房间进行中时拒绝 QuickStart（避免进现有房间强制改模式引起 bug）
+                if (pvPArenaManager.isArenaOccupied()) {
+                    p.sendMessage("§c当前房间正在进行中，QuickStart 无法创建新房。请等待结束后再试。");
+                    return true;
+                }
                 String tplName = dashStrip(args[1]);
                 PVPCustomModeManager.CustomConfig tplCfg = customModeManager.loadQuickStartTemplate(tplName);
                 if (tplCfg == null) {
-                    p.sendMessage("§c模板不存在: " + tplName + "（可用模板: tool.json, default.json, look.json）");
+                    p.sendMessage("§c模板不存在: " + tplName + "（可用模板: default.json, look.json）");
                     return true;
                 }
                 p.sendMessage(Component.text("§a§lQuickStart: " + tplCfg.describe()));
@@ -13390,7 +13395,7 @@ public class Main extends JavaPlugin
                         "tool", "on", "off", "tempban",
                         "leave", "le", "exit", "test", "equip",
                         "give", "version", "v", "list", "ls",
-                        "adjust", "see"), args[0]);
+                        "adjust", "see", "quikstart"), args[0]);
             }
             // 各级 args 里的子命令也可能带杠（/pvp join --custom）：统一剥杠再比对
             String a1 = dashStrip(args[1]);
@@ -13399,6 +13404,10 @@ public class Main extends JavaPlugin
                 return pvpTabDashed(Arrays.asList(
                         "custom", "c", "default", "d", "private", "pre",
                         "public", "pub", "password", "ps", "room"), args[1]);
+            }
+            // ★ QuickStart 模板名补全：/pvp quikstart <Tab>
+            if (args.length == 2 && sub0.equals("quikstart")) {
+                return pvpTabDashed(Arrays.asList("default", "look"), args[1]);
             }
             // ★ 第123批问题1：/pvp join custom <房间类型>（传参即定初始类型，默认公开）
             if (args.length == 3 && (sub0.equals("join") || sub0.equals("arena")
