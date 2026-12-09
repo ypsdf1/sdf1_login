@@ -175,10 +175,9 @@ test.*
 !/src/main/resources/ipapi
 !/src/main/resources/ipapi/**
 
-# ★ PVP tool.json 单独放行（pvp 目录下其他文件未做完不入库；全部做完后改为穿透解封整个目录）
+# ★ PVP 目录全部入库（土豆雷/QuickStart/观赏模式已全部做完，穿透解封）
 !/src/main/resources/pvp/
-/src/main/resources/pvp/*
-!/src/main/resources/pvp/tool.json
+!/src/main/resources/pvp/**
 
 
 # 临时 commit message 文件（120批教训：勿入库）

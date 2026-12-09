@@ -1,0 +1,11 @@
+{
+  "block": true,
+  "tool": true,
+  "seed": null,
+  "item": true,
+  "kill": 5,
+  "air": false,
+  "msg": [
+    "此模板是默认模板，`/pvp join custom --default --start=true即可使用`"
+  ]
+}
