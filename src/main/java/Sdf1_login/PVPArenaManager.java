@@ -4770,12 +4770,6 @@ public class PVPArenaManager implements Listener {
         }
         World pvpWorld = Bukkit.getWorld(pvpWorldName);
 
-        // ★ 2026-12-09 修复：/pvp join 无参时若房间进行中则拒绝（模板房仅 quickstart 接管）
-        if (cfg == null && isArenaOccupied()) {
-            player.sendMessage("§c当前房间正在进行中，请等待结束后再加入（QuickStart 可创建新房）");
-            return;
-        }
-
         // ★ 多人保护：世界中仍有其他玩家在战斗 → 复用同一局，直接加入（不删除、不重建、不干预出生点）
         if (pvpWorld != null && !pvpWorld.getPlayers().isEmpty()) {
             plugin.getLogger().info("[PVP] PVP世界已有其他玩家在场，玩家 " + player.getName() + " 直接加入当前对局（不删除/不重建）");
@@ -4931,6 +4925,16 @@ public class PVPArenaManager implements Listener {
     public boolean isArenaOccupied() {
         World pvpWorld = Bukkit.getWorld(pvpWorldName);
         return pvpWorld != null && !pvpWorld.getPlayers().isEmpty();
+    }
+
+    /** ★ /pvp join 无参用：PVP 世界是否有观赏模式玩家在（有=观赛房进行中） */
+    public boolean isSpectatorRoomActive() {
+        World pvpWorld = Bukkit.getWorld(pvpWorldName);
+        if (pvpWorld == null || pvpWorld.getPlayers().isEmpty()) return false;
+        for (Player p : pvpWorld.getPlayers()) {
+            if (lookModePlayers.contains(p.getName())) return true;
+        }
+        return false;
     }
 
     /**

@@ -1263,6 +1263,41 @@ public class PVPManager implements Listener {
                     plugin.getPVPArenaManager().joinArena(p);
                     return true;
                 }
+                // ★ 2026-12-09 /pvp join --create → 无条件建房（不经过 CLI 菜单）
+                if (args.length >= 2) {
+                    String a1 = args[1].toLowerCase();
+                    while (a1.startsWith("--")) a1 = a1.substring(2);
+                    while (a1.startsWith("-")) a1 = a1.substring(1);
+                    if (a1.equals("create")) {
+                        plugin.getPVPArenaManager().joinArena(p);
+                        return true;
+                    }
+                }
+                // ★ 2026-12-09 /pvp join 无参：有观赛房 → CLI 提示选择；无观赛房 → 直接建房
+                if (args.length == 1) {
+                    boolean spectatorActive = plugin.getPVPArenaManager().isSpectatorRoomActive();
+                    if (spectatorActive) {
+                        p.sendMessage("§e§l当前有观赛房间进行中。");
+                        p.sendMessage("§7  §a/pvp join §f→ 创建新房去打PVP");
+                        p.sendMessage("§7  §b/pvp join --spectate §f→ 加入观赛一起欣赏风景");
+                        return true;
+                    }
+                    // 无观赛房 → 直接建普通房
+                    plugin.getPVPArenaManager().joinArena(p);
+                    return true;
+                }
+                // ★ /pvp join --spectate → 加入观赛房
+                if (args.length >= 2) {
+                    String a1s = args[1].toLowerCase();
+                    while (a1s.startsWith("--")) a1s = a1s.substring(2);
+                    while (a1s.startsWith("-")) a1s = a1s.substring(1);
+                    if (a1s.equals("spectate")) {
+                        Sdf1_login.PVPCustomModeManager.CustomConfig lookCfg = new Sdf1_login.PVPCustomModeManager.CustomConfig();
+                        lookCfg.look = true;
+                        plugin.getPVPArenaManager().joinArena(p, lookCfg);
+                        return true;
+                    }
+                }
                 plugin.getPVPArenaManager().joinArena(p);
                 return true;
             // ★ 第123批问题1：/pvp custom <set|reset|start> 顶层分发。
