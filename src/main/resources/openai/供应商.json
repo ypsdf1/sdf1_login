@@ -320,7 +320,8 @@
     "howtofix": {
       "url": "https://api.howtofix.id/v1",
       "说明": "注册需要梯子，每天签到赠送5$，注册送50$"
-    }
+    },
+    "subq": "https://api.subq.ai/v1"
   },
   "芯片厂商": {
     "nvidia": "https://integrate.api.nvidia.com/v1",
