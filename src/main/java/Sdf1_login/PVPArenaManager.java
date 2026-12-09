@@ -2672,7 +2672,15 @@ public class PVPArenaManager implements Listener {
         ItemStack hand = player.getInventory().getItemInMainHand();
         if (hand == null || hand.getType() != Material.TNT) return;
         ItemMeta m = hand.getItemMeta();
-        if (m == null || !m.hasDisplayName() || !m.getDisplayName().equals(POTATO_MINE_NAME)) return;
+        if (m == null) return;
+        // ★ 名字或 lore marker 任一匹配即可（防颜色码格式差异导致匹配失败）
+        String dn = m.getDisplayName();
+        boolean nameMatch = dn != null && (dn.equals(POTATO_MINE_NAME) || dn.contains("土豆雷"));
+        boolean loreMatch = m.getLore() != null && m.getLore().contains(PVP_ITEM_MARKER);
+        if (!nameMatch && !loreMatch) {
+            plugin.getLogger().info("[土豆雷] 手持TNT但名字/lore不匹配: name=" + dn + " lore=" + (m.getLore() != null ? m.getLore() : "null"));
+            return;
+        }
         Block clicked = event.getClickedBlock();
         if (clicked == null) return;
         // ★ TNT 下沉-1格（放在点击方块的下方）；下方非空气则退回点击位置
@@ -2720,18 +2728,22 @@ public class PVPArenaManager implements Listener {
         player.sendMessage("§6土豆雷已种植！20秒后布防");
     }
 
-    /** 土豆雷 — 布防期间被破坏 → 立即销毁（不掉落、不击杀） */
+    /** 土豆雷 — 孵化期可被破坏（拆除）；布防后被破坏 → 清理压力板+TNT（不掉落） */
     @EventHandler
     public void onPotatoMineBreak(BlockBreakEvent event) {
         Block block = event.getBlock();
         String key = mineKey(block);
         PotatoMineData data = potatoMines.get(key);
         if (data == null) return;
-        event.setCancelled(true); // 取消原版破坏（不掉落）
         potatoMines.remove(key);
         if (data.armTask != null) data.armTask.cancel();
-        block.setType(Material.AIR); // 手动销毁 TNT
-        if (data.plateBlock != null) data.plateBlock.setType(Material.AIR); // 清理压力板
+        if (data.armed) {
+            // ★ 布防后：取消原版破坏（不掉落TNT），手动清理 TNT + 压力板
+            event.setCancelled(true);
+            block.setType(Material.AIR);
+            if (data.plateBlock != null) data.plateBlock.setType(Material.AIR);
+        }
+        // ★ 孵化期：不取消事件，允许原版破坏（拆除=TNT掉落），仅清理数据
     }
 
     /** 土豆雷 — 踩压力板触发 → 下一tick瞬爆，击杀数=炸死人数 */
