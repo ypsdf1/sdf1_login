@@ -9837,6 +9837,7 @@ public class Main extends JavaPlugin
                 }
                 break;
             case "start": case "直接开始": break; // --start=true 免确认直开（入口已识别）
+            case "look": case "lk": case "观赏": cfg.look = parseFlagBool(val); break;
             case "type": case "房间类型":
                 cfg.roomType = val.equalsIgnoreCase("private") || val.equalsIgnoreCase("priv")
                         || val.equalsIgnoreCase("pre") || val.equalsIgnoreCase("私人")
@@ -10419,6 +10420,20 @@ public class Main extends JavaPlugin
                     return true;
                 }
                 p.sendMessage("§c用法: /pvp custom set <项> <值> | /pvp custom reset | /pvp custom start");
+                return true;
+            }
+
+            // ★ 2026-12-09 QuickStart：/pvp quikstart <模板名> → 从 pvp 目录 JSON 模板快速开局
+            if (args.length > 0 && args[0].equalsIgnoreCase("quikstart")
+                    && args.length >= 2) {
+                String tplName = dashStrip(args[1]);
+                PVPCustomModeManager.CustomConfig tplCfg = customModeManager.loadQuickStartTemplate(tplName);
+                if (tplCfg == null) {
+                    p.sendMessage("§c模板不存在: " + tplName + "（可用模板: tool.json, default.json, look.json）");
+                    return true;
+                }
+                p.sendMessage(Component.text("§a§lQuickStart: " + tplCfg.describe()));
+                pvPArenaManager.joinArena(p, tplCfg);
                 return true;
             }
 

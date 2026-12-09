@@ -43,7 +43,7 @@ public class PVPCustomModeManager {
 
     /** 配置项中文名（CLI 菜单展示用） */
     public static final String[] OPTION_NAMES = {
-            "强制装备", "道具开启", "击杀换装", "破坏放置方块", "盾牌模式", "徒手模式", "房间类型", "指定种子"
+            "强制装备", "道具开启", "击杀换装", "破坏放置方块", "盾牌模式", "徒手模式", "房间类型", "指定种子", "观赏模式"
     };
 
     /** 盾牌三态（第121批）：关=禁盾/自由=中间值(玩家自选装不装)/开=强制装盾 */
@@ -67,6 +67,8 @@ public class PVPCustomModeManager {
         public RoomType roomType = RoomType.PUBLIC;
         /** 2026-12-04 指定种子：null=随机（防背图现状）；非 null=固定种子（地形确定，适合练固定图/复现对局） */
         public Long seed = null;
+        /** ★ 2026-12-09 观赏模式：true=仅观赏地形，不得互掐（--look / -lk） */
+        public boolean look = false;
 
         public String describe() {
             // ★ 第120批：统一「是/否」用词，与 CLI 展示和按钮标签一致；盾牌改三态文案
@@ -77,7 +79,8 @@ public class PVPCustomModeManager {
                     + " 盾牌模式=" + shieldModeLabel()
                     + " 徒手模式=" + (bareHands ? "是" : "否")
                     + " 房间类型=" + roomTypeLabel()
-                    + " 种子=" + (seed == null ? "随机" : String.valueOf(seed));
+                    + " 种子=" + (seed == null ? "随机" : String.valueOf(seed))
+                    + " 观赏模式=" + (look ? "是" : "否");
         }
 
         /** 盾牌三态文案：关/自由/开 */
@@ -242,7 +245,7 @@ public class PVPCustomModeManager {
 
     /** 配置项命令键（/pvp custom set <键> <值> 用） */
     private static final String[] OPTION_KEYS = {
-            "force", "items", "kills", "build", "shield", "bare", "room", "seed"
+            "force", "items", "kills", "build", "shield", "bare", "room", "seed", "look"
     };
 
     /**
@@ -258,7 +261,7 @@ public class PVPCustomModeManager {
             if (sing.equals("card") || sing.equals("tool") || sing.equals("block") || sing.equals("bloack")
                     || sing.equals("air") || sing.equals("type") || sing.equals("seed") || sing.equals("item")
                     || sing.equals("kill") || sing.equals("force") || sing.equals("build") || sing.equals("shield")
-                    || sing.equals("bare") || sing.equals("room")) {
+                    || sing.equals("bare") || sing.equals("room") || sing.equals("look")) {
                 k = sing;
             }
         }
@@ -303,6 +306,8 @@ public class PVPCustomModeManager {
                 try { cfg.seed = Long.parseLong(val); return true; }
                 catch (NumberFormatException e) { return false; }
             }
+            case "look": case "lk": case "观赏":
+                cfg.look = parseBoolStatic(val); return true;
             default: return false;
         }
     }
@@ -319,6 +324,7 @@ public class PVPCustomModeManager {
             case "shield": case "card": return "盾牌模式";
             case "bare": case "air": return "徒手模式";
             case "room": case "type": return "房间类型";
+            case "look": case "lk": return "观赏模式";
             case "seed": return "指定种子";
             default: return key;
         }
@@ -558,6 +564,7 @@ public class PVPCustomModeManager {
             case 5: return cfg.bareHands ? "是" : "否";
             case 6: return cfg.roomTypeLabel();
             case 7: return cfg.seed == null ? "随机" : String.valueOf(cfg.seed);
+            case 8: return cfg.look ? "是" : "否";
             default: return "?";
         }
     }
@@ -566,6 +573,39 @@ public class PVPCustomModeManager {
     public CustomConfig getConfig(String playerName) {
         CustomConfig c = configs.get(playerName);
         return c != null ? c : new CustomConfig();
+    }
+
+    /** ★ 2026-12-09 QuickStart：从 pvp 目录 JSON 模板加载配置快速开局 */
+    public CustomConfig loadQuickStartTemplate(String tplName) {
+        try {
+            java.io.File tplFile = new java.io.File(plugin.getDataFolder(), "pvp" + java.io.File.separator + tplName + ".json");
+            if (!tplFile.exists()) return null;
+            String content = new String(java.nio.file.Files.readAllBytes(tplFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(content).getAsJsonObject();
+            CustomConfig cfg = new CustomConfig();
+            if (obj.has("强制装备")) cfg.forceEquip = obj.get("强制装备").getAsBoolean();
+            if (obj.has("道具开启")) cfg.itemsOn = obj.get("道具开启").getAsBoolean();
+            if (obj.has("击杀换装")) cfg.killsToSwap = obj.get("击杀换装").getAsInt();
+            if (obj.has("破坏放置方块")) cfg.blockBreakPlace = obj.get("破坏放置方块").getAsBoolean();
+            if (obj.has("徒手模式")) cfg.bareHands = obj.get("徒手模式").getAsBoolean();
+            if (obj.has("观赏模式")) cfg.look = obj.get("观赏模式").getAsBoolean();
+            if (obj.has("指定种子")) {
+                try { cfg.seed = obj.get("指定种子").getAsLong(); } catch (Exception ignored) {}
+            }
+            if (obj.has("盾牌模式")) {
+                String sv = obj.get("盾牌模式").getAsString();
+                if ("开".equals(sv)) cfg.shieldMode = ShieldMode.ON;
+                else if ("自由".equals(sv)) cfg.shieldMode = ShieldMode.FREE;
+                else cfg.shieldMode = ShieldMode.OFF;
+            }
+            if (obj.has("房间类型")) {
+                String rv = obj.get("房间类型").getAsString();
+                cfg.roomType = ("私人".equals(rv) || "private".equalsIgnoreCase(rv)) ? RoomType.PRIVATE : RoomType.PUBLIC;
+            }
+            return cfg;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** 是否有进行中的配置流程 */

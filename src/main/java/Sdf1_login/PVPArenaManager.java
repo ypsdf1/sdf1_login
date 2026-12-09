@@ -36,6 +36,7 @@ import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 
@@ -184,6 +185,7 @@ public class PVPArenaManager implements Listener {
     private static final String HEAL_POTION_NAME = "§a§l治疗球";
     private static final String TOTEM_NAME = "§d§l保命符";
     private static final String TELEPORT_SCROLL_NAME = "§5§l传送卷轴";
+    private static final String POTATO_MINE_NAME = "§6§l土豆雷";
 
     // ★ 新增道具已发放追踪（防重复发放）
     private final Set<String> givenExplosiveBow = ConcurrentHashMap.newKeySet();
@@ -193,8 +195,21 @@ public class PVPArenaManager implements Listener {
     private final Set<String> givenHealPotion = ConcurrentHashMap.newKeySet();
     private final Set<String> givenTotem = ConcurrentHashMap.newKeySet();
     private final Set<String> givenTeleportScroll = ConcurrentHashMap.newKeySet();
+    private final Set<String> givenPotatoMine = ConcurrentHashMap.newKeySet();
     // ★ 保命符激活状态（玩家名 -> true 表示已激活，免死一次后移除）
     private final Set<String> totemActive = ConcurrentHashMap.newKeySet();
+    // ★ 2026-12-09 观赏模式：look=true 的玩家不得互掐
+    private final Set<String> lookModePlayers = ConcurrentHashMap.newKeySet();
+    // ★ 土豆雷追踪：mineKey(world:x:y:z) -> MineData{owner, armed, taskId}
+    private final Map<String, PotatoMineData> potatoMines = new ConcurrentHashMap<>();
+
+    // ★ 土豆雷数据
+    private static class PotatoMineData {
+        String owner;       // 种植者名
+        boolean armed;      // 是否已布防（20秒后）
+        BukkitTask armTask; // 布防定时任务
+        PotatoMineData(String owner) { this.owner = owner; }
+    }
 
     // ★ PVP 武器配置（tool.json 驱动）—— 每个武器的启用/连杀/目标
     private static class ToolConfig {
@@ -1458,7 +1473,11 @@ public class PVPArenaManager implements Listener {
             givenHealPotion.removeAll(roomPlayers);
             givenTotem.removeAll(roomPlayers);
             givenTeleportScroll.removeAll(roomPlayers);
+            givenPotatoMine.removeAll(roomPlayers);
+            lookModePlayers.removeAll(roomPlayers);
         }
+        // ★ 土豆雷：世界销毁时清理所有残留雷
+        potatoMines.clear();
 
         // 兜底：把仍在世界内的玩家送回主世界。
         // ★ 若取到的落点本身还在本世界内（复活点被锁在竞技场），必须强制改用主世界出生点，
@@ -1790,6 +1809,12 @@ public class PVPArenaManager implements Listener {
 
         // 标记进入PVP世界
         inPVPArena.add(playerName);
+        // ★ 2026-12-09 观赏模式：cfg.look=true → 加入观赏模式集合（不得互掐）
+        PVPCustomModeManager.CustomConfig joinCfg = customCfg.get(playerName);
+        if (joinCfg != null && joinCfg.look) {
+            lookModePlayers.add(playerName);
+            player.sendMessage("§b§l[PVP] §f你已进入观赏模式——仅观赏地形，不得互掐");
+        }
         // ★ 第124批续7：加入竞技场那一刻立即读成就进场快照（公开/私人房都走这里）。
         //   此刻背包未清、玩家未穿插件装备，obtain_armor 等装备成就不可能 done，
         //   快照收录的 done=true 才是「加入竞技场之前真正手打过的成就」。
@@ -2612,6 +2637,105 @@ public class PVPArenaManager implements Listener {
             player.getInventory().setItemInMainHand(rest);
         } else {
             player.getInventory().setItemInMainHand(null);
+        }
+    }
+
+    // ========== 土豆雷事件处理 ==========
+
+    /** 土豆雷 — 右键地面种植 */
+    @EventHandler
+    public void onPotatoMinePlace(PlayerInteractEvent event) {
+        if (event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        Player player = event.getPlayer();
+        if (!inPVPArena.contains(player.getName())) return;
+        ItemStack hand = player.getInventory().getItemInMainHand();
+        if (hand == null || hand.getType() != Material.TNT) return;
+        ItemMeta m = hand.getItemMeta();
+        if (m == null || !m.hasDisplayName() || !m.getDisplayName().equals(POTATO_MINE_NAME)) return;
+        event.setCancelled(true);
+        // 种植在脚下方块
+        Block target = event.getClickedBlock();
+        if (target == null) return;
+        // 不能种在已有方块上（必须是空气）
+        if (!target.getType().isAir()) return;
+        String key = mineKey(target);
+        if (potatoMines.containsKey(key)) return; // 已有雷
+        // 放置 TNT 方块（视觉标记，不引爆）
+        target.setType(Material.TNT);
+        PotatoMineData data = new PotatoMineData(player.getName());
+        potatoMines.put(key, data);
+        // 20秒布防
+        data.armTask = Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            data.armed = true;
+            target.getWorld().spawnParticle(Particle.CRIT, target.getLocation().add(0.5, 0.5, 0.5), 10, 0.3, 0.3, 0.3, 0.05);
+        }, 20 * 20);
+        // 消耗1个
+        int amount = hand.getAmount();
+        if (amount > 1) {
+            ItemStack rest = hand.clone();
+            rest.setAmount(amount - 1);
+            player.getInventory().setItemInMainHand(rest);
+        } else {
+            player.getInventory().setItemInMainHand(null);
+        }
+        player.sendMessage("§6土豆雷已种植！20秒后布防");
+    }
+
+    /** 土豆雷 — 布防期间被破坏 → 立即销毁（不掉落、不击杀） */
+    @EventHandler
+    public void onPotatoMineBreak(BlockBreakEvent event) {
+        Block block = event.getBlock();
+        String key = mineKey(block);
+        PotatoMineData data = potatoMines.get(key);
+        if (data == null) return;
+        event.setCancelled(true); // 取消原版破坏（不掉落）
+        potatoMines.remove(key);
+        if (data.armTask != null) data.armTask.cancel();
+        block.setType(Material.AIR); // 手动销毁
+    }
+
+    /** 土豆雷 — 玩家踩中已布防雷 → 即死 + 种植者+1击杀 */
+    @EventHandler
+    public void onPotatoMineTrigger(PlayerMoveEvent event) {
+        if (event.getTo() == null) return;
+        Player player = event.getPlayer();
+        if (!inPVPArena.contains(player.getName())) return;
+        Block feet = event.getTo().getWorld().getBlockAt(event.getTo().getBlockX(), event.getTo().getBlockY(), event.getTo().getBlockZ());
+        String key = mineKey(feet);
+        PotatoMineData data = potatoMines.get(key);
+        if (data == null || !data.armed) return;
+        if (player.getName().equals(data.owner)) return; // 种植者免疫
+        // 爆炸击杀
+        Location loc = feet.getLocation().add(0.5, 0.5, 0.5);
+        feet.getWorld().createExplosion(loc, 4.0f, false, false);
+        player.setHealth(0); // 即死
+        // 种植者+1击杀
+        boolean inPrivate = isPrivateRoomWorld(player.getWorld().getName());
+        if (inPrivate) {
+            privateKills.put(data.owner, privateKills.getOrDefault(data.owner, 0) + 1);
+        } else {
+            pvpKills.put(data.owner, pvpKills.getOrDefault(data.owner, 0) + 1);
+        }
+        // 销毁雷
+        potatoMines.remove(key);
+        feet.setType(Material.AIR);
+        player.sendMessage("§c§l你踩中了土豆雷！");
+        if (data.armTask != null) data.armTask.cancel();
+    }
+
+    private String mineKey(Block block) {
+        return block.getWorld().getName() + ":" + block.getX() + ":" + block.getY() + ":" + block.getZ();
+    }
+
+    // ========== 观赏模式伤害取消 ==========
+
+    /** 观赏模式 — 玩家间伤害全部取消（不得互掐） */
+    @EventHandler
+    public void onLookModeDamage(EntityDamageByEntityEvent event) {
+        if (!(event.getEntity() instanceof Player victim)) return;
+        if (!(event.getDamager() instanceof Player damager)) return;
+        if (lookModePlayers.contains(victim.getName()) || lookModePlayers.contains(damager.getName())) {
+            event.setCancelled(true);
         }
     }
 
@@ -3891,6 +4015,17 @@ public class PVPArenaManager implements Listener {
         return scroll;
     }
 
+    private ItemStack makePotatoMine() {
+        ItemStack mine = new ItemStack(Material.TNT);
+        ItemMeta m = mine.getItemMeta();
+        if (m != null) {
+            m.setDisplayName(POTATO_MINE_NAME);
+            m.setLore(Arrays.asList("§7右键地面种植，20秒后布防", "§7踩中者即死(种植者免疫)", "§7连续击杀5次获得", PVP_ITEM_MARKER));
+            mine.setItemMeta(m);
+        }
+        return mine;
+    }
+
     // ========== 新增道具识别 ==========
 
     private boolean isCustomBow(ItemStack item, String bowName) {
@@ -3912,6 +4047,7 @@ public class PVPArenaManager implements Listener {
             case "治疗球":   return givenHealPotion;
             case "传送卷轴": return givenTeleportScroll;
             case "保命符":   return givenTotem;
+            case "土豆雷":   return givenPotatoMine;
             default:        return null;
         }
     }
@@ -3926,6 +4062,7 @@ public class PVPArenaManager implements Listener {
             case "治疗球":   return makeHealPotion();
             case "传送卷轴": return makeTeleportScroll();
             case "保命符":   return makeTotem();
+            case "土豆雷":   return makePotatoMine();
             default:        return null;
         }
     }
@@ -3940,6 +4077,7 @@ public class PVPArenaManager implements Listener {
             case "治疗球":   return "§a治疗球§7(自我恢复)";
             case "传送卷轴": return "§5传送卷轴§7(9×9随机传送)";
             case "保命符":   return "§d保命符§7(免除一次致命伤害)";
+            case "土豆雷":   return "§6土豆雷§7(种植20秒后布防,踩中即死)";
             default:        return weaponName;
         }
     }
