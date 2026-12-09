@@ -137,6 +137,11 @@ public class IpApiManager {
         EN2CN.put("Holdings", "");
         EN2CN.put("China Mobile Communications", "");
         EN2CN.put("China Telecom Corporation", "");
+        // ★ 2026-12-09 补漏：骨干网名/公司后缀变体
+        EN2CN.put("China169", "");     // 联通骨干网 ASN 名
+        EN2CN.put("Backbone", "");     // 骨干网
+        EN2CN.put("Co.,Ltd", "");     // 公司后缀（无空格连写）
+        EN2CN.put("Chinanet", "电信"); // 电信骨干网名→电信
     }
 
     /** 英文地名翻译为中文（逐词替换，未命中保留原文） */
