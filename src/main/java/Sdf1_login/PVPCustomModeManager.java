@@ -6,7 +6,9 @@ import net.kyori.adventure.text.event.HoverEvent;
 import org.bukkit.entity.Player;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * PVP 自定义模式管理器（pvp.md 第一关，2026-11-10）
@@ -593,6 +595,51 @@ public class PVPCustomModeManager {
         return c != null ? c : new CustomConfig();
     }
 
+    /** ★ QuickStart 合法模板键（中文+英文），用于校验文件是否为QuickStart模板 */
+    private static final Set<String> QUICKSTART_KEYS = new HashSet<>(java.util.Arrays.asList(
+            "强制装备", "道具开启", "激励道具", "击杀换装", "破坏放置方块", "方块",
+            "徒手模式", "观赏模式", "指定种子", "种子", "盾牌模式", "房间类型", "指定武器",
+            "force", "block", "tool", "item", "kill", "air", "look", "seed"
+    ));
+
+    /** ★ 校验：解析后的JsonObject是否至少含一个QuickStart合法键（排除tool.json等非模板文件） */
+    public boolean isValidQuickStartJson(com.google.gson.JsonObject obj) {
+        if (obj == null || obj.isEmpty()) return false;
+        for (String k : obj.keySet()) {
+            if (QUICKSTART_KEYS.contains(k)) return true;
+        }
+        return false;
+    }
+
+    /** ★ 校验：文件是否为合法QuickStart模板（解析.json/.md内联JSON/.md表格后检查键） */
+    public boolean isValidQuickStartTemplate(java.io.File file) {
+        if (file == null || !file.exists() || file.length() == 0) return false;
+        try {
+            String name = file.getName().toLowerCase();
+            if (name.endsWith(".json")) {
+                String text = new String(java.nio.file.Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                return isValidQuickStartJson(com.google.gson.JsonParser.parseString(text).getAsJsonObject());
+            }
+            if (name.endsWith(".md")) {
+                String md = new String(java.nio.file.Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                // 内联JSON
+                int s = md.indexOf("```json");
+                if (s >= 0) {
+                    s = md.indexOf('\n', s);
+                    int e = md.indexOf("```", s + 1);
+                    if (s >= 0 && e > s) {
+                        String mdJson = md.substring(s + 1, e).trim();
+                        if (isValidQuickStartJson(com.google.gson.JsonParser.parseString(mdJson).getAsJsonObject())) return true;
+                    }
+                }
+                // md表格
+                com.google.gson.JsonObject table = parseMdTable(md);
+                if (table != null && isValidQuickStartJson(table)) return true;
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
     /** ★ QuickStart：从 pvp 目录模板加载配置（支持 .json / .md 内联JSON / .md表格） */
     public CustomConfig loadQuickStartTemplate(String tplName) {
         try {
@@ -646,6 +693,11 @@ public class PVPCustomModeManager {
             }
             if (best == null) {
                 plugin.getLogger().warning("[QuickStart] 模板 " + tplName + " 不存在");
+                return null;
+            }
+            // ★ 校验：best含QuickStart合法键才算合法模板（排除tool.json等非模板文件）
+            if (!isValidQuickStartJson(best.getKey())) {
+                plugin.getLogger().warning("[QuickStart] 模板 " + tplName + " 格式不合法（不含QuickStart配置键），已拒绝");
                 return null;
             }
             plugin.getLogger().info("[QuickStart] 模板 " + tplName + " 选用 " + best.getValue() + "（" + bestScore + " 键）");

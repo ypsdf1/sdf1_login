@@ -9885,7 +9885,7 @@ public class Main extends JavaPlugin
         return filterTab(plain, typed);
     }
 
-    /** ★ 2026-12-10 动态扫描 pvp 目录，返回合法模板名（.md/.json 且非空文件） */
+    /** ★ 2026-12-10 动态扫描 pvp 目录，返回合法QuickStart模板名（校验含QuickStart配置键） */
     private List<String> scanQuickStartTemplates() {
         List<String> names = new ArrayList<>();
         File pvpDir = new File(getDataFolder(), "pvp");
@@ -9893,15 +9893,18 @@ public class Main extends JavaPlugin
         File[] files = pvpDir.listFiles((dir, name) -> {
             if (name.endsWith(".md") || name.endsWith(".json")) {
                 File f = new File(dir, name);
-                return f.length() > 0; // 非空才算合法模板
+                return f.length() > 0; // 非空
             }
             return false;
         });
         if (files != null) {
             for (File f : files) {
-                String base = f.getName();
-                int dot = base.lastIndexOf('.');
-                if (dot > 0) names.add(base.substring(0, dot));
+                // ★ 校验：文件必须是合法QuickStart模板（含QuickStart配置键），排除tool.json等非模板
+                if (customModeManager.isValidQuickStartTemplate(f)) {
+                    String base = f.getName();
+                    int dot = base.lastIndexOf('.');
+                    if (dot > 0) names.add(base.substring(0, dot));
+                }
             }
         }
         Collections.sort(names);
