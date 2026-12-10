@@ -72,6 +72,20 @@ public class PVPCustomModeManager {
 
         public String describe() {
             // ★ 第120批：统一「是/否」用词，与 CLI 展示和按钮标签一致；盾牌改三态文案
+            // ★ 种子码不向玩家显示（防背图），只显示"随机"或"指定"
+            return "强制装备=" + (forceEquip ? "是" : "否")
+                    + " 道具开启=" + (itemsOn ? "是" : "否")
+                    + " 击杀换装=" + killsToSwap
+                    + " 破坏放置方块=" + (blockBreakPlace ? "是" : "否")
+                    + " 盾牌模式=" + shieldModeLabel()
+                    + " 徒手模式=" + (bareHands ? "是" : "否")
+                    + " 房间类型=" + roomTypeLabel()
+                    + " 种子=" + (seed == null ? "随机" : "指定")
+                    + " 观赏模式=" + (look ? "是" : "否");
+        }
+
+        /** 控制台日志用：显示真实种子码 */
+        public String describeForLog() {
             return "强制装备=" + (forceEquip ? "是" : "否")
                     + " 道具开启=" + (itemsOn ? "是" : "否")
                     + " 击杀换装=" + killsToSwap

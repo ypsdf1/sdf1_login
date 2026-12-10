@@ -898,10 +898,13 @@ public class PVPArenaManager implements Listener {
         //   tick 速率非恒定时扫描间隔漂移。统一墙钟口径：轮询 20 tick（20tps 时 1 秒），
         //   到点判定 elapsed >= 1000ms 才真正扫描，tick 快慢不干涉「1 秒 1 次」。
         final long[] lastSweepMs = {0L};
+        final int[] sweepCount = {0};
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             long now = System.currentTimeMillis();
             if (now - lastSweepMs[0] < 1000L) return; // 未到 1 秒
             lastSweepMs[0] = now;
+            sweepCount[0]++;
+            int removed = 0;
             try {
                 // ★ 12-04 修复：和平清理覆盖【所有 PVP 世界】（公共竞技场 pvp_arena* +
                 //   私人房 pvp_private_*）——此前只扫 pvpWorldName（公共竞技场），
@@ -915,6 +918,7 @@ public class PVPArenaManager implements Listener {
                             if (shouldRemoveForPeaceful(w, ent)) {
                                 ent.remove();
                                 pvpNeutralHitPending.remove(ent); // 问题①：清掉标记，避免残留
+                                removed++;
                             }
                         }
                     }
@@ -922,6 +926,10 @@ public class PVPArenaManager implements Listener {
             } catch (Throwable t) {
                 // ★ 静默原则：成功不吭声，失败才张嘴说哪里出了问题
                 plugin.getLogger().severe("[PVP和平] 扫描剔除失败: " + t);
+            }
+            // ★ 每10次扫描(10秒)打印一次统计
+            if (sweepCount[0] % 10 == 0) {
+                plugin.getLogger().info("[PVP和平] 第" + sweepCount[0] + "次扫描 移除敌对生物=" + removed);
             }
             // ★ 再续11g：purge 失效标记（实体死亡后 isDead=true），防止 Set 无限增长
             Iterator<Entity> it = pvpNeutralHitPending.iterator();
@@ -4883,7 +4891,7 @@ public class PVPArenaManager implements Listener {
             customModeOwner = null;
             customCfg.put(player.getName(), cfg);
             plugin.getLogger().info("[PVP] 自定义模式加入: " + player.getName()
-                    + " 配置=" + cfg.describe());
+                    + " 配置=" + cfg.describeForLog());
             // ★ 第121批续：房主认定前移——带自定义配置加入的人即本局开局房主（拥有选装权限）。
             //   原先在 finalizeJoin 里认定，若非房主先开了 GUI 会因 customModeOwner==null
             //   导致 isFirst=false、lockedEnchant 未初始化 → NPE。前移后房主一定先于其他玩家定 lock。
@@ -4913,7 +4921,7 @@ public class PVPArenaManager implements Listener {
             customCfg.put(player.getName(), def);
             customModeOwner = player.getName();
             plugin.getLogger().info("[PVP] 默认模式开局房主(无参join): " + player.getName()
-                    + " 配置=" + def.describe());
+                    + " 配置=" + def.describeForLog());
         }
         World pvpWorld = Bukkit.getWorld(pvpWorldName);
 
@@ -5917,7 +5925,7 @@ public class PVPArenaManager implements Listener {
             owner.sendMessage("§a§l[PVP房间] 房间 " + room.code + " 配置已更新: " + room.cfg.describe());
         }
         plugin.getLogger().info("[PVP房间] " + owner.getName() + " 合并配置到房间 " + room.code
-                + ": " + room.cfg.describe());
+                + ": " + room.cfg.describeForLog());
     }
 
     /**
@@ -6251,7 +6259,7 @@ public class PVPArenaManager implements Listener {
             for (String m : room.members) customCfg.put(m, cfg);
             p.sendMessage("§a§l[PVP房间] 房间 " + room.code + " 配置已更新");
             plugin.getLogger().info("[PVP房间] " + p.getName() + " 编辑房间 " + room.code
-                    + " 配置: " + cfg.describe());
+                    + " 配置: " + cfg.describeForLog());
         }
     }
 
@@ -6513,7 +6521,7 @@ public class PVPArenaManager implements Listener {
             if (customModeOwner == null) {
                 customModeOwner = name;
             }
-            plugin.getLogger().info("[PVP私人陪练] " + name + " 自定义配置: " + cfg.describe());
+            plugin.getLogger().info("[PVP私人陪练] " + name + " 自定义配置: " + cfg.describeForLog());
         } else {
             PVPCustomModeManager.CustomConfig def = new PVPCustomModeManager.CustomConfig();
             def.forceEquip = true;
@@ -6523,7 +6531,7 @@ public class PVPArenaManager implements Listener {
                 customModeOwner = name;
             }
             plugin.getLogger().info("[PVP私人陪练] " + name + " 默认模式开局房主(密码房): "
-                    + "配置=" + def.describe());
+                    + "配置=" + def.describeForLog());
         }
         // 生成3位数字房码（避免与既有房码冲突）
         String code;
