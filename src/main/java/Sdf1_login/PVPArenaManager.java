@@ -369,7 +369,7 @@ public class PVPArenaManager implements Listener {
         Bukkit.getScheduler().runTaskTimer(plugin, this::defusePrimedTNT, 1L, 1L);
     }
 
-    /** 土豆雷拆弹：移除靠近土豆雷TNT方块的PrimedTNT实体 */
+    /** 土豆雷拆弹：每tick检查靠近土豆雷的爆炸实体（火球/TNT等） */
     private void defusePrimedTNT() {
         for (PotatoMineData d : potatoMines.values()) {
             if (!d.armed) continue;
@@ -377,7 +377,7 @@ public class PVPArenaManager implements Listener {
             if (world == null) continue;
             for (Entity e : world.getEntitiesByClass(org.bukkit.entity.TNTPrimed.class)) {
                 if (e.getLocation().distance(d.tntLoc) < 2.0) {
-                    plugin.getLogger().info("[土豆雷] 拆弹! 移除PrimedTNT owner=" + d.owner
+                    plugin.getLogger().info("[土豆雷] 拆弹! 移除TNTPrimed owner=" + d.owner
                         + " tntLoc@" + d.tntLoc.getBlockX() + "," + d.tntLoc.getBlockY() + "," + d.tntLoc.getBlockZ());
                     e.remove();
                 }
@@ -2827,18 +2827,16 @@ public class PVPArenaManager implements Listener {
         }
     }
 
-    /** 土豆雷 — 取消PrimedTNT靠近土豆雷的爆炸（红石点燃后兜底） */
+    /** 土豆雷 — 取消任何实体靠近土豆雷的爆炸（火球/TNT/苦力怕等） */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onPotatoMineEntityExplode(EntityExplodeEvent event) {
-        if (!(event.getEntity() instanceof org.bukkit.entity.TNTPrimed)) return;
-        org.bukkit.entity.TNTPrimed tnt = (org.bukkit.entity.TNTPrimed) event.getEntity();
         for (PotatoMineData d : potatoMines.values()) {
             if (!d.armed) continue;
-            if (tnt.getLocation().distance(d.tntLoc) < 3.0) {
+            if (event.getEntity().getLocation().distance(d.tntLoc) < 4.0) {
                 event.setCancelled(true);
-                tnt.remove();
-                plugin.getLogger().info("[土豆雷] 取消PrimedTNT爆炸 owner=" + d.owner
-                    + " tntLoc@" + d.tntLoc.getBlockX() + "," + d.tntLoc.getBlockY() + "," + d.tntLoc.getBlockZ());
+                event.getEntity().remove();
+                plugin.getLogger().info("[土豆雷] 取消实体爆炸 entity=" + event.getEntity().getType().name()
+                    + " owner=" + d.owner + " tntLoc@" + d.tntLoc.getBlockX() + "," + d.tntLoc.getBlockY() + "," + d.tntLoc.getBlockZ());
                 return;
             }
         }
