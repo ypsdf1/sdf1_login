@@ -369,7 +369,7 @@ public class PVPArenaManager implements Listener {
         Bukkit.getScheduler().runTaskTimer(plugin, this::defusePrimedTNT, 1L, 1L);
     }
 
-    /** 土豆雷拆弹：每tick检查靠近土豆雷的爆炸实体（火球/TNT等） */
+    /** 土豆雷拆弹：每tick检查靠近土豆雷的TNTPrimed实体，移除后恢复TNT方块 */
     private void defusePrimedTNT() {
         for (PotatoMineData d : potatoMines.values()) {
             if (!d.armed) continue;
@@ -377,9 +377,10 @@ public class PVPArenaManager implements Listener {
             if (world == null) continue;
             for (Entity e : world.getEntitiesByClass(org.bukkit.entity.TNTPrimed.class)) {
                 if (e.getLocation().distance(d.tntLoc) < 2.0) {
-                    plugin.getLogger().info("[土豆雷] 拆弹! 移除TNTPrimed owner=" + d.owner
+                    plugin.getLogger().info("[土豆雷] 拆弹! 移除TNTPrimed+恢复TNT方块 owner=" + d.owner
                         + " tntLoc@" + d.tntLoc.getBlockX() + "," + d.tntLoc.getBlockY() + "," + d.tntLoc.getBlockZ());
                     e.remove();
+                    d.tntLoc.getBlock().setType(Material.TNT);
                 }
             }
         }
@@ -2850,7 +2851,9 @@ public class PVPArenaManager implements Listener {
             if (event.getEntity().getLocation().distance(d.tntLoc) < 4.0) {
                 event.setCancelled(true);
                 event.getEntity().remove();
-                plugin.getLogger().info("[土豆雷] 取消实体爆炸 entity=" + event.getEntity().getType().name()
+                // ★ 恢复TNT方块（红石引燃消耗了TNT方块，拆弹后要恢复诱饵）
+                d.tntLoc.getBlock().setType(Material.TNT);
+                plugin.getLogger().info("[土豆雷] 取消实体爆炸+恢复TNT entity=" + event.getEntity().getType().name()
                     + " owner=" + d.owner + " tntLoc@" + d.tntLoc.getBlockX() + "," + d.tntLoc.getBlockY() + "," + d.tntLoc.getBlockZ());
                 return;
             }
