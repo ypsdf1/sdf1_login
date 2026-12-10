@@ -206,14 +206,15 @@ public class PVPArenaManager implements Listener {
 
     // ★ 土豆雷数据
     private static class PotatoMineData {
-        String owner;       // 种植者名
+        UUID ownerUuid;     // 种植者UUID（免疫判定用UUID更可靠）
+        String owner;       // 种植者名（日志用）
         boolean armed;      // 是否已布防（20秒后）
         BukkitTask armTask; // 布防墙钟轮询任务
         long armTime;       // 布防墙钟时间戳（毫秒）
         Location tntLoc;    // TNT方块坐标（布防后TNT方块被移除，用坐标定位爆炸中心）
         Block plateBlock;   // 压力板方块（TNT 上方）
         Material originalBlock; // ★ 放置时记录的原始方块，爆炸后恢复
-        PotatoMineData(String owner) { this.owner = owner; }
+        PotatoMineData(UUID ownerUuid, String owner) { this.ownerUuid = ownerUuid; this.owner = owner; }
     }
 
     // ★ PVP 武器配置（tool.json 驱动）—— 每个武器的启用/连杀/目标
@@ -2696,8 +2697,8 @@ public class PVPArenaManager implements Listener {
         if (!nameMatch && !loreMatch) return;
         Block clicked = event.getClickedBlock();
         if (clicked == null) return;
-        // ★ TNT 下沉-1格（放在点击方块的下方），无论原方块是什么都直接放
-        Location tntLoc = clicked.getLocation().subtract(0, 1, 0);
+        // ★ TNT 放在点击方块位置（不额外下沉）
+        Location tntLoc = clicked.getLocation();
         Block tntBlock = tntLoc.getBlock();
         final Block finalTntBlock = tntBlock;
         String key = mineKey(tntBlock);
@@ -2708,7 +2709,7 @@ public class PVPArenaManager implements Listener {
         Material originalBlockType = tntBlock.getType();
         // 放置 TNT 方块（视觉标记，不引爆）
         tntBlock.setType(Material.TNT);
-        PotatoMineData data = new PotatoMineData(player.getName());
+        PotatoMineData data = new PotatoMineData(player.getUniqueId(), player.getName());
         data.tntLoc = tntLoc.clone(); // ★ 存储TNT坐标（布防后TNT方块被移除，用坐标定位爆炸）
         data.originalBlock = originalBlockType;
         data.armTime = System.currentTimeMillis() + 20_000; // ★ 墙钟：20秒后布防
@@ -2798,28 +2799,8 @@ public class PVPArenaManager implements Listener {
         for (PotatoMineData d : potatoMines.values()) {
             if (d.plateBlock != null && d.plateBlock.equals(feet)) { data = d; break; }
         }
-        // ★ 诊断日志：只在PVP世界打印
-        if (data == null) {
-            // 检查是否踩到了压力板但没匹配上（坐标偏差？）
-            for (PotatoMineData d : potatoMines.values()) {
-                if (d.plateBlock != null && d.plateBlock.getType() == Material.STONE_PRESSURE_PLATE) {
-                    plugin.getLogger().info("[土豆雷] 玩家=" + player.getName()
-                        + " 脚下方块=" + feet.getType() + "@" + feet.getX() + "," + feet.getY() + "," + feet.getZ()
-                        + " 压力板@" + d.plateBlock.getX() + "," + d.plateBlock.getY() + "," + d.plateBlock.getZ()
-                        + " armed=" + d.armed);
-                    break;
-                }
-            }
-            return;
-        }
-        if (!data.armed) {
-            plugin.getLogger().info("[土豆雷] 玩家=" + player.getName() + " 踩到未布防的雷 armed=false");
-            return;
-        }
-        if (player.getName().equals(data.owner)) {
-            plugin.getLogger().info("[土豆雷] 玩家=" + player.getName() + " 是种植者，免疫触发");
-            return;
-        }
+        if (data == null || !data.armed) return;
+        if (player.getUniqueId().equals(data.ownerUuid)) return; // 种植者免疫（UUID判定）
         // ★ 立即清理压力板+移除数据（防止其他人同tick再踩触发重复爆炸）
         String key = mineKey(data.tntLoc.getBlock());
         potatoMines.remove(key);
