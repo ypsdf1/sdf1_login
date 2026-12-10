@@ -360,6 +360,29 @@ public class PVPArenaManager implements Listener {
         // ★ 插件语义"和平模式"：剔除 PVP 世界玩家周边的敌对生物（墙钟 1 秒 1 次），
         //   代替原生 Difficulty.PEACEFUL（原生和平会强制回血+不消耗饱食度，杀敌困难）。
         startPeacefulMobCleanupTask();
+
+        // ★ 土豆雷巡检：每5秒检查所有雷的TNT方块是否还在（防静默消失）
+        Bukkit.getScheduler().runTaskTimer(plugin, this::inspectPotatoMines, 100L, 100L);
+    }
+
+    /** 土豆雷巡检：检查TNT方块是否还在 */
+    private void inspectPotatoMines() {
+        for (java.util.Iterator<PotatoMineData> it = potatoMines.values().iterator(); it.hasNext(); ) {
+            PotatoMineData d = it.next();
+            Block tntBlock = d.tntLoc.getBlock();
+            if (tntBlock.getType() != Material.TNT && !d.armed) {
+                // TNT方块消失但未布防——异常
+                plugin.getLogger().info("[土豆雷] 巡检发现TNT方块消失(未布防) owner=" + d.owner
+                    + " tntLoc@" + d.tntLoc.getBlockX() + "," + d.tntLoc.getBlockY() + "," + d.tntLoc.getBlockZ()
+                    + " 当前方块=" + tntBlock.getType());
+                it.remove();
+                if (d.armTask != null) d.armTask.cancel();
+                if (d.plateBlock != null) d.plateBlock.setType(Material.AIR);
+                tntBlock.setType(d.originalBlock);
+            } else if (tntBlock.getType() != Material.TNT && d.armed) {
+                // 布防后TNT已移除是正常的
+            }
+        }
     }
 
     /**
@@ -2666,23 +2689,22 @@ public class PVPArenaManager implements Listener {
 
     // ========== 土豆雷事件处理 ==========
 
-    /** 土豆雷 — 右键地面种植（TNT 下沉-1格，20秒后上方放压力板） */
+    /** 土豆雷 — 右键地面种植（TNT 放在点击方块位置，20秒后上方放压力板） */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = false)
     public void onPotatoMinePlace(PlayerInteractEvent event) {
         Player player = event.getPlayer();
         String pName = player.getName();
-        // ★ 不在PVP世界 → 静默退出（不刷屏）
         if (!inPVPArena.contains(pName)) return;
         if (event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
         ItemStack hand = player.getInventory().getItemInMainHand();
-        // ★ 拦截打火石/火焰弹等点燃土豆雷 TNT（Paper 26.x BlockIgniteEvent 可能不触发）
+        // ★ 拦截打火石/火焰弹等点燃土豆雷 TNT
         if (hand != null && (hand.getType() == Material.FLINT_AND_STEEL || hand.getType() == Material.FIRE_CHARGE)) {
             Block clicked = event.getClickedBlock();
             if (clicked != null && clicked.getType() == Material.TNT) {
                 String ignKey = mineKey(clicked);
                 if (potatoMines.containsKey(ignKey)) {
                     event.setCancelled(true);
-                    plugin.getLogger().info("[土豆雷] 阻止打火石点燃: player=" + pName);
+                    plugin.getLogger().info("[土豆雷] 拦截打火石点燃 player=" + pName + " block@" + clicked.getX() + "," + clicked.getY() + "," + clicked.getZ());
                     return;
                 }
             }
@@ -2690,48 +2712,46 @@ public class PVPArenaManager implements Listener {
         if (hand == null || hand.getType() != Material.TNT) return;
         ItemMeta m = hand.getItemMeta();
         if (m == null) return;
-        // ★ 名字或 lore marker 任一匹配即可（防颜色码格式差异导致匹配失败）
         String dn = m.getDisplayName();
         boolean nameMatch = dn != null && (dn.equals(POTATO_MINE_NAME) || dn.contains("土豆雷"));
         boolean loreMatch = m.getLore() != null && m.getLore().contains(PVP_ITEM_MARKER);
-        if (!nameMatch && !loreMatch) return;
+        if (!nameMatch && !loreMatch) {
+            plugin.getLogger().info("[土豆雷] 物品名/lore不匹配 player=" + pName + " dn=" + dn);
+            return;
+        }
         Block clicked = event.getClickedBlock();
         if (clicked == null) return;
-        // ★ TNT 放在点击方块位置（不额外下沉）
         Location tntLoc = clicked.getLocation();
         Block tntBlock = tntLoc.getBlock();
         final Block finalTntBlock = tntBlock;
         String key = mineKey(tntBlock);
-        if (potatoMines.containsKey(key)) return; // 已有雷
-        // ★ 全部条件确认通过后才取消事件（防止 return 导致事件取消但物品未消耗→退回背包）
+        if (potatoMines.containsKey(key)) {
+            plugin.getLogger().info("[土豆雷] 该位置已有雷 player=" + pName + " key=" + key);
+            return;
+        }
         event.setCancelled(true);
-        // ★ 记录原始方块，爆炸后恢复
         Material originalBlockType = tntBlock.getType();
-        // 放置 TNT 方块（视觉标记，不引爆）
         tntBlock.setType(Material.TNT);
         PotatoMineData data = new PotatoMineData(player.getUniqueId(), player.getName());
-        data.tntLoc = tntLoc.clone(); // ★ 存储TNT坐标（布防后TNT方块被移除，用坐标定位爆炸）
+        data.tntLoc = tntLoc.clone();
         data.originalBlock = originalBlockType;
-        data.armTime = System.currentTimeMillis() + 20_000; // ★ 墙钟：20秒后布防
+        data.armTime = System.currentTimeMillis() + 20_000;
         potatoMines.put(key, data);
-        // ★ 布防用墙钟轮询（每20tick检查一次时间戳，不依赖tick计数）
         data.armTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             if (System.currentTimeMillis() >= data.armTime) {
                 data.armed = true;
                 if (data.armTask != null) data.armTask.cancel();
-                // 在 TNT 上方放压力板
                 Block plateBlock = finalTntBlock.getLocation().add(0, 1, 0).getBlock();
                 if (plateBlock.getType().isAir()) {
                     plateBlock.setType(Material.STONE_PRESSURE_PLATE);
                     data.plateBlock = plateBlock;
                 }
-                // ★ 布防后立即移除TNT方块——防止压力板红石信号点燃TNT走普通引信
-                //   TNT方块在孵化期是视觉标记，布防后只留压力板，爆炸由代码瞬爆
+                // ★ 布防后移除TNT方块（防红石点燃走普通引信）
                 finalTntBlock.setType(data.originalBlock);
                 finalTntBlock.getWorld().spawnParticle(Particle.CRIT, finalTntBlock.getLocation().add(0.5, 0.5, 0.5), 10, 0.3, 0.3, 0.3, 0.05);
+                plugin.getLogger().info("[土豆雷] 布防完成 player=" + data.owner + " tntLoc@" + data.tntLoc.getBlockX() + "," + data.tntLoc.getBlockY() + "," + data.tntLoc.getBlockZ() + " plate@" + plateBlock.getX() + "," + plateBlock.getY() + "," + plateBlock.getZ());
             }
-        }, 20L, 20L); // 每1秒检查一次
-        // 消耗1个
+        }, 20L, 20L);
         int amount = hand.getAmount();
         if (amount > 1) {
             ItemStack rest = hand.clone();
@@ -2741,16 +2761,16 @@ public class PVPArenaManager implements Listener {
             player.getInventory().setItemInMainHand(null);
         }
         player.sendMessage("§6土豆雷已种植！20秒后布防");
+        plugin.getLogger().info("[土豆雷] 种植成功 player=" + pName + " tntLoc@" + tntLoc.getBlockX() + "," + tntLoc.getBlockY() + "," + tntLoc.getBlockZ() + " key=" + key);
     }
 
-    /** 土豆雷 — 孵化期可被破坏（拆除）；布防后被破坏 → 清理压力板+TNT（不掉落） */
+    /** 土豆雷 — 破坏方块时清理 */
     @EventHandler
     public void onPotatoMineBreak(BlockBreakEvent event) {
         Block block = event.getBlock();
         String key = mineKey(block);
         PotatoMineData data = potatoMines.get(key);
         if (data == null) {
-            // ★ 布防后TNT方块已移除，检查是否踩到压力板位置的压力板
             for (PotatoMineData d : potatoMines.values()) {
                 if (d.plateBlock != null && d.plateBlock.equals(block)) {
                     data = d;
@@ -2761,71 +2781,63 @@ public class PVPArenaManager implements Listener {
                     if (data.tntLoc.getBlock().getType() != data.originalBlock) {
                         data.tntLoc.getBlock().setType(data.originalBlock);
                     }
+                    plugin.getLogger().info("[土豆雷] 破坏压力板→清理 owner=" + data.owner);
                     return;
                 }
             }
             return;
         }
+        plugin.getLogger().info("[土豆雷] BlockBreak: player=" + event.getPlayer().getName()
+            + " block=" + block.getType() + "@" + block.getX() + "," + block.getY() + "," + block.getZ()
+            + " armed=" + data.armed + " owner=" + data.owner);
         potatoMines.remove(key);
         if (data.armTask != null) data.armTask.cancel();
-        // ★ 无论孵化期还是布防后：取消原版破坏，恢复原始方块（不掉落TNT）
         event.setCancelled(true);
-        block.setType(data.originalBlock); // ★ 恢复放置前的原始方块
+        block.setType(data.originalBlock);
         if (data.plateBlock != null) data.plateBlock.setType(Material.AIR);
     }
 
-    /** 土豆雷 — 禁止打火石/火焰弹等点燃 TNT（只能通过踩压力板触发） */
-    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    public void onPotatoMineIgnite(BlockIgniteEvent event) {
-        Block block = event.getBlock();
-        if (block.getType() != Material.TNT) return;
-        String key = mineKey(block);
-        if (potatoMines.containsKey(key)) {
-            event.setCancelled(true);
-        }
-    }
-
-    /** 土豆雷 — 踩压力板触发 → 下一tick瞬爆，击杀数=炸死人数 */
+    /** 土豆雷 — 踩压力板触发 → 下一tick瞬爆 */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onPotatoMineTrigger(PlayerMoveEvent event) {
         if (event.getTo() == null) return;
         Player player = event.getPlayer();
         if (!inPVPArena.contains(player.getName())) return;
-        // 检查脚下方块是否为土豆雷的压力板
         Block feet = event.getTo().getWorld().getBlockAt(
             event.getTo().getBlockX(), event.getTo().getBlockY(), event.getTo().getBlockZ());
-        // 先查压力板
         PotatoMineData data = null;
         for (PotatoMineData d : potatoMines.values()) {
             if (d.plateBlock != null && d.plateBlock.equals(feet)) { data = d; break; }
         }
-        if (data == null || !data.armed) return;
-        if (player.getUniqueId().equals(data.ownerUuid)) return; // 种植者免疫（UUID判定）
-        // ★ 立即清理压力板+移除数据（防止其他人同tick再踩触发重复爆炸）
+        if (data == null) return;
+        if (!data.armed) {
+            plugin.getLogger().info("[土豆雷] 踩到未布防 player=" + player.getName() + " armed=false");
+            return;
+        }
+        if (player.getUniqueId().equals(data.ownerUuid)) {
+            plugin.getLogger().info("[土豆雷] 种植者踩压力板→免疫 player=" + player.getName());
+            return;
+        }
+        plugin.getLogger().info("[土豆雷] 触发! player=" + player.getName() + " owner=" + data.owner);
         String key = mineKey(data.tntLoc.getBlock());
         potatoMines.remove(key);
         if (data.armTask != null) data.armTask.cancel();
         if (data.plateBlock != null) data.plateBlock.setType(Material.AIR);
-        // ★ 下一tick瞬爆（触发用tick，不等TNT引信——TNT方块布防时已移除）
         final PotatoMineData fData = data;
         Bukkit.getScheduler().runTask(plugin, () -> {
             Location loc = fData.tntLoc.clone().add(0.5, 0.5, 0.5);
             World world = fData.tntLoc.getWorld();
-            // 收集爆炸范围内的玩家（排除种植者）
             List<Player> victims = new ArrayList<>();
             for (Player p : world.getPlayers()) {
-                if (p.getLocation().distance(loc) <= 4.0 && !p.getName().equals(fData.owner)) {
+                if (p.getLocation().distance(loc) <= 4.0 && !p.getUniqueId().equals(fData.ownerUuid)) {
                     victims.add(p);
                 }
             }
-            // 即死所有范围内玩家
             for (Player v : victims) {
                 v.setHealth(0);
                 v.sendMessage("§c§l你踩中了土豆雷！");
             }
-            // 视觉爆炸（不破坏地形）
             world.createExplosion(loc, 4.0f, false, false);
-            // ★ 击杀数=炸死人数
             int kills = victims.size();
             if (kills > 0) {
                 boolean inPrivate = isPrivateRoomWorld(world.getName());
@@ -2835,6 +2847,7 @@ public class PVPArenaManager implements Listener {
                     pvpKills.put(fData.owner, pvpKills.getOrDefault(fData.owner, 0) + kills);
                 }
             }
+            plugin.getLogger().info("[土豆雷] 爆炸完成 kills=" + kills + " owner=" + fData.owner);
         });
     }
 
