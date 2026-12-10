@@ -31,6 +31,7 @@ import org.bukkit.entity.Arrow;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockIgniteEvent;
+import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.ProjectileHitEvent;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
@@ -2823,6 +2824,23 @@ public class PVPArenaManager implements Listener {
             event.setCancelled(true);
             plugin.getLogger().info("[土豆雷] 拦截点燃 player=" + (event.getPlayer() != null ? event.getPlayer().getName() : "环境")
                 + " block@" + block.getX() + "," + block.getY() + "," + block.getZ());
+        }
+    }
+
+    /** 土豆雷 — 取消PrimedTNT靠近土豆雷的爆炸（红石点燃后兜底） */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onPotatoMineEntityExplode(EntityExplodeEvent event) {
+        if (!(event.getEntity() instanceof org.bukkit.entity.TNTPrimed)) return;
+        org.bukkit.entity.TNTPrimed tnt = (org.bukkit.entity.TNTPrimed) event.getEntity();
+        for (PotatoMineData d : potatoMines.values()) {
+            if (!d.armed) continue;
+            if (tnt.getLocation().distance(d.tntLoc) < 3.0) {
+                event.setCancelled(true);
+                tnt.remove();
+                plugin.getLogger().info("[土豆雷] 取消PrimedTNT爆炸 owner=" + d.owner
+                    + " tntLoc@" + d.tntLoc.getBlockX() + "," + d.tntLoc.getBlockY() + "," + d.tntLoc.getBlockZ());
+                return;
+            }
         }
     }
 
