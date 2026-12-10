@@ -2746,8 +2746,7 @@ public class PVPArenaManager implements Listener {
                     plateBlock.setType(Material.STONE_PRESSURE_PLATE);
                     data.plateBlock = plateBlock;
                 }
-                // ★ 布防后移除TNT方块（防红石点燃走普通引信）
-                finalTntBlock.setType(data.originalBlock);
+                // ★ 布防后保留TNT方块（诱饵作用：主人踩上不爆，对手以为安全踩上去就炸）
                 finalTntBlock.getWorld().spawnParticle(Particle.CRIT, finalTntBlock.getLocation().add(0.5, 0.5, 0.5), 10, 0.3, 0.3, 0.3, 0.05);
                 plugin.getLogger().info("[土豆雷] 布防完成 player=" + data.owner + " tntLoc@" + data.tntLoc.getBlockX() + "," + data.tntLoc.getBlockY() + "," + data.tntLoc.getBlockZ() + " plate@" + plateBlock.getX() + "," + plateBlock.getY() + "," + plateBlock.getZ());
             }
@@ -2795,6 +2794,19 @@ public class PVPArenaManager implements Listener {
         event.setCancelled(true);
         block.setType(data.originalBlock);
         if (data.plateBlock != null) data.plateBlock.setType(Material.AIR);
+    }
+
+    /** 土豆雷 — 禁止打火石/火焰弹等点燃 TNT（只能通过踩压力板触发） */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onPotatoMineIgnite(BlockIgniteEvent event) {
+        Block block = event.getBlock();
+        if (block.getType() != Material.TNT) return;
+        String key = mineKey(block);
+        if (potatoMines.containsKey(key)) {
+            event.setCancelled(true);
+            plugin.getLogger().info("[土豆雷] 拦截点燃 player=" + (event.getPlayer() != null ? event.getPlayer().getName() : "环境")
+                + " block@" + block.getX() + "," + block.getY() + "," + block.getZ());
+        }
     }
 
     /** 土豆雷 — 踩压力板触发 → 下一tick瞬爆 */
@@ -2847,6 +2859,9 @@ public class PVPArenaManager implements Listener {
                     pvpKills.put(fData.owner, pvpKills.getOrDefault(fData.owner, 0) + kills);
                 }
             }
+            // ★ 爆炸后移除TNT方块+恢复原始方块
+            Block tntBlock = fData.tntLoc.getBlock();
+            tntBlock.setType(fData.originalBlock);
             plugin.getLogger().info("[土豆雷] 爆炸完成 kills=" + kills + " owner=" + fData.owner);
         });
     }
