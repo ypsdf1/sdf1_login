@@ -913,7 +913,7 @@ public class PVPArenaManager implements Listener {
             } catch (Throwable t) {
                 plugin.getLogger().severe("[PVP和平] 扫描剔除失败: " + t);
             }
-            if (sweepCount[0] % 40 == 0) {
+            if (removed > 0) {
                 plugin.getLogger().info("[PVP和平] 第" + sweepCount[0] + "次扫描 移除敌对生物=" + removed);
             }
             Iterator<Entity> it = pvpNeutralHitPending.iterator();
