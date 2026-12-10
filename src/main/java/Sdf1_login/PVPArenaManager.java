@@ -4736,7 +4736,7 @@ public class PVPArenaManager implements Listener {
         return switch (n) {
             case "熟牛肉" -> "牛排";       // item.minecraft.cooked_beef
             case "烟花" -> "烟花火箭";     // item.minecraft.firework_rocket
-            case "马", "马匹" -> "鞍";     // item.minecraft.saddle
+            case "马", "马匹" -> "马刷怪蛋"; // item.minecraft.horse_spawn_egg（可骑乘马匹，非鞍）
             default -> n;
         };
     }
