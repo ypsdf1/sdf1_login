@@ -363,6 +363,25 @@ public class PVPArenaManager implements Listener {
 
         // ★ 土豆雷巡检：每5秒检查所有雷的TNT方块是否还在（防静默消失）
         Bukkit.getScheduler().runTaskTimer(plugin, this::inspectPotatoMines, 100L, 100L);
+
+        // ★ 土豆雷拆弹：每tick检查PrimedTNT实体（压力板红石点燃TNT后走原版引信，BlockIgniteEvent不触发）
+        Bukkit.getScheduler().runTaskTimer(plugin, this::defusePrimedTNT, 1L, 1L);
+    }
+
+    /** 土豆雷拆弹：移除靠近土豆雷TNT方块的PrimedTNT实体 */
+    private void defusePrimedTNT() {
+        for (PotatoMineData d : potatoMines.values()) {
+            if (!d.armed) continue;
+            World world = d.tntLoc.getWorld();
+            if (world == null) continue;
+            for (Entity e : world.getEntitiesByClass(org.bukkit.entity.TNTPrimed.class)) {
+                if (e.getLocation().distance(d.tntLoc) < 2.0) {
+                    plugin.getLogger().info("[土豆雷] 拆弹! 移除PrimedTNT owner=" + d.owner
+                        + " tntLoc@" + d.tntLoc.getBlockX() + "," + d.tntLoc.getBlockY() + "," + d.tntLoc.getBlockZ());
+                    e.remove();
+                }
+            }
+        }
     }
 
     /** 土豆雷巡检：检查TNT方块是否还在 */
@@ -379,8 +398,6 @@ public class PVPArenaManager implements Listener {
                 if (d.armTask != null) d.armTask.cancel();
                 if (d.plateBlock != null) d.plateBlock.setType(Material.AIR);
                 tntBlock.setType(d.originalBlock);
-            } else if (tntBlock.getType() != Material.TNT && d.armed) {
-                // 布防后TNT已移除是正常的
             }
         }
     }
