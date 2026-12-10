@@ -2827,6 +2827,21 @@ public class PVPArenaManager implements Listener {
         }
     }
 
+    /** 土豆雷 — 火球等投射物击中TNT方块前拦截（防止引燃） */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onPotatoMineProjectileHit(ProjectileHitEvent event) {
+        if (!(event.getEntity() instanceof org.bukkit.entity.SmallFireball)) return;
+        if (event.getHitBlock() == null) return;
+        if (event.getHitBlock().getType() != Material.TNT) return;
+        String key = mineKey(event.getHitBlock());
+        if (potatoMines.containsKey(key)) {
+            event.setCancelled(true);
+            event.getEntity().remove();
+            plugin.getLogger().info("[土豆雷] 拦截火球击中TNT player=" + (event.getEntity().getShooter() instanceof Player ? ((Player) event.getEntity().getShooter()).getName() : "环境")
+                + " block@" + event.getHitBlock().getX() + "," + event.getHitBlock().getY() + "," + event.getHitBlock().getZ());
+        }
+    }
+
     /** 土豆雷 — 取消任何实体靠近土豆雷的爆炸（火球/TNT/苦力怕等） */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onPotatoMineEntityExplode(EntityExplodeEvent event) {
