@@ -2798,8 +2798,28 @@ public class PVPArenaManager implements Listener {
         for (PotatoMineData d : potatoMines.values()) {
             if (d.plateBlock != null && d.plateBlock.equals(feet)) { data = d; break; }
         }
-        if (data == null || !data.armed) return;
-        if (player.getName().equals(data.owner)) return; // 种植者免疫
+        // ★ 诊断日志：只在PVP世界打印
+        if (data == null) {
+            // 检查是否踩到了压力板但没匹配上（坐标偏差？）
+            for (PotatoMineData d : potatoMines.values()) {
+                if (d.plateBlock != null && d.plateBlock.getType() == Material.STONE_PRESSURE_PLATE) {
+                    plugin.getLogger().info("[土豆雷] 玩家=" + player.getName()
+                        + " 脚下方块=" + feet.getType() + "@" + feet.getX() + "," + feet.getY() + "," + feet.getZ()
+                        + " 压力板@" + d.plateBlock.getX() + "," + d.plateBlock.getY() + "," + d.plateBlock.getZ()
+                        + " armed=" + d.armed);
+                    break;
+                }
+            }
+            return;
+        }
+        if (!data.armed) {
+            plugin.getLogger().info("[土豆雷] 玩家=" + player.getName() + " 踩到未布防的雷 armed=false");
+            return;
+        }
+        if (player.getName().equals(data.owner)) {
+            plugin.getLogger().info("[土豆雷] 玩家=" + player.getName() + " 是种植者，免疫触发");
+            return;
+        }
         // ★ 立即清理压力板+移除数据（防止其他人同tick再踩触发重复爆炸）
         String key = mineKey(data.tntLoc.getBlock());
         potatoMines.remove(key);
