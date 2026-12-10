@@ -9885,6 +9885,29 @@ public class Main extends JavaPlugin
         return filterTab(plain, typed);
     }
 
+    /** ★ 2026-12-10 动态扫描 pvp 目录，返回合法模板名（.md/.json 且非空文件） */
+    private List<String> scanQuickStartTemplates() {
+        List<String> names = new ArrayList<>();
+        File pvpDir = new File(getDataFolder(), "pvp");
+        if (!pvpDir.exists()) return names;
+        File[] files = pvpDir.listFiles((dir, name) -> {
+            if (name.endsWith(".md") || name.endsWith(".json")) {
+                File f = new File(dir, name);
+                return f.length() > 0; // 非空才算合法模板
+            }
+            return false;
+        });
+        if (files != null) {
+            for (File f : files) {
+                String base = f.getName();
+                int dot = base.lastIndexOf('.');
+                if (dot > 0) names.add(base.substring(0, dot));
+            }
+        }
+        Collections.sort(names);
+        return names;
+    }
+
     // ===== Commands =====
     @Override
     public boolean onCommand(CommandSender sender,
@@ -13413,9 +13436,9 @@ public class Main extends JavaPlugin
                         "custom", "c", "default", "d", "private", "pre",
                         "public", "pub", "password", "ps", "room"), args[1]);
             }
-            // ★ QuickStart 模板名补全：/pvp quikstart <Tab>
+            // ★ QuickStart 模板名补全：/pvp quikstart <Tab>（动态扫描pvp目录）
             if (args.length == 2 && sub0.equals("quikstart")) {
-                return pvpTabDashed(Arrays.asList("default", "look", "chuizi", "tool", "yaqian"), args[1]);
+                return pvpTabDashed(scanQuickStartTemplates(), args[1]);
             }
             // ★ 第123批问题1：/pvp join custom <房间类型>（传参即定初始类型，默认公开）
             if (args.length == 3 && (sub0.equals("join") || sub0.equals("arena")
