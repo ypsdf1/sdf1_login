@@ -69,6 +69,8 @@ public class PVPCustomModeManager {
         public Long seed = null;
         /** ★ 2026-12-09 观赏模式：true=仅观赏地形，不得互掐（--look / -lk） */
         public boolean look = false;
+        /** ★ 2026-12-10 专属武器：tool为数组时解析，指定武器直接发放不经过GUI */
+        public java.util.List<String> specifiedWeapons = new java.util.ArrayList<>();
 
         public String describe() {
             // ★ 第120批：统一「是/否」用词，与 CLI 展示和按钮标签一致；盾牌改三态文案
@@ -81,7 +83,8 @@ public class PVPCustomModeManager {
                     + " 徒手模式=" + (bareHands ? "是" : "否")
                     + " 房间类型=" + roomTypeLabel()
                     + " 种子=" + (seed == null ? "随机" : "指定")
-                    + " 观赏模式=" + (look ? "是" : "否");
+                    + " 观赏模式=" + (look ? "是" : "否")
+                    + " 专属武器=" + (specifiedWeapons.isEmpty() ? "无" : String.join("、", specifiedWeapons));
         }
 
         /** 控制台日志用：显示真实种子码 */
@@ -94,7 +97,8 @@ public class PVPCustomModeManager {
                     + " 徒手模式=" + (bareHands ? "是" : "否")
                     + " 房间类型=" + roomTypeLabel()
                     + " 种子=" + (seed == null ? "随机" : String.valueOf(seed))
-                    + " 观赏模式=" + (look ? "是" : "否");
+                    + " 观赏模式=" + (look ? "是" : "否")
+                    + " 专属武器=" + (specifiedWeapons.isEmpty() ? "无" : String.join("、", specifiedWeapons));
         }
 
         /** 盾牌三态文案：关/自由/开 */
@@ -589,13 +593,11 @@ public class PVPCustomModeManager {
         return c != null ? c : new CustomConfig();
     }
 
-    /** ★ QuickStart：从 pvp 目录模板加载配置（支持 .json 直接读 / .md 内联 JSON 块） */
+    /** ★ QuickStart：从 pvp 目录模板加载配置（支持 .json / .md 内联JSON / .md表格） */
     public CustomConfig loadQuickStartTemplate(String tplName) {
         try {
             java.io.File baseDir = new java.io.File(plugin.getDataFolder(), "pvp");
             if (!baseDir.exists()) baseDir.mkdirs();
-            // ★ 从 jar 释放模板文件到 plugins/Sdf1_login/pvp/（首次运行/升级时自愈）
-            //   文件不存在或为空（0字节）时才释放，避免覆盖用户自定义
             java.io.File tplFile = new java.io.File(baseDir, tplName + ".json");
             if (!tplFile.exists() || tplFile.length() == 0) {
                 try { plugin.saveResource("pvp/" + tplName + ".json", false); } catch (Exception ignored) {}
@@ -604,8 +606,7 @@ public class PVPCustomModeManager {
             if (!mdFile.exists() || mdFile.length() == 0) {
                 try { plugin.saveResource("pvp/" + tplName + ".md", false); } catch (Exception ignored) {}
             }
-            // ★ 防护：.json 和 .md 都解析成 JsonObject，按键数打分，高分胜出作为最终模板
-            //   防止残留的不完整 .json（如只有 {"观赏模式":true}）覆盖 .md 里的 seed 等完整配置
+            // ★ 防护：.json / .md内联JSON / .md表格 都解析，按键数打分，高分胜出
             java.util.Map.Entry<com.google.gson.JsonObject, String> best = null;
             int bestScore = -1;
             // 1) 解析 .json
@@ -629,34 +630,65 @@ public class PVPCustomModeManager {
                         try {
                             com.google.gson.JsonObject mdObj = com.google.gson.JsonParser.parseString(mdJson).getAsJsonObject();
                             int score = mdObj.size();
-                            if (score > bestScore) { bestScore = score; best = new java.util.AbstractMap.SimpleEntry<>(mdObj, "md"); }
+                            if (score > bestScore) { bestScore = score; best = new java.util.AbstractMap.SimpleEntry<>(mdObj, "md-json"); }
                         } catch (Exception ignored) {}
                     }
                 }
             }
+            // 3) 解析 .md 表格（chuizi.md 格式）
+            if (mdFile.exists() && mdFile.length() > 0) {
+                String md = new String(java.nio.file.Files.readAllBytes(mdFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                com.google.gson.JsonObject tableObj = parseMdTable(md);
+                if (tableObj != null && tableObj.size() > bestScore) {
+                    bestScore = tableObj.size();
+                    best = new java.util.AbstractMap.SimpleEntry<>(tableObj, "md-table");
+                }
+            }
             if (best == null) {
-                plugin.getLogger().warning("[QuickStart] 模板 " + tplName + " 不存在（jar 内也无 pvp/" + tplName + ".json 或 .md）");
+                plugin.getLogger().warning("[QuickStart] 模板 " + tplName + " 不存在");
                 return null;
             }
             plugin.getLogger().info("[QuickStart] 模板 " + tplName + " 选用 " + best.getValue() + "（" + bestScore + " 键）");
             com.google.gson.JsonObject obj = best.getKey();
             CustomConfig cfg = new CustomConfig();
-            // ★ 模板默认全部关闭（opt-in 模式）：未显式指定的项默认为 false
             cfg.forceEquip = false;
             cfg.itemsOn = false;
             cfg.killsToSwap = 0;
             cfg.blockBreakPlace = false;
             cfg.bareHands = false;
             cfg.look = false;
-            // 中文键（显式指定则覆盖默认）
-            if (obj.has("强制装备")) cfg.forceEquip = obj.get("强制装备").getAsBoolean();
-            if (obj.has("道具开启")) cfg.itemsOn = obj.get("道具开启").getAsBoolean();
-            if (obj.has("击杀换装")) cfg.killsToSwap = obj.get("击杀换装").getAsInt();
-            if (obj.has("破坏放置方块")) cfg.blockBreakPlace = obj.get("破坏放置方块").getAsBoolean();
-            if (obj.has("徒手模式")) cfg.bareHands = obj.get("徒手模式").getAsBoolean();
-            if (obj.has("观赏模式")) cfg.look = obj.get("观赏模式").getAsBoolean();
+            // ★ 中文键（yaqian.json 格式 + 旧中文键）——布尔值支持 true/false 和中文字符串
+            if (obj.has("强制装备")) {
+                com.google.gson.JsonElement fe = obj.get("强制装备");
+                if (fe.isJsonArray()) {
+                    for (com.google.gson.JsonElement e : fe.getAsJsonArray()) cfg.specifiedWeapons.add(e.getAsString());
+                    cfg.itemsOn = true;
+                } else {
+                    cfg.forceEquip = parseBoolStatic(fe.isJsonPrimitive() ? fe.getAsString() : String.valueOf(fe));
+                }
+            }
+            if (obj.has("道具开启")) cfg.itemsOn = parseBoolStatic(obj.get("道具开启").getAsString());
+            if (obj.has("激励道具")) cfg.itemsOn = parseBoolStatic(obj.get("激励道具").getAsString());
+            if (obj.has("击杀换装")) {
+                com.google.gson.JsonElement ks = obj.get("击杀换装");
+                if (ks.isJsonPrimitive() && ks.getAsJsonPrimitive().isNumber()) cfg.killsToSwap = ks.getAsInt();
+            }
+            if (obj.has("破坏放置方块")) cfg.blockBreakPlace = parseBoolStatic(obj.get("破坏放置方块").getAsString());
+            if (obj.has("方块")) cfg.blockBreakPlace = parseBoolStatic(obj.get("方块").getAsString());
+            if (obj.has("徒手模式")) cfg.bareHands = parseBoolStatic(obj.get("徒手模式").getAsString());
+            if (obj.has("观赏模式")) cfg.look = parseBoolStatic(obj.get("观赏模式").getAsString());
             if (obj.has("指定种子")) {
                 try { cfg.seed = obj.get("指定种子").getAsLong(); } catch (Exception ignored) {}
+            }
+            if (obj.has("种子")) {
+                try {
+                    com.google.gson.JsonElement seedEl = obj.get("种子");
+                    if (seedEl.isJsonPrimitive() && seedEl.getAsJsonPrimitive().isString()) {
+                        cfg.seed = Long.parseLong(seedEl.getAsString());
+                    } else if (seedEl.isJsonPrimitive()) {
+                        cfg.seed = seedEl.getAsLong();
+                    }
+                } catch (Exception ignored) {}
             }
             if (obj.has("盾牌模式")) {
                 String sv = obj.get("盾牌模式").getAsString();
@@ -668,14 +700,36 @@ public class PVPCustomModeManager {
                 String rv = obj.get("房间类型").getAsString();
                 cfg.roomType = ("私人".equals(rv) || "private".equalsIgnoreCase(rv)) ? RoomType.PRIVATE : RoomType.PUBLIC;
             }
-            // 英文键（.md 内联 JSON 用，显式指定则覆盖默认）
-            if (obj.has("force")) cfg.forceEquip = obj.get("force").getAsBoolean();
-            if (obj.has("block")) cfg.blockBreakPlace = obj.get("block").getAsBoolean();
-            if (obj.has("tool")) cfg.itemsOn = obj.get("tool").getAsBoolean();
-            if (obj.has("item")) cfg.itemsOn = obj.get("item").getAsBoolean();
+            // ★ 指定武器（chuizi.md表格 / yaqian.json数组 / 旧英文tool数组）
+            if (obj.has("指定武器")) {
+                com.google.gson.JsonElement sw = obj.get("指定武器");
+                if (sw.isJsonArray()) {
+                    for (com.google.gson.JsonElement e : sw.getAsJsonArray()) cfg.specifiedWeapons.add(e.getAsString());
+                } else if (sw.isJsonPrimitive()) {
+                    String s = sw.getAsString();
+                    if (!s.isEmpty()) cfg.specifiedWeapons.add(s);
+                }
+                cfg.itemsOn = true;
+            }
+            // ★ tool 数组支持（tool=[武器1,武器2] → 指定武器，不经过GUI）
+            //   tool 也支持字符串："tool":"开"/"tool":"启用" → itemsOn=true
+            if (obj.has("tool")) {
+                com.google.gson.JsonElement tool = obj.get("tool");
+                if (tool.isJsonArray()) {
+                    for (com.google.gson.JsonElement e : tool.getAsJsonArray()) cfg.specifiedWeapons.add(e.getAsString());
+                    cfg.itemsOn = true;
+                } else {
+                    cfg.itemsOn = parseBoolStatic(tool.getAsString());
+                }
+            }
+            // ★ item 也支持字符串："item":"开"/"item":"启用"
+            if (obj.has("item")) cfg.itemsOn = parseBoolStatic(obj.get("item").getAsString());
+            // ★ 英文键（.md 内联 JSON 用）
+            if (obj.has("force")) cfg.forceEquip = parseBoolStatic(obj.get("force").getAsString());
+            if (obj.has("block")) cfg.blockBreakPlace = parseBoolStatic(obj.get("block").getAsString());
             if (obj.has("kill")) cfg.killsToSwap = obj.get("kill").getAsInt();
-            if (obj.has("air")) cfg.bareHands = obj.get("air").getAsBoolean();
-            if (obj.has("look")) cfg.look = obj.get("look").getAsBoolean();
+            if (obj.has("air")) cfg.bareHands = parseBoolStatic(obj.get("air").getAsString());
+            if (obj.has("look")) cfg.look = parseBoolStatic(obj.get("look").getAsString());
             if (obj.has("seed")) {
                 try {
                     com.google.gson.JsonElement seedEl = obj.get("seed");
@@ -690,6 +744,55 @@ public class PVPCustomModeManager {
                 }
             }
             return cfg;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** ★ 解析 markdown 表格（chuizi.md 格式）为 JsonObject */
+    private com.google.gson.JsonObject parseMdTable(String md) {
+        try {
+            com.google.gson.JsonObject obj = new com.google.gson.JsonObject();
+            String[] lines = md.split("\n");
+            boolean inTable = false;
+            for (String line : lines) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("|") && trimmed.contains("---")) continue; // 跳过分隔行
+                if (trimmed.startsWith("|") && !inTable) {
+                    inTable = true; // 表头行，跳过
+                    continue;
+                }
+                if (trimmed.startsWith("|") && inTable) {
+                    String[] parts = trimmed.split("\\|");
+                    if (parts.length >= 3) {
+                        String key = parts[1].trim();
+                        String val = parts[2].trim();
+                        if (key.isEmpty()) continue;
+                        // 布尔值解析
+                        if (val.equals("开") || val.equals("是") || val.equals("true") || val.equals("1")) {
+                            obj.addProperty(key, true);
+                        } else if (val.equals("关") || val.equals("否") || val.equals("false") || val.equals("0") || val.isEmpty()) {
+                            obj.addProperty(key, false);
+                        } else if (val.equals("允许")) {
+                            obj.addProperty(key, true);
+                        } else if (val.equals("禁止")) {
+                            obj.addProperty(key, false);
+                        } else {
+                            // 非布尔：尝试数字或字符串
+                            try {
+                                obj.addProperty(key, Integer.parseInt(val));
+                            } catch (NumberFormatException e) {
+                                obj.addProperty(key, val);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if (inTable && !trimmed.startsWith("|")) {
+                    inTable = false;
+                }
+            }
+            return obj.size() > 0 ? obj : null;
         } catch (Exception e) {
             return null;
         }
