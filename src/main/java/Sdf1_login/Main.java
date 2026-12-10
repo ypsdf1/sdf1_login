@@ -13415,7 +13415,7 @@ public class Main extends JavaPlugin
             }
             // ★ QuickStart 模板名补全：/pvp quikstart <Tab>
             if (args.length == 2 && sub0.equals("quikstart")) {
-                return pvpTabDashed(Arrays.asList("default", "look"), args[1]);
+                return pvpTabDashed(Arrays.asList("default", "look", "chuizi", "tool", "yaqian"), args[1]);
             }
             // ★ 第123批问题1：/pvp join custom <房间类型>（传参即定初始类型，默认公开）
             if (args.length == 3 && (sub0.equals("join") || sub0.equals("arena")

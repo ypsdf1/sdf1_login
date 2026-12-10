@@ -3643,14 +3643,13 @@ public class PVPArenaManager implements Listener {
         // ★ 2026-12-10 专属武器：cfg.specifiedWeapons 非空 → 跳过GUI，直接发放指定武器+标准装备
         PVPCustomModeManager.CustomConfig selCfg = customCfg.get(name);
         if (selCfg != null && !selCfg.specifiedWeapons.isEmpty()) {
-            // 直接发放标准装备 + 专属武器
+            // 直接发放标准装备 + 专属武器，不打开任何GUI
             equipFullSet(player);
             giveSpecifiedWeapons(player, selCfg.specifiedWeapons);
             equipmentConfirmed.add(name);
             cancelKickTimeout(name);
             player.sendMessage("§a§l装备已就绪（含专属武器: " + String.join("、", selCfg.specifiedWeapons) + "）");
             plugin.getLogger().info("[PVP] 玩家 " + name + " 专属武器直接发放: " + String.join("、", selCfg.specifiedWeapons));
-            openAdjustmentGUI(player);
             return;
         }
 
