@@ -891,28 +891,15 @@ public class PVPArenaManager implements Listener {
     private void startPeacefulMobCleanupTask() {
         final long[] lastSweepMs = {0L};
         final int[] sweepCount = {0};
-        final boolean[] surveyed = {false};
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             long now = System.currentTimeMillis();
-            if (now - lastSweepMs[0] < 1000L) return;
+            if (now - lastSweepMs[0] < 250L) return; // 每250ms扫描一次
             lastSweepMs[0] = now;
             sweepCount[0]++;
             int removed = 0;
             try {
                 for (World w : Bukkit.getWorlds()) {
                     if (!isPVPWorld(w) || w.getPlayers().isEmpty()) continue;
-                    // ★ 首次扫描：普查PVP世界所有实体类型
-                    if (!surveyed[0]) {
-                        surveyed[0] = true;
-                        StringBuilder sb = new StringBuilder("[PVP和平] 首次普查 世界=" + w.getName() + " 实体类型: ");
-                        java.util.Set<String> types = new java.util.TreeSet<>();
-                        for (Entity e : w.getEntities()) {
-                            if (e instanceof Player) continue;
-                            types.add(e.getType().name());
-                        }
-                        sb.append(String.join(",", types));
-                        plugin.getLogger().info(sb.toString());
-                    }
                     for (Player p : w.getPlayers()) {
                         for (Entity ent : w.getNearbyEntities(p.getLocation(), 25.0, 25.0, 25.0)) {
                             if (shouldRemoveForPeaceful(w, ent)) {
@@ -926,7 +913,7 @@ public class PVPArenaManager implements Listener {
             } catch (Throwable t) {
                 plugin.getLogger().severe("[PVP和平] 扫描剔除失败: " + t);
             }
-            if (sweepCount[0] % 10 == 0) {
+            if (sweepCount[0] % 40 == 0) {
                 plugin.getLogger().info("[PVP和平] 第" + sweepCount[0] + "次扫描 移除敌对生物=" + removed);
             }
             Iterator<Entity> it = pvpNeutralHitPending.iterator();
@@ -934,7 +921,7 @@ public class PVPArenaManager implements Listener {
                 Entity e2 = it.next();
                 if (e2 == null || e2.isDead()) it.remove();
             }
-        }, 20L, 20L);
+        }, 5L, 5L);
     }
 
     /**
@@ -2934,6 +2921,20 @@ public class PVPArenaManager implements Listener {
         if (!(event.getEntity() instanceof Player victim)) return;
         if (!(event.getDamager() instanceof Player damager)) return;
         if (lookModePlayers.contains(victim.getName()) || lookModePlayers.contains(damager.getName())) {
+            event.setCancelled(true);
+        }
+    }
+
+    /** 和平模式 — 中立生物(铁傀儡/狼等)对玩家的伤害全部取消 */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onNeutralMobDamagePlayer(EntityDamageByEntityEvent event) {
+        if (!(event.getEntity() instanceof Player victim)) return;
+        if (!(event.getDamager() instanceof org.bukkit.entity.Mob damager)) return;
+        if (!inPVPArena.contains(victim.getName())) return;
+        // 驯服动物不清除伤害（驯服狼只咬对主人不友善的，不算中立威胁）
+        if (damager instanceof org.bukkit.entity.Tameable && ((org.bukkit.entity.Tameable) damager).isTamed()) return;
+        // 中立生物类型 → 取消伤害
+        if (PVP_NEUTRAL_TYPES.contains(damager.getType().name())) {
             event.setCancelled(true);
         }
     }
