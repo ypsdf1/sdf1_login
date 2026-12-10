@@ -878,13 +878,8 @@ public class PVPArenaManager implements Listener {
         if (ent == null || ent instanceof Player) return false;
         if (PVP_HOSTILE_TYPES.contains(ent.getType().name())) return true;
         if (PVP_NEUTRAL_TYPES.contains(ent.getType().name())) {
-            // 玩家驯服的狼保留
-            if (ent instanceof org.bukkit.entity.Tameable && ((org.bukkit.entity.Tameable) ent).isTamed()) {
-                return false;
-            }
-            // 被玩家命中过 → 转敌对，清
+            if (ent instanceof org.bukkit.entity.Tameable && ((org.bukkit.entity.Tameable) ent).isTamed()) return false;
             if (pvpNeutralHitPending.contains(ent)) return true;
-            // 兜底：带仇恨目标（其他中立生物咬人后锁定）也清
             if (ent instanceof org.bukkit.entity.Mob) {
                 org.bukkit.entity.Mob mob = (org.bukkit.entity.Mob) ent;
                 if (mob.getTargetEntity(32) != null) return true;
@@ -894,44 +889,46 @@ public class PVPArenaManager implements Listener {
     }
 
     private void startPeacefulMobCleanupTask() {
-        // ★ 12-04 二轮修复（用户实测私人房「约 2 秒一次」）：旧 1L,1L 按 tick 计数——
-        //   tick 速率非恒定时扫描间隔漂移。统一墙钟口径：轮询 20 tick（20tps 时 1 秒），
-        //   到点判定 elapsed >= 1000ms 才真正扫描，tick 快慢不干涉「1 秒 1 次」。
         final long[] lastSweepMs = {0L};
         final int[] sweepCount = {0};
+        final boolean[] surveyed = {false};
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             long now = System.currentTimeMillis();
-            if (now - lastSweepMs[0] < 1000L) return; // 未到 1 秒
+            if (now - lastSweepMs[0] < 1000L) return;
             lastSweepMs[0] = now;
             sweepCount[0]++;
             int removed = 0;
             try {
-                // ★ 12-04 修复：和平清理覆盖【所有 PVP 世界】（公共竞技场 pvp_arena* +
-                //   私人房 pvp_private_*）——此前只扫 pvpWorldName（公共竞技场），
-                //   私人房世界从未进入扫描范围 → 私人房和平模式完全失效（用户实测）。
-                //   现按 isPVPWorld 口径遍历全部已加载世界，与进/离场判定同源。
                 for (World w : Bukkit.getWorlds()) {
                     if (!isPVPWorld(w) || w.getPlayers().isEmpty()) continue;
-                    // ★ 12-04 二轮：半径 50×50（±25 格，以玩家自身为中心），用户口径
+                    // ★ 首次扫描：普查PVP世界所有实体类型
+                    if (!surveyed[0]) {
+                        surveyed[0] = true;
+                        StringBuilder sb = new StringBuilder("[PVP和平] 首次普查 世界=" + w.getName() + " 实体类型: ");
+                        java.util.Set<String> types = new java.util.TreeSet<>();
+                        for (Entity e : w.getEntities()) {
+                            if (e instanceof Player) continue;
+                            types.add(e.getType().name());
+                        }
+                        sb.append(String.join(",", types));
+                        plugin.getLogger().info(sb.toString());
+                    }
                     for (Player p : w.getPlayers()) {
                         for (Entity ent : w.getNearbyEntities(p.getLocation(), 25.0, 25.0, 25.0)) {
                             if (shouldRemoveForPeaceful(w, ent)) {
                                 ent.remove();
-                                pvpNeutralHitPending.remove(ent); // 问题①：清掉标记，避免残留
+                                pvpNeutralHitPending.remove(ent);
                                 removed++;
                             }
                         }
                     }
                 }
             } catch (Throwable t) {
-                // ★ 静默原则：成功不吭声，失败才张嘴说哪里出了问题
                 plugin.getLogger().severe("[PVP和平] 扫描剔除失败: " + t);
             }
-            // ★ 每10次扫描(10秒)打印一次统计
             if (sweepCount[0] % 10 == 0) {
                 plugin.getLogger().info("[PVP和平] 第" + sweepCount[0] + "次扫描 移除敌对生物=" + removed);
             }
-            // ★ 再续11g：purge 失效标记（实体死亡后 isDead=true），防止 Set 无限增长
             Iterator<Entity> it = pvpNeutralHitPending.iterator();
             while (it.hasNext()) {
                 Entity e2 = it.next();
