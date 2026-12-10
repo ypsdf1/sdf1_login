@@ -3640,6 +3640,20 @@ public class PVPArenaManager implements Listener {
     public void openEquipmentSelection(Player player) {
         String name = player.getName();
 
+        // ★ 2026-12-10 专属武器：cfg.specifiedWeapons 非空 → 跳过GUI，直接发放指定武器+标准装备
+        PVPCustomModeManager.CustomConfig selCfg = customCfg.get(name);
+        if (selCfg != null && !selCfg.specifiedWeapons.isEmpty()) {
+            // 直接发放标准装备 + 专属武器
+            equipFullSet(player);
+            giveSpecifiedWeapons(player, selCfg.specifiedWeapons);
+            equipmentConfirmed.add(name);
+            cancelKickTimeout(name);
+            player.sendMessage("§a§l装备已就绪（含专属武器: " + String.join("、", selCfg.specifiedWeapons) + "）");
+            plugin.getLogger().info("[PVP] 玩家 " + name + " 专属武器直接发放: " + String.join("、", selCfg.specifiedWeapons));
+            openAdjustmentGUI(player);
+            return;
+        }
+
         // ★ 永久确认：选装一次即锁定，退出再进入也不能重新选装
         if (permanentlyConfirmed.contains(name)) {
             // 恢复之前保存的选装状态到临时map（供 equipFullSet 和 openAdjustmentGUI 读取）
@@ -4668,6 +4682,94 @@ public class PVPArenaManager implements Listener {
                 + WEAPON_TIER_NAMES[wTier] + "剑+斧 / " + ARMOR_TIER_NAMES[aTier] + "护甲"
                 + (enchant ? "(附魔)" : "(未附魔)") + (shield ? " +盾牌" : "")
                 + " 远程:" + (rw == 1 ? "弩" : "弓") + " 熟牛肉x" + food);
+    }
+
+    // ★ 2026-12-10 zh_cn.json 官方翻译反向查表：中文物品名 → Material
+    // 数据源：插件数据目录 zh_cn.json（官方翻译生成器产物），键格式 item.minecraft.<snake_case材质名>
+    // 惰性加载：zh_cn.json 可能晚于本插件生成；mtime 缓存：生成器更新文件后自动重载
+    private static final Map<String, Material> ZH_CN_ITEM_MAP = new HashMap<>();
+    private static File zhCnFileRef;
+    private static long zhCnMtime = -1L;
+    private static boolean zhCnLoadFailed = false;
+
+    /** 确保 zh_cn.json 反向查表就绪（惰性 + mtime 缓存） */
+    private void ensureZhCnLookup() {
+        if (zhCnLoadFailed) return; // 曾解析失败 → 不再重试（避免每次发装备重复读文件）
+        File f = new File(plugin.getDataFolder(), "zh_cn.json");
+        if (zhCnFileRef == null) zhCnFileRef = f;
+        if (ZH_CN_ITEM_MAP.isEmpty() || f.lastModified() != zhCnMtime) {
+            loadZhCnLookup();
+        }
+    }
+
+    /** 解析 zh_cn.json：item.minecraft.<材质名> 键 → 中文值，反向建 中文名→Material 表 */
+    private void loadZhCnLookup() {
+        try {
+            File f = zhCnFileRef;
+            if (f == null || !f.exists()) return; // 文件未生成：不置 failed，下次调用再试
+            zhCnMtime = f.lastModified();
+            String text = Files.readString(f.toPath(), StandardCharsets.UTF_8);
+            com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(text).getAsJsonObject();
+            int count = 0;
+            for (java.util.Map.Entry<String, com.google.gson.JsonElement> e : obj.entrySet()) {
+                String key = e.getKey();
+                // 只认 item.minecraft.<snake_case> 物品键，其余（UI文案/lore等）跳过
+                if (!key.startsWith("item.minecraft.") || !e.getValue().isJsonPrimitive()) continue;
+                String zh = e.getValue().getAsString().trim();
+                if (zh.isEmpty()) continue;
+                String matName = key.substring("item.minecraft.".length()).toUpperCase(java.util.Locale.ROOT);
+                Material m = Material.matchMaterial(matName);
+                if (m != null && m.isItem()) {
+                    ZH_CN_ITEM_MAP.putIfAbsent(zh, m);
+                    count++;
+                }
+            }
+            plugin.getLogger().info("[PVP] zh_cn.json 反向查表就绪: " + count + " 个中文物品名 → Material");
+        } catch (Exception ex) {
+            zhCnLoadFailed = true;
+            plugin.getLogger().warning("[PVP] zh_cn.json 加载失败（专属武器回退英文名匹配）: " + ex.getMessage());
+        }
+    }
+
+    /** zh_cn.json 官方措辞与中文俗称的极小归一表（仅措辞差异，不映射 Material） */
+    private static String normalizeZhAlias(String n) {
+        return switch (n) {
+            case "熟牛肉" -> "牛排";       // item.minecraft.cooked_beef
+            case "烟花" -> "烟花火箭";     // item.minecraft.firework_rocket
+            case "马", "马匹" -> "鞍";     // item.minecraft.saddle
+            default -> n;
+        };
+    }
+
+    /** ★ 2026-12-10 专属武器发放：根据cfg.specifiedWeapons里的武器名直接发放对应物品 */
+    private void giveSpecifiedWeapons(Player player, java.util.List<String> weapons) {
+        for (String w : weapons) {
+            ItemStack item = makeSpecifiedWeapon(w);
+            if (item != null) {
+                player.getInventory().addItem(item);
+            } else {
+                plugin.getLogger().warning("[PVP] 专属武器无法识别: " + w + " 玩家=" + player.getName());
+            }
+        }
+    }
+
+    /** ★ 2026-12-10 根据武器名生成ItemStack（zh_cn.json 官方翻译反向查表 + 英文名直传回退） */
+    private ItemStack makeSpecifiedWeapon(String name) {
+        String n = name.trim();
+        ensureZhCnLookup();
+        // ① zh_cn.json 官方翻译：中文名 → Material（覆盖全部官方物品，无硬编码局限）
+        Material mat = ZH_CN_ITEM_MAP.get(n);
+        if (mat == null) mat = ZH_CN_ITEM_MAP.get(normalizeZhAlias(n)); // ② 俗称归一后再查一次
+        if (mat == null) mat = Material.matchMaterial(n);              // ③ 英文名直传回退
+        if (mat == null) return null;
+        ItemStack item = new ItemStack(mat);
+        ItemMeta m = item.getItemMeta();
+        if (m != null) {
+            m.setDisplayName("§e§l" + n);
+            m.setLore(Arrays.asList("§7专属武器", PVP_ITEM_MARKER));
+            item.setItemMeta(m);
+        }
+        return item;
     }
 
     /**
