@@ -758,8 +758,11 @@ public class PVPCustomModeManager {
                 if (sw.isJsonArray()) {
                     for (com.google.gson.JsonElement e : sw.getAsJsonArray()) cfg.specifiedWeapons.add(e.getAsString());
                 } else if (sw.isJsonPrimitive()) {
-                    String s = sw.getAsString();
-                    if (!s.isEmpty()) cfg.specifiedWeapons.add(s);
+                    // chuizi.md 表格值可能是顿号分隔字符串："重锤、烟花、鞘翅" → 拆分
+                    for (String w : sw.getAsString().split("[、,，]")) {
+                        String t = w.trim();
+                        if (!t.isEmpty()) cfg.specifiedWeapons.add(t);
+                    }
                 }
                 cfg.itemsOn = true;
             }

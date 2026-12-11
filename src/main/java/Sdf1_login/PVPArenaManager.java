@@ -4716,7 +4716,11 @@ public class PVPArenaManager implements Listener {
                 if (!key.startsWith("item.minecraft.") || !e.getValue().isJsonPrimitive()) continue;
                 String zh = e.getValue().getAsString().trim();
                 if (zh.isEmpty()) continue;
-                String matName = key.substring("item.minecraft.".length()).toUpperCase(java.util.Locale.ROOT);
+                // 材质名取第一段：item.minecraft.potion.effect.swiftness → POTION（药水变体都归到基础材质）
+                String raw = key.substring("item.minecraft.".length());
+                int dot = raw.indexOf('.');
+                if (dot > 0) raw = raw.substring(0, dot);
+                String matName = raw.toUpperCase(java.util.Locale.ROOT);
                 Material m = Material.matchMaterial(matName);
                 if (m != null && m.isItem()) {
                     ZH_CN_ITEM_MAP.putIfAbsent(zh, m);
@@ -4736,6 +4740,9 @@ public class PVPArenaManager implements Listener {
             case "熟牛肉" -> "牛排";       // item.minecraft.cooked_beef
             case "烟花" -> "烟花火箭";     // item.minecraft.firework_rocket
             case "马", "马匹" -> "马刷怪蛋"; // item.minecraft.horse_spawn_egg（可骑乘马匹，非鞍）
+            case "木制长矛" -> "木矛";     // item.minecraft.wooden_spear
+            case "铁长矛" -> "铁矛";       // item.minecraft.iron_spear
+            case "钻石长矛" -> "钻石矛";   // item.minecraft.diamond_spear
             default -> n;
         };
     }
