@@ -602,11 +602,15 @@ public class PVPCustomModeManager {
             "force", "block", "tool", "item", "kill", "air", "look", "seed"
     ));
 
-    /** ★ 校验：解析后的JsonObject是否至少含一个QuickStart合法键（排除tool.json等非模板文件） */
+    /** ★ 校验：解析后的JsonObject是否含QuickStart合法键（排除tool.json等非模板文件） */
     public boolean isValidQuickStartJson(com.google.gson.JsonObject obj) {
         if (obj == null || obj.isEmpty()) return false;
-        for (String k : obj.keySet()) {
-            if (QUICKSTART_KEYS.contains(k)) return true;
+        for (java.util.Map.Entry<String, com.google.gson.JsonElement> e : obj.entrySet()) {
+            if (QUICKSTART_KEYS.contains(e.getKey())) {
+                // 值必须是简单类型（布尔/数字/字符串/数组），嵌套对象=非模板（如tool.json的击杀换装）
+                com.google.gson.JsonElement v = e.getValue();
+                if (!v.isJsonObject()) return true;
+            }
         }
         return false;
     }

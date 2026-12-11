@@ -3640,11 +3640,10 @@ public class PVPArenaManager implements Listener {
     public void openEquipmentSelection(Player player) {
         String name = player.getName();
 
-        // ★ 2026-12-10 专属武器：cfg.specifiedWeapons 非空 → 跳过GUI，直接发放指定武器+标准装备
+        // ★ 2026-12-10 专属武器：cfg.specifiedWeapons 非空 → 跳过GUI，只发自定义装备不发默认铁套
         PVPCustomModeManager.CustomConfig selCfg = customCfg.get(name);
         if (selCfg != null && !selCfg.specifiedWeapons.isEmpty()) {
-            // 直接发放标准装备 + 专属武器，不打开任何GUI
-            equipFullSet(player);
+            // 只发专属武器，不发默认铁套
             giveSpecifiedWeapons(player, selCfg.specifiedWeapons);
             equipmentConfirmed.add(name);
             cancelKickTimeout(name);
