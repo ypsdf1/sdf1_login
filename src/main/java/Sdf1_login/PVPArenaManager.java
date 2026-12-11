@@ -3051,6 +3051,13 @@ public class PVPArenaManager implements Listener {
             } else {
                 pvpKills.put(kName, pvpKills.getOrDefault(kName, 0) + 1);
             }
+            // ★ 2026-12-11 装备升级：击杀达标后按规则升级盔甲
+            if (!inPrivate && creditedKiller != null) {
+                PVPCustomModeManager.CustomConfig killerCfg = customCfg.get(kName);
+                if (killerCfg != null && killerCfg.armorUpgradeEnabled) {
+                    tryArmorUpgrade(creditedKiller, killerCfg);
+                }
+            }
 
             // ★ 持久化到DB（仅公共竞技场：私人房战绩不同步给公开房间战绩）
             //   归因者离线时拿不到 uuid，跳过击杀写入（死亡记录照常）
@@ -3640,15 +3647,17 @@ public class PVPArenaManager implements Listener {
     public void openEquipmentSelection(Player player) {
         String name = player.getName();
 
-        // ★ 2026-12-10 专属武器：cfg.specifiedWeapons 非空 → 跳过GUI，只发自定义装备不发默认铁套
+        // ★ 2026-12-10 专属武器/自定义盔甲：跳过GUI，只发自定义装备不发默认铁套
         PVPCustomModeManager.CustomConfig selCfg = customCfg.get(name);
-        if (selCfg != null && !selCfg.specifiedWeapons.isEmpty()) {
-            // 只发专属武器，不发默认铁套
+        if (selCfg != null && (!selCfg.specifiedWeapons.isEmpty() || selCfg.customArmor)) {
+            // 只发专属武器 + 自定义盔甲，不发默认铁套
             giveSpecifiedWeapons(player, selCfg.specifiedWeapons);
+            giveCustomArmor(player, selCfg);
             equipmentConfirmed.add(name);
             cancelKickTimeout(name);
             player.sendMessage("§a§l装备已就绪（含专属武器: " + String.join("、", selCfg.specifiedWeapons) + "）");
-            plugin.getLogger().info("[PVP] 玩家 " + name + " 专属武器直接发放: " + String.join("、", selCfg.specifiedWeapons));
+            plugin.getLogger().info("[PVP] 玩家 " + name + " 专属武器直接发放: " + String.join("、", selCfg.specifiedWeapons)
+                    + (selCfg.customArmor ? " 盔甲:" + selCfg.armorHelmet + "/" + selCfg.armorChestplate + "/" + selCfg.armorLeggings + "/" + selCfg.armorBoots : ""));
             return;
         }
 
@@ -4813,6 +4822,7 @@ public class PVPArenaManager implements Listener {
 
     /** ★ 2026-12-10 专属武器发放：根据cfg.specifiedWeapons里的武器名直接发放对应物品 */
     private void giveSpecifiedWeapons(Player player, java.util.List<String> weapons) {
+        // ★ 先发专属武器
         for (String w : weapons) {
             List<Material> mats = resolveWeaponMaterials(w);
             if (mats.isEmpty()) {
@@ -4823,6 +4833,88 @@ public class PVPArenaManager implements Listener {
                 player.getInventory().addItem(makeSpecifiedItem(mat, w));
             }
         }
+    }
+
+    /** ★ 2026-12-11 发放自定义盔甲：customArmor=true时按头盔/胸甲/裤子/鞋子发放 */
+    private void giveCustomArmor(Player player, PVPCustomModeManager.CustomConfig cfg) {
+        if (!cfg.customArmor) return;
+        ensureZhCnLookup();
+        // 初始盔甲套装
+        String[] parts = {cfg.armorHelmet, cfg.armorChestplate, cfg.armorLeggings, cfg.armorBoots};
+        for (int i = 0; i < 4; i++) {
+            if (parts[i] == null || parts[i].isEmpty()) continue;
+            Material mat = resolveSingleMaterial(parts[i]);
+            if (mat != null && mat.isItem()) {
+                org.bukkit.inventory.ItemStack item = makeSpecifiedItem(mat, parts[i]);
+                // 穿戴到对应槽位
+                switch (i) {
+                    case 0: player.getInventory().setHelmet(item); break;
+                    case 1: player.getInventory().setChestplate(item); break;
+                    case 2: player.getInventory().setLeggings(item); break;
+                    case 3: player.getInventory().setBoots(item); break;
+                }
+            } else {
+                plugin.getLogger().warning("[PVP] 盔甲部件无法识别: " + parts[i] + " 玩家=" + player.getName());
+            }
+        }
+    }
+
+    /** ★ 2026-12-11 装备升级：击杀数达标后按规则升级盔甲，规则为空则按兜底顺序 */
+    private void tryArmorUpgrade(Player player, PVPCustomModeManager.CustomConfig cfg) {
+        if (!cfg.armorUpgradeEnabled || cfg.armorUpgradeKills <= 0) return;
+        String name = player.getName();
+        int kills = pvpKills.getOrDefault(name, 0);
+        if (kills < cfg.armorUpgradeKills) return;
+        // 确定当前阶段
+        int stage = 1;
+        for (int s : cfg.armorUpgradeRules.keySet()) {
+            if (s <= kills / cfg.armorUpgradeKills) stage = s;
+        }
+        String rule = cfg.armorUpgradeRules.get(stage);
+        if (rule == null || rule.isEmpty()) {
+            // ★ 规则为空 → 按兜底顺序：皮革→黄金→锁链→铁→钻石→合金
+            String[] fallback = {"皮革套装", "黄金套装", "锁链套装", "铁质套装", "钻石套装", "合金套装"};
+            stage = Math.min(stage - 1, fallback.length - 1);
+            if (stage < 0) stage = 0;
+            rule = fallback[stage];
+        }
+        // 展开套装并穿戴
+        String[] armor = PVPCustomModeManager.expandArmorSet(rule.replaceAll("[^+保护0-9附魔]+$", "").trim());
+        if (armor == null) {
+            // 规则里不是"xx套装"格式，尝试贪婪匹配
+            List<Material> mats = greedyMatchZhCn(rule);
+            if (mats.size() >= 4) {
+                player.getInventory().setHelmet(makeSpecifiedItem(mats.get(0), rule));
+                player.getInventory().setChestplate(makeSpecifiedItem(mats.get(1), rule));
+                player.getInventory().setLeggings(makeSpecifiedItem(mats.get(2), rule));
+                player.getInventory().setBoots(makeSpecifiedItem(mats.get(3), rule));
+                return;
+            }
+            plugin.getLogger().warning("[PVP] 装备升级规则无法解析: " + rule + " 玩家=" + name);
+            return;
+        }
+        ensureZhCnLookup();
+        org.bukkit.inventory.ItemStack[] items = new org.bukkit.inventory.ItemStack[4];
+        for (int i = 0; i < 4; i++) {
+            Material mat = resolveSingleMaterial(armor[i]);
+            items[i] = mat != null ? makeSpecifiedItem(mat, armor[i]) : null;
+        }
+        player.getInventory().setHelmet(items[0]);
+        player.getInventory().setChestplate(items[1]);
+        player.getInventory().setLeggings(items[2]);
+        player.getInventory().setBoots(items[3]);
+        plugin.getLogger().info("[PVP] 玩家 " + name + " 装备升级到第" + stage + "阶段: " + rule);
+    }
+
+    /** 解析单个物品名 → Material（官方精确→俗称归一→英文直传，不贪婪匹配） */
+    private Material resolveSingleMaterial(String name) {
+        String n = name.trim();
+        ensureZhCnLookup();
+        Material m = ZH_CN_ITEM_MAP.get(n);
+        if (m != null) return m;
+        m = ZH_CN_ITEM_MAP.get(normalizeZhAlias(n));
+        if (m != null) return m;
+        return Material.matchMaterial(n);
     }
 
     /** 解析武器名 → Material列表：①官方精确 ②俗称归一精确 ③贪婪匹配 ④英文直传 */

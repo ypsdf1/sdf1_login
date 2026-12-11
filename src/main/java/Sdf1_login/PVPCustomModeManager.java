@@ -73,6 +73,18 @@ public class PVPCustomModeManager {
         public boolean look = false;
         /** ★ 2026-12-10 专属武器：tool为数组时解析，指定武器直接发放不经过GUI */
         public java.util.List<String> specifiedWeapons = new java.util.ArrayList<>();
+        /** ★ 2026-12-11 自定义盔甲：true=按头盔/胸甲/裤子/鞋子发放，false=不发 */
+        public boolean customArmor = false;
+        public String armorHelmet = "";
+        public String armorChestplate = "";
+        public String armorLeggings = "";
+        public String armorBoots = "";
+        /** ★ 2026-12-11 装备升级：是否启用 */
+        public boolean armorUpgradeEnabled = false;
+        /** ★ 升级条件击杀数 */
+        public int armorUpgradeKills = 0;
+        /** ★ 升级规则：阶段号→盔甲描述（如 1→"铁质套装", 2→"铁质套装+保护1附魔"） */
+        public java.util.Map<Integer, String> armorUpgradeRules = new java.util.LinkedHashMap<>();
 
         public String describe() {
             // ★ 第120批：统一「是/否」用词，与 CLI 展示和按钮标签一致；盾牌改三态文案
@@ -717,7 +729,14 @@ public class PVPCustomModeManager {
             if (obj.has("强制装备")) {
                 com.google.gson.JsonElement fe = obj.get("强制装备");
                 if (fe.isJsonArray()) {
-                    for (com.google.gson.JsonElement e : fe.getAsJsonArray()) cfg.specifiedWeapons.add(e.getAsString());
+                    for (com.google.gson.JsonElement e : fe.getAsJsonArray()) {
+                        if (e.isJsonPrimitive()) {
+                            cfg.specifiedWeapons.add(e.getAsString());
+                        } else if (e.isJsonObject()) {
+                            // ★ 嵌套盔甲对象：{"自定义盔甲":true,"头盔":"皮革帽子",...}
+                            parseArmorConfig(cfg, e.getAsJsonObject());
+                        }
+                    }
                     cfg.itemsOn = true;
                 } else {
                     cfg.forceEquip = parseBoolStatic(fe.isJsonPrimitive() ? fe.getAsString() : String.valueOf(fe));
@@ -760,15 +779,51 @@ public class PVPCustomModeManager {
             if (obj.has("指定武器")) {
                 com.google.gson.JsonElement sw = obj.get("指定武器");
                 if (sw.isJsonArray()) {
-                    for (com.google.gson.JsonElement e : sw.getAsJsonArray()) cfg.specifiedWeapons.add(e.getAsString());
+                    for (com.google.gson.JsonElement e : sw.getAsJsonArray()) {
+                        String w = e.getAsString().trim();
+                        if (w.endsWith("套装")) {
+                            // ★ "xx套装" → 展开4件盔甲
+                            String[] armor = expandArmorSet(w);
+                            if (armor != null) {
+                                cfg.customArmor = true;
+                                cfg.armorHelmet = armor[0];
+                                cfg.armorChestplate = armor[1];
+                                cfg.armorLeggings = armor[2];
+                                cfg.armorBoots = armor[3];
+                            }
+                        } else {
+                            cfg.specifiedWeapons.add(w);
+                        }
+                    }
                 } else if (sw.isJsonPrimitive()) {
-                    // chuizi.md 表格值可能是顿号分隔字符串："重锤、烟花、鞘翅" → 拆分
+                    // chuizi.md 表格值可能是顿号分隔字符串："重锤、烟花、鞘翅、皮革套装" → 拆分
                     for (String w : sw.getAsString().split("[、,，]")) {
                         String t = w.trim();
-                        if (!t.isEmpty()) cfg.specifiedWeapons.add(t);
+                        if (t.endsWith("套装")) {
+                            String[] armor = expandArmorSet(t);
+                            if (armor != null) {
+                                cfg.customArmor = true;
+                                cfg.armorHelmet = armor[0];
+                                cfg.armorChestplate = armor[1];
+                                cfg.armorLeggings = armor[2];
+                                cfg.armorBoots = armor[3];
+                            }
+                        } else if (!t.isEmpty()) {
+                            cfg.specifiedWeapons.add(t);
+                        }
                     }
                 }
                 cfg.itemsOn = true;
+            }
+            // ★ 顶层装备升级/升级规则（chuizi.md表格格式）
+            if (obj.has("装备升级")) {
+                String upVal = obj.get("装备升级").getAsString();
+                cfg.armorUpgradeEnabled = parseBoolStatic(upVal);
+            }
+            if (obj.has("升级规则")) {
+                String ruleText = obj.get("升级规则").getAsString();
+                parseMdUpgradeRules(cfg, ruleText);
+                if (!cfg.armorUpgradeRules.isEmpty()) cfg.armorUpgradeEnabled = true;
             }
             // ★ tool 数组支持（tool=[武器1,武器2] → 指定武器，不经过GUI）
             //   tool 也支持字符串："tool":"开"/"tool":"启用" → itemsOn=true
@@ -854,6 +909,86 @@ public class PVPCustomModeManager {
             return obj.size() > 0 ? obj : null;
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /** ★ 解析嵌套盔甲对象：{"自定义盔甲":true,"头盔":"皮革帽子","衣服":"皮革胸甲",...} */
+    private void parseArmorConfig(CustomConfig cfg, com.google.gson.JsonObject armor) {
+        cfg.customArmor = parseBoolStatic(armor.has("自定义盔甲") ? armor.get("自定义盔甲").getAsString() : "false");
+        if (!cfg.customArmor) return;
+        if (armor.has("头盔")) cfg.armorHelmet = armor.get("头盔").getAsString();
+        if (armor.has("衣服") || armor.has("胸甲")) cfg.armorChestplate = armor.has("衣服") ? armor.get("衣服").getAsString() : armor.get("胸甲").getAsString();
+        if (armor.has("裤子")) cfg.armorLeggings = armor.get("裤子").getAsString();
+        if (armor.has("鞋子")) cfg.armorBoots = armor.get("鞋子").getAsString();
+        // ★ 装备升级
+        if (armor.has("装备升级")) {
+            com.google.gson.JsonObject up = armor.getAsJsonObject("装备升级");
+            cfg.armorUpgradeEnabled = parseBoolStatic(up.has("是否启用升级") ? up.get("是否启用升级").getAsString() : "false");
+            if (cfg.armorUpgradeEnabled) {
+                if (up.has("升级条件(击杀数)")) cfg.armorUpgradeKills = up.get("升级条件(击杀数)").getAsInt();
+                if (up.has("升级条件")) cfg.armorUpgradeKills = up.get("升级条件").getAsInt();
+                // ★ 升级规则：{"第N阶段":"...","第1阶段":"铁质套装",...}
+                if (up.has("升级规则") && up.get("升级规则").isJsonObject()) {
+                    com.google.gson.JsonObject rules = up.getAsJsonObject("升级规则");
+                    for (java.util.Map.Entry<String, com.google.gson.JsonElement> e : rules.entrySet()) {
+                        String k = e.getKey();
+                        if (k.startsWith("第") && k.contains("阶段")) {
+                            try {
+                                int stage = Integer.parseInt(k.replaceAll("[^0-9]", ""));
+                                cfg.armorUpgradeRules.put(stage, e.getValue().getAsString());
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** ★ "xx套装" → 4件盔甲名展开。皮革套装→皮革帽子/皮革胸甲/皮革裤子/皮革鞋子 */
+    public static String[] expandArmorSet(String setName) {
+        String base = setName.replace("套装", "").replace("质", "").trim();
+        // 材质名→4件套前缀映射
+        String[][] sets = {
+            {"皮革", "皮革"}, {"皮", "皮革"},
+            {"黄金", "金"}, {"金", "金"},
+            {"锁链", "锁链"}, {"链", "锁链"},
+            {"铁", "铁"},
+            {"钻石", "钻石"}, {"钻", "钻石"},
+            {"合金", "下界合金"}, {"下界合金", "下界合金"}, {"海", "下界合金"},
+        };
+        for (String[] s : sets) {
+            if (base.contains(s[0])) {
+                String m = s[1];
+                return new String[]{m + "帽子", m + "胸甲", m + "裤子", m + "鞋子"};
+            }
+        }
+        return null; // 未知套装
+    }
+
+    /** ★ 解析markdown表格里的升级规则文本："第一阶段：铁质套装<br>第二阶段：..." → Map<Integer,String> */
+    private void parseMdUpgradeRules(CustomConfig cfg, String ruleText) {
+        if (ruleText == null || ruleText.isEmpty()) return;
+        // 统一分隔符：<br> / 逗号 / 顿号 → 换行
+        String normalized = ruleText.replaceAll("<br\\s*/?>", "\n").replaceAll("[，,]", "\n");
+        String[] lines = normalized.split("\n");
+        int stage = 0;
+        for (String line : lines) {
+            String t = line.trim();
+            if (t.isEmpty()) continue;
+            // 提取"第N阶段"标记（N支持阿拉伯/中文/大写/罗马/英文数字）
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("第([0-9零一二三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟IVXLCDMivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)阶段").matcher(t);
+            if (m.find()) {
+                String numStr = m.group(1);
+                // ★ 复用AreaProtection智能数字解析：支持阿拉伯/中文/大写/罗马/英文数字
+                Integer stageNum = AreaProtection.parseSmartNumber(numStr);
+                stage = stageNum != null ? stageNum : 1;
+                // 去掉"第N阶段："前缀，剩下的就是盔甲描述
+                String desc = t.substring(m.end()).replaceAll("^[：:\\s]+", "").trim();
+                if (!desc.isEmpty()) cfg.armorUpgradeRules.put(stage, desc);
+            } else if (stage > 0 && !t.isEmpty()) {
+                // 无"第N阶段"前缀但属于上一个阶段（chuizi.md的<br>分割）
+                cfg.armorUpgradeRules.put(stage, t);
+            }
         }
     }
 
