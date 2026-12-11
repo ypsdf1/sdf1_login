@@ -4687,6 +4687,8 @@ public class PVPArenaManager implements Listener {
     // 数据源：插件数据目录 zh_cn.json（官方翻译生成器产物），键格式 item.minecraft.<snake_case材质名>
     // 惰性加载：zh_cn.json 可能晚于本插件生成；mtime 缓存：生成器更新文件后自动重载
     private static final Map<String, Material> ZH_CN_ITEM_MAP = new HashMap<>();
+    /** Material → 官方中文措辞（显示名用） */
+    private static final Map<Material, String> MATERIAL_ZH_NAME = new HashMap<>();
     private static File zhCnFileRef;
     private static long zhCnMtime = -1L;
     private static boolean zhCnLoadFailed = false;
@@ -4724,6 +4726,7 @@ public class PVPArenaManager implements Listener {
                 Material m = Material.matchMaterial(matName);
                 if (m != null && m.isItem()) {
                     ZH_CN_ITEM_MAP.putIfAbsent(zh, m);
+                    MATERIAL_ZH_NAME.putIfAbsent(m, zh);
                     count++;
                 }
             }
@@ -4747,31 +4750,105 @@ public class PVPArenaManager implements Listener {
         };
     }
 
+    /**
+     * ★ 2026-12-11 贪婪匹配：从自然语言/一坨文本中提取zh_cn.json物品名
+     * 层1 子串精确：物品名连续出现在剩余文本 → 全部剥离继续（允许多个，都是确证）
+     * 层2 字符集模糊：物品名的字全在剩余文本 → 候选必须唯一(==1)才剥离；>1打印候选提醒运维；0打印失败日志
+     * 直到全部匹配完毕或无法匹配则停止
+     */
+    private List<Material> greedyMatchZhCn(String text) {
+        List<Material> result = new ArrayList<>();
+        if (ZH_CN_ITEM_MAP.isEmpty()) return result;
+        StringBuilder remaining = new StringBuilder(text);
+        int guard = 0;
+        while (remaining.length() > 0 && guard++ < 64) {
+            // 层1：子串精确命中（最长优先剥离，防短名抢长名）
+            List<String> hits = new ArrayList<>();
+            for (String zh : ZH_CN_ITEM_MAP.keySet()) {
+                if (remaining.indexOf(zh) >= 0) hits.add(zh);
+            }
+            if (!hits.isEmpty()) {
+                hits.sort((a, b) -> Integer.compare(b.length(), a.length()));
+                for (String zh : hits) {
+                    int pos = remaining.indexOf(zh);
+                    if (pos >= 0) {
+                        result.add(ZH_CN_ITEM_MAP.get(zh));
+                        remaining.delete(pos, pos + zh.length());
+                    }
+                }
+                continue;
+            }
+            // 层2：字符集模糊（候选必须唯一才发，歧义时提醒运维精准描述）
+            List<String> fuzzy = new ArrayList<>();
+            for (java.util.Map.Entry<String, Material> e : ZH_CN_ITEM_MAP.entrySet()) {
+                String zh = e.getKey();
+                if (zh.length() < 2) continue; // 单字太宽泛，跳过
+                boolean allIn = true;
+                for (int i = 0; i < zh.length(); i++) {
+                    if (remaining.indexOf(String.valueOf(zh.charAt(i))) < 0) { allIn = false; break; }
+                }
+                if (allIn) fuzzy.add(zh);
+            }
+            if (fuzzy.size() == 1) {
+                String zh = fuzzy.get(0);
+                result.add(ZH_CN_ITEM_MAP.get(zh));
+                // 剥离该物品名的所有字符（乱序命中也能清干净）
+                for (int i = 0; i < zh.length(); i++) {
+                    int idx = remaining.indexOf(String.valueOf(zh.charAt(i)));
+                    if (idx >= 0) remaining.deleteCharAt(idx);
+                }
+                continue;
+            }
+            if (fuzzy.size() > 1) {
+                plugin.getLogger().warning("[PVP] 专属武器模糊匹配' " + text + "' 有" + fuzzy.size()
+                        + "个候选: " + String.join("、", fuzzy) + "，请更精准描述");
+                break;
+            }
+            // 两层都空：剩余文本无法匹配，提醒运维写错或插件匹配失败
+            plugin.getLogger().warning("[PVP] 专属武器无法匹配剩余文本: '" + remaining
+                    + "'（原文: " + text + "），请检查武器名描述");
+            break;
+        }
+        return result;
+    }
+
     /** ★ 2026-12-10 专属武器发放：根据cfg.specifiedWeapons里的武器名直接发放对应物品 */
     private void giveSpecifiedWeapons(Player player, java.util.List<String> weapons) {
         for (String w : weapons) {
-            ItemStack item = makeSpecifiedWeapon(w);
-            if (item != null) {
-                player.getInventory().addItem(item);
-            } else {
+            List<Material> mats = resolveWeaponMaterials(w);
+            if (mats.isEmpty()) {
                 plugin.getLogger().warning("[PVP] 专属武器无法识别: " + w + " 玩家=" + player.getName());
+                continue;
+            }
+            for (Material mat : mats) {
+                player.getInventory().addItem(makeSpecifiedItem(mat, w));
             }
         }
     }
 
-    /** ★ 2026-12-10 根据武器名生成ItemStack（zh_cn.json 官方翻译反向查表 + 英文名直传回退） */
-    private ItemStack makeSpecifiedWeapon(String name) {
+    /** 解析武器名 → Material列表：①官方精确 ②俗称归一精确 ③贪婪匹配 ④英文直传 */
+    private List<Material> resolveWeaponMaterials(String name) {
         String n = name.trim();
         ensureZhCnLookup();
-        // ① zh_cn.json 官方翻译：中文名 → Material（覆盖全部官方物品，无硬编码局限）
-        Material mat = ZH_CN_ITEM_MAP.get(n);
-        if (mat == null) mat = ZH_CN_ITEM_MAP.get(normalizeZhAlias(n)); // ② 俗称归一后再查一次
-        if (mat == null) mat = Material.matchMaterial(n);              // ③ 英文名直传回退
-        if (mat == null) return null;
+        List<Material> out = new ArrayList<>();
+        Material m = ZH_CN_ITEM_MAP.get(n);
+        if (m != null) { out.add(m); return out; }
+        m = ZH_CN_ITEM_MAP.get(normalizeZhAlias(n));
+        if (m != null) { out.add(m); return out; }
+        out.addAll(greedyMatchZhCn(n));
+        if (!out.isEmpty()) return out;
+        m = Material.matchMaterial(n);
+        if (m != null) out.add(m);
+        return out;
+    }
+
+    /** ★ 2026-12-10 生成专属武器ItemStack（显示名用官方中文措辞） */
+    private ItemStack makeSpecifiedItem(Material mat, String rawName) {
         ItemStack item = new ItemStack(mat);
         ItemMeta m = item.getItemMeta();
         if (m != null) {
-            m.setDisplayName("§e§l" + n);
+            String disp = MATERIAL_ZH_NAME.getOrDefault(mat, rawName);
+            m.setDisplayName("§e§l" + disp);
             m.setLore(Arrays.asList("§7专属武器", PVP_ITEM_MARKER));
             item.setItemMeta(m);
         }
