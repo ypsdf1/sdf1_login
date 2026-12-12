@@ -90,9 +90,12 @@ public class AchievementEffectGuard implements Listener {
     private static final String ADV_SHINY_GEAR = "story/shiny_gear";
     /** 残骸裹身：整套下界合金盔甲（nether/netherite_armor） */
     private static final String ADV_NETHERITE = "nether/netherite_armor";
-    /** 三条装备成就（只撤销这三条；瞄准目标等其它成就不碰） */
+    /** ★ 2026-12-12 天空即为极限：在高空建造结构（adventure/sky's_the_limit）——
+     *  插件给缓降/漂浮等效果让玩家飞到高空建造即可触发，需管控 */
+    private static final String ADV_SKY_LIMIT = "adventure/sky's_the_limit";
+    /** 四条装备/建造成就（只撤销这四条；瞄准目标等其它成就不碰） */
     private static final List<String> ARMOR_ADV_KEYS = List.of(
-            ADV_OBTAIN_ARMOR, ADV_SHINY_GEAR, ADV_NETHERITE);
+            ADV_OBTAIN_ARMOR, ADV_SHINY_GEAR, ADV_NETHERITE, ADV_SKY_LIMIT);
     /** 已撤销过的 (玩家UUID:成就key)，避免同玩家同成就重复刷日志/刷提示（不同成就不互拦） */
     private final Set<String> revokedLogged = new HashSet<>();
     /** ★ 2026-12-02：玩家「独立完成」的成就（UUID:advKey）——完成瞬间身上没有插件给的
@@ -998,6 +1001,7 @@ public class AchievementEffectGuard implements Listener {
             case "story/obtain_armor": return "整装上阵";
             case "story/shiny_gear": return "钻石护体";
             case "nether/netherite_armor": return "残骸裹身";
+            case "adventure/sky's_the_limit": return "天空即为极限";
             default: return advKey;
         }
     }
