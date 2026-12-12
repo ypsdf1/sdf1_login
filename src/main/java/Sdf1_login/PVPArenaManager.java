@@ -4747,6 +4747,12 @@ public class PVPArenaManager implements Listener {
 
     /** zh_cn.json 官方措辞与中文俗称的极小归一表（仅措辞差异，不映射 Material） */
     private static String normalizeZhAlias(String n) {
+        // ★ 盔甲俗称归一：官方措辞是 皮革外套/皮革靴子/皮革帽子/海龟壳
+        // 模板里常用 胸甲/鞋子/头盔/海龟帽 → 统一归一到官方措辞
+        if (n.endsWith("胸甲")) n = n.substring(0, n.length() - 2) + "外套";   // 皮革胸甲 → 皮革外套
+        if (n.endsWith("鞋子")) n = n.substring(0, n.length() - 2) + "靴子";   // 皮革鞋子 → 皮革靴子
+        if (n.endsWith("头盔")) n = n.substring(0, n.length() - 2) + "帽子";   // 皮革头盔 → 皮革帽子
+        if (n.equals("海龟帽")) n = "海龟壳";
         return switch (n) {
             case "熟牛肉" -> "牛排";       // item.minecraft.cooked_beef
             case "烟花" -> "烟花火箭";     // item.minecraft.firework_rocket
