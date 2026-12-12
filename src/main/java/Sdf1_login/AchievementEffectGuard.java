@@ -304,6 +304,96 @@ public class AchievementEffectGuard implements Listener {
         //   拿过的受管控成就，高频定时器「MC 给一次就撤一次」；进场前已拿过的
         //   成就（老玩家手打过）永久不碰。不脱装备、不丢弃。
         startHighFrequencyRevokeTimer();
+        // ★ 2026-12-12 预缓存所有 advancement——sky's_the_limit 含撇号，
+        //   NamespacedKey 解析失败，Bukkit.getAdvancement 返回 null。
+        //   事件缓存（advCache）只在事件触发时填充，玩家成就来自插件加载
+        //   之前时缓存为空 → resolveAdvancement 返回 null → revokeAll 直接
+        //   return → 成就无法吊销。启动时预缓存所有 advancement 彻底解决。
+        Bukkit.getScheduler().runTaskLater(plugin, this::preCacheAllAdvancements, 40L);
+    }
+
+    /**
+     * ★ 2026-12-12 预缓存所有 advancement——启动时遍历 NMS 内部注册表，
+     *   把全部 Advancement 对象按 key 缓存到 advCache。
+     *
+     * <p>解决 sky's_the_limit 含撇号导致 NamespacedKey 解析失败的问题：
+     * Bukkit.getAdvancement(NamespacedKey) 无法构造含撇号的 key → 返回 null →
+     * resolveAdvancement 返回 null → revokeAll 直接 return → 成就无法吊销。
+     * 预缓存后 resolveAdvancement 永远从缓存命中，不再依赖 NamespacedKey。</p>
+     *
+     * <p>反射路径：CraftServer.server → MinecraftServer.advancementManager
+     *   → ServerAdvancementManager.advancements (Map<ResourceLocation, Advancement>)</p>
+     */
+    private void preCacheAllAdvancements() {
+        try {
+            Object craftServer = Bukkit.getServer();
+            // ① CraftServer.server → MinecraftServer
+            Object mcServer = null;
+            for (java.lang.reflect.Field f : craftServer.getClass().getDeclaredFields()) {
+                if (f.getName().equals("server")) {
+                    f.setAccessible(true);
+                    mcServer = f.get(craftServer);
+                    break;
+                }
+            }
+            if (mcServer == null) {
+                plugin.getLogger().warning("[成就防作弊] 预缓存: 未找到 CraftServer.server 字段");
+                return;
+            }
+            // ② MinecraftServer.advancementManager → ServerAdvancementManager
+            Object am = null;
+            Class<?> clazz = mcServer.getClass();
+            while (clazz != null && am == null) {
+                try {
+                    java.lang.reflect.Field f = clazz.getDeclaredField("advancementManager");
+                    f.setAccessible(true);
+                    am = f.get(mcServer);
+                } catch (NoSuchFieldException e) {
+                    clazz = clazz.getSuperclass();
+                }
+            }
+            if (am == null) {
+                plugin.getLogger().warning("[成就防作弊] 预缓存: 未找到 advancementManager 字段");
+                return;
+            }
+            // ③ ServerAdvancementManager.advancements → Map
+            Object advMap = null;
+            clazz = am.getClass();
+            while (clazz != null && advMap == null) {
+                try {
+                    java.lang.reflect.Field f = clazz.getDeclaredField("advancements");
+                    f.setAccessible(true);
+                    advMap = f.get(am);
+                } catch (NoSuchFieldException e) {
+                    clazz = clazz.getSuperclass();
+                }
+            }
+            if (advMap instanceof Map) {
+                int count = 0;
+                for (Object o : ((Map<?, ?>) advMap).values()) {
+                    if (o instanceof Advancement) {
+                        Advancement a = (Advancement) o;
+                        try {
+                            String key = a.getKey().getKey();
+                            advCache.put(key, a);
+                            count++;
+                        } catch (Throwable t) {
+                            // getKey() 可能对某些 key 抛异常——跳过该条目
+                            plugin.getLogger().fine("[成就防作弊] 预缓存跳过 key 获取失败: " + t);
+                        }
+                    }
+                }
+                plugin.getLogger().info("[成就防作弊] 预缓存完成: 共缓存 " + count + " 个成就");
+                if (count == 0) {
+                    plugin.getLogger().warning("[成就防作弊] 预缓存: 0 个成就被缓存，可能反射路径全部失败");
+                }
+            } else {
+                plugin.getLogger().warning("[成就防作弊] 预缓存: advancements 不是 Map 类型: "
+                        + (advMap == null ? "null" : advMap.getClass().getName()));
+            }
+        } catch (Throwable t) {
+            plugin.getLogger().warning("[成就防作弊] 预缓存异常: " + t);
+        }
     }
 
     /** 启动时加载 handCompleted.txt（每行 "uuid:advKey"；坏行跳过） */
