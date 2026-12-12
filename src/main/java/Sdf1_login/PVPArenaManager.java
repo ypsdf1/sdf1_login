@@ -4936,32 +4936,90 @@ public class PVPArenaManager implements Listener {
             if (stage < 0) stage = 0;
             rule = fallback[stage];
         }
+        // ★ 2026-12-12 重写：规则按 "+" 拆段——"铁质套装+保护1附魔+铁矛1杆"
+        //   段1=盔甲段、段2=附魔段(保护N附魔)、段3=武器段(材质N杆)
+        ensureZhCnLookup();
+        int enchantLevel = 0;      // 0=不附魔
+        String weaponPart = null;  // 武器段（如 "铁矛1杆"）
+        String armorPart = rule;
+        String[] segs = rule.split("\\+");
+        java.util.List<String> armorSegs = new java.util.ArrayList<>();
+        for (String seg : segs) {
+            String s = seg.trim();
+            if (s.isEmpty()) continue;
+            if (s.contains("附魔")) {
+                // 附魔段："保护1附魔" → 保护 I（"保护2附魔" → Protection II）
+                java.util.regex.Matcher em = java.util.regex.Pattern.compile("保护(\\d+)").matcher(s);
+                if (em.find()) enchantLevel = Integer.parseInt(em.group(1));
+            } else if (s.endsWith("杆") || s.contains("矛")) {
+                // 武器段："铁矛1杆" / "钻石矛1杆"
+                weaponPart = s;
+            } else {
+                armorSegs.add(s);
+            }
+        }
+        armorPart = armorSegs.isEmpty() ? rule : String.join("+", armorSegs);
         // 展开套装并穿戴
-        String[] armor = PVPCustomModeManager.expandArmorSet(rule.replaceAll("[^+保护0-9附魔]+$", "").trim());
+        String[] armor = PVPCustomModeManager.expandArmorSet(armorPart);
         if (armor == null) {
             // 规则里不是"xx套装"格式，尝试贪婪匹配
-            List<Material> mats = greedyMatchZhCn(rule);
+            List<Material> mats = greedyMatchZhCn(armorPart);
             if (mats.size() >= 4) {
-                player.getInventory().setHelmet(makeSpecifiedItem(mats.get(0), rule));
-                player.getInventory().setChestplate(makeSpecifiedItem(mats.get(1), rule));
-                player.getInventory().setLeggings(makeSpecifiedItem(mats.get(2), rule));
-                player.getInventory().setBoots(makeSpecifiedItem(mats.get(3), rule));
+                player.getInventory().setHelmet(makeSpecifiedItem(mats.get(0), armorPart));
+                player.getInventory().setChestplate(makeSpecifiedItem(mats.get(1), armorPart));
+                player.getInventory().setLeggings(makeSpecifiedItem(mats.get(2), armorPart));
+                player.getInventory().setBoots(makeSpecifiedItem(mats.get(3), armorPart));
+            } else {
+                plugin.getLogger().warning("[PVP] 装备升级规则无法解析: " + rule + " 玩家=" + name);
                 return;
             }
-            plugin.getLogger().warning("[PVP] 装备升级规则无法解析: " + rule + " 玩家=" + name);
-            return;
+        } else {
+            org.bukkit.inventory.ItemStack[] items = new org.bukkit.inventory.ItemStack[4];
+            for (int i = 0; i < 4; i++) {
+                Material mat = resolveSingleMaterial(armor[i]);
+                items[i] = mat != null ? makeSpecifiedItem(mat, armor[i]) : null;
+            }
+            player.getInventory().setHelmet(items[0]);
+            player.getInventory().setChestplate(items[1]);
+            player.getInventory().setLeggings(items[2]);
+            player.getInventory().setBoots(items[3]);
+            // ★ 附魔段：保护N附魔 → 4件盔甲全部附保护N（强制附魔，覆盖已有）
+            if (enchantLevel > 0) {
+                org.bukkit.enchantments.Enchantment protection =
+                        org.bukkit.enchantments.Enchantment.getByKey(org.bukkit.NamespacedKey.minecraft("protection"));
+                if (protection != null) {
+                    for (int i = 0; i < 4; i++) {
+                        if (items[i] != null) {
+                            items[i].addUnsafeEnchantment(protection, enchantLevel);
+                        }
+                    }
+                }
+            }
         }
-        ensureZhCnLookup();
-        org.bukkit.inventory.ItemStack[] items = new org.bukkit.inventory.ItemStack[4];
-        for (int i = 0; i < 4; i++) {
-            Material mat = resolveSingleMaterial(armor[i]);
-            items[i] = mat != null ? makeSpecifiedItem(mat, armor[i]) : null;
+        // ★ 武器段："铁矛1杆" → 材质名+数量（贪婪匹配解析材质）
+        if (weaponPart != null) {
+            java.util.regex.Matcher wm = java.util.regex.Pattern.compile("^(.+?)(\\d+)杆$").matcher(weaponPart);
+            String wName = weaponPart;
+            int wCount = 1;
+            if (wm.find()) {
+                wName = wm.group(1);
+                wCount = Integer.parseInt(wm.group(2));
+            }
+            List<Material> wMats = resolveWeaponMaterials(wName);
+            if (!wMats.isEmpty()) {
+                for (int i = 0; i < wCount && i < 16; i++) {
+                    player.getInventory().addItem(makeSpecifiedItem(wMats.get(0), wName));
+                }
+            } else {
+                plugin.getLogger().warning("[PVP] 装备升级武器段无法解析: " + weaponPart + " 玩家=" + name);
+            }
         }
-        player.getInventory().setHelmet(items[0]);
-        player.getInventory().setChestplate(items[1]);
-        player.getInventory().setLeggings(items[2]);
-        player.getInventory().setBoots(items[3]);
-        plugin.getLogger().info("[PVP] 玩家 " + name + " 装备升级到第" + stage + "阶段: " + rule);
+        // ★ 玩家提示（升级成功必须让玩家知道）
+        player.sendMessage("§a§l[PVP] §f击杀 §e" + kills + " §f次！装备升级到 §e第" + stage + "阶段§7: " + rule);
+        player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.6f, 1.4f);
+        plugin.getLogger().info("[PVP] 玩家 " + name + " 装备升级到第" + stage + "阶段: " + rule
+                + (enchantLevel > 0 ? " 附魔=保护" + enchantLevel : "")
+                + (weaponPart != null ? " 武器=" + weaponPart : ""));
     }
 
     /** 解析单个物品名 → Material（官方精确→俗称归一→英文直传，不贪婪匹配） */
