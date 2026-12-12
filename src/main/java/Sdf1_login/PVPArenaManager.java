@@ -4949,7 +4949,82 @@ public class PVPArenaManager implements Listener {
             m.setLore(Arrays.asList("§7专属武器", PVP_ITEM_MARKER));
             item.setItemMeta(m);
         }
+        // ★ 2026-12-12 药水效果：POTION/SPLASH_POTION/LINGERING_POTION 需通过 PotionMeta 写入效果，
+        //   否则玩家拿到的是无效果空瓶（实测"速度药水无效"根因）。
+        if (mat == Material.POTION || mat == Material.SPLASH_POTION || mat == Material.LINGERING_POTION) {
+            PotionEffectType pet = resolvePotionEffect(rawName);
+            if (pet != null && m instanceof PotionMeta) {
+                PotionMeta pm = (PotionMeta) m;
+                // 迅捷/治疗等即时药水：持续 3 分钟（3600 tick）， amplifier 0
+                PotionEffect eff = new PotionEffect(pet, 3600, 0, false, false);
+                pm.addCustomEffect(eff, true);
+                item.setItemMeta(pm);
+                plugin.getLogger().info("[PVP] 药水效果已写入: " + rawName + " → " + pet.getName()
+                        + " 物品=" + item.getType().name());
+            } else if (pet == null) {
+                plugin.getLogger().warning("[PVP] 药水名无法识别效果: " + rawName
+                        + "（物品已生成但无效果，请检查模板中的药水名）");
+            }
+        }
         return item;
+    }
+
+    /** ★ 2026-12-12 中文药水名 → PotionEffectType（去掉"药水"后缀查表 + 常见别名） */
+    private static PotionEffectType resolvePotionEffect(String rawName) {
+        if (rawName == null) return null;
+        String n = rawName.trim();
+        // 去掉"药水"/"喷溅药水"/"滞留药水"后缀，取纯效果名
+        String effectName = n;
+        if (n.endsWith("喷溅药水")) effectName = n.substring(0, n.length() - 4);
+        else if (n.endsWith("滞留药水")) effectName = n.substring(0, n.length() - 4);
+        else if (n.endsWith("药水")) effectName = n.substring(0, n.length() - 2);
+        // 常见别名归一化
+        if (effectName.equals("速度")) effectName = "迅捷";
+        if (effectName.equals("生命恢复药水") || effectName.equals("再生药水")) effectName = "生命恢复";
+        if (effectName.equals("治疗药水")) effectName = "瞬间治疗";
+        if (effectName.equals("抗火药水") || effectName.equals("防火药水")) effectName = "抗火";
+        if (effectName.equals("水下呼吸药水")) effectName = "水下呼吸";
+        if (effectName.equals("隐身药水")) effectName = "隐身";
+        if (effectName.equals("夜视药水")) effectName = "夜视";
+        if (effectName.equals("力量药水")) effectName = "力量";
+        if (effectName.equals("跳跃提升药水") || effectName.equals("弹跳药水")) effectName = "跳跃提升";
+        if (effectName.equals("抗性药水") || effectName.equals("伤害吸收药水")) effectName = "抗性提升";
+        // 查表
+        switch (effectName) {
+            case "迅捷": return PotionEffectType.SPEED;
+            case "急迫": return PotionEffectType.HASTE;
+            case "力量": return PotionEffectType.STRENGTH;
+            case "瞬间治疗": return PotionEffectType.INSTANT_HEALTH;
+            case "跳跃提升": return PotionEffectType.JUMP_BOOST;
+            case "生命恢复": return PotionEffectType.REGENERATION;
+            case "抗性提升": return PotionEffectType.RESISTANCE;
+            case "抗火": return PotionEffectType.FIRE_RESISTANCE;
+            case "水下呼吸": return PotionEffectType.WATER_BREATHING;
+            case "隐身": return PotionEffectType.INVISIBILITY;
+            case "夜视": return PotionEffectType.NIGHT_VISION;
+            case "发光": return PotionEffectType.GLOWING;
+            case "生命提升": return PotionEffectType.HEALTH_BOOST;
+            case "伤害吸收": return PotionEffectType.ABSORPTION;
+            case "饱和": return PotionEffectType.SATURATION;
+            case "幸运": return PotionEffectType.LUCK;
+            case "村庄英雄": return PotionEffectType.HERO_OF_THE_VILLAGE;
+            case "缓降": return PotionEffectType.SLOW_FALLING;
+            case "潮涌能量": return PotionEffectType.CONDUIT_POWER;
+            case "海豚的恩惠": return PotionEffectType.DOLPHINS_GRACE;
+            case "缓慢": return PotionEffectType.SLOWNESS;
+            case "挖掘疲劳": return PotionEffectType.MINING_FATIGUE;
+            case "瞬间伤害": return PotionEffectType.INSTANT_DAMAGE;
+            case "反胃": return PotionEffectType.NAUSEA;
+            case "失明": return PotionEffectType.BLINDNESS;
+            case "饥饿": return PotionEffectType.HUNGER;
+            case "虚弱": return PotionEffectType.WEAKNESS;
+            case "中毒": return PotionEffectType.POISON;
+            case "凋零": return PotionEffectType.WITHER;
+            case "飘浮": return PotionEffectType.LEVITATION;
+            case "霉运": return PotionEffectType.UNLUCK;
+            case "黑暗": return PotionEffectType.DARKNESS;
+            default: return null;
+        }
     }
 
     /**
@@ -6315,6 +6390,12 @@ public class PVPArenaManager implements Listener {
         }
         room.members.add(name);
         roomByPlayer.put(name, room);
+        // ★ 2026-12-12 custom 房间：加入即下发 cfg（防止成员晚于 startRoom 加入时 customCfg 为空 → 开 GUI）
+        if ("custom".equals(room.model) && room.cfg != null) {
+            customCfg.put(name, room.cfg);
+            plugin.getLogger().info("[PVP房间] custom 房间 " + code + " 已向 " + name + " 下发配置: "
+                    + room.cfg.describeForLog());
+        }
         player.sendMessage("§a§l[PVP房间] 已登记加入房间 " + code + "，等待队长开始游戏");
         // ★ 给队长实时提示：谁加入了房间 + 提示可用 /pvp room start 开始游戏
         if (!name.equals(room.captain)) {
