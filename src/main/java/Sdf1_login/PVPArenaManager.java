@@ -6456,8 +6456,15 @@ public class PVPArenaManager implements Listener {
         // ★ 队长始终认定为房主（拥有选装权限）——room 模式不论 default/custom 都生效
         if (customModeOwner == null) customModeOwner = room.captain;
         // ★ custom 模型配置下发到全体成员（customCfg 按玩家名索引，选装/禁建方块等按它取）
-        if ("custom".equals(room.model)) {
+        if ("custom".equals(room.model) && room.cfg != null) {
             for (String m : room.members) customCfg.put(m, room.cfg);
+            // ★ 2026-12-12 房间模式全局旗标：startRoom 不走 finalizeJoin，
+            //   bareHands/noBuild 需在此手动设置，否则 onPlayerEnterPVPWorld 读不到
+            if (room.cfg.bareHands) bareHandsGlobal = true;
+            if (!room.cfg.blockBreakPlace) {
+                noBuildGlobal = true;
+                for (String m : room.members) noBuildPlayers.add(m);
+            }
         }
         // ★ 全员登记 roomByPlayer（开局后离场钩子按它判定房间归属）
         roomByPlayer.put(room.captain, room);
