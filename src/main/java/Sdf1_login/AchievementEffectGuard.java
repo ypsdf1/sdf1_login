@@ -324,104 +324,85 @@ public class AchievementEffectGuard implements Listener {
      * <p>反射路径：CraftServer.server → MinecraftServer.advancementManager
      *   → ServerAdvancementManager.advancements (Map<ResourceLocation, Advancement>)</p>
      */
-    private void preCacheAllAdvancements() {
+    /**
+     * ★ 2026-12-12 暴力查找 advancement 注册表——不依赖任何字段名。
+     *
+     * <p>Paper 26.2 把 CraftServer.server 改成了 console，advancementManager 可能也改了。
+     * 按字段名查找永远找不到。改为暴力遍历：CraftServer 所有字段 → 每个非 null 值
+     * → 遍历该值所有字段 → 找到任何 Map 且 Map 值含 Advancement 对象 → 就是注册表。</p>
+     *
+     * @return advancement Map（可能为 null）
+     */
+    private Map<?, ?> findAdvancementRegistry() {
         try {
             Object craftServer = Bukkit.getServer();
-            // ★ 不再按字段名 "server" 查找——Paper 26.2 可能改了字段名。
-            //   改为遍历 CraftServer 所有字段（含继承链），找到有 advancementManager 字段的对象。
-            Object am = null;
+            // 遍历 CraftServer 所有字段（含继承链）
             Class<?> csClass = craftServer.getClass();
-            while (csClass != null && am == null) {
+            while (csClass != null) {
                 for (java.lang.reflect.Field f : csClass.getDeclaredFields()) {
                     try {
                         f.setAccessible(true);
                         Object val = f.get(craftServer);
                         if (val == null) continue;
-                        // 检查该对象是否有 advancementManager 字段
+                        // 遍历该值的所有字段（含继承链），找 Map
                         Class<?> vc = val.getClass();
                         while (vc != null) {
-                            try {
-                                vc.getDeclaredField("advancementManager");
-                                am = val;   // 找到了！这就是 MinecraftServer
-                                break;
-                            } catch (NoSuchFieldException e) {
-                                vc = vc.getSuperclass();
+                            for (java.lang.reflect.Field vf : vc.getDeclaredFields()) {
+                                try {
+                                    vf.setAccessible(true);
+                                    Object mapVal = vf.get(val);
+                                    if (mapVal instanceof Map) {
+                                        // 检查 Map 是否含 Advancement
+                                        for (Object o : ((Map<?, ?>) mapVal).values()) {
+                                            if (o instanceof Advancement) {
+                                                plugin.getLogger().info("[成就防作弊] 找到 advancement 注册表: "
+                                                        + "CraftServer." + f.getName()
+                                                        + "." + vf.getName()
+                                                        + " 类型=" + mapVal.getClass().getName());
+                                                return (Map<?, ?>) mapVal;
+                                            }
+                                        }
+                                    }
+                                } catch (Throwable t) {
+                                    // 字段无法访问——跳过
+                                }
                             }
+                            vc = vc.getSuperclass();
                         }
-                        if (am != null) break;
                     } catch (Throwable t) {
-                        // 某些字段无法访问——跳过
+                        // 字段无法访问——跳过
                     }
                 }
-                if (am == null) csClass = csClass.getSuperclass();
-            }
-            if (am == null) {
-                plugin.getLogger().warning("[成就防作弊] 预缓存: 未找到含 advancementManager 的对象，"
-                        + "CraftServer 类=" + craftServer.getClass().getName());
-                // 诊断：列出所有字段名
-                java.util.List<String> fieldNames = new java.util.ArrayList<>();
-                Class<?> dc = craftServer.getClass();
-                while (dc != null) {
-                    for (java.lang.reflect.Field f : dc.getDeclaredFields()) {
-                        fieldNames.add(dc.getSimpleName() + "." + f.getName() + ":" + f.getType().getSimpleName());
-                    }
-                    dc = dc.getSuperclass();
-                }
-                plugin.getLogger().warning("[成就防作弊] 预缓存: CraftServer 全部字段=" + fieldNames);
-                return;
-            }
-            // ② 从 MinecraftServer 取 advancementManager
-            Object advMgr = null;
-            Class<?> clazz = am.getClass();
-            while (clazz != null && advMgr == null) {
-                try {
-                    java.lang.reflect.Field f = clazz.getDeclaredField("advancementManager");
-                    f.setAccessible(true);
-                    advMgr = f.get(am);
-                } catch (NoSuchFieldException e) {
-                    clazz = clazz.getSuperclass();
-                }
-            }
-            if (advMgr == null) {
-                plugin.getLogger().warning("[成就防作弊] 预缓存: advancementManager 字段为 null");
-                return;
-            }
-            // ③ ServerAdvancementManager.advancements → Map
-            Object advMap = null;
-            clazz = advMgr.getClass();
-            while (clazz != null && advMap == null) {
-                try {
-                    java.lang.reflect.Field f = clazz.getDeclaredField("advancements");
-                    f.setAccessible(true);
-                    advMap = f.get(advMgr);
-                } catch (NoSuchFieldException e) {
-                    clazz = clazz.getSuperclass();
-                }
-            }
-            if (advMap instanceof Map) {
-                int count = 0;
-                for (Object o : ((Map<?, ?>) advMap).values()) {
-                    if (o instanceof Advancement) {
-                        Advancement a = (Advancement) o;
-                        try {
-                            String key = a.getKey().getKey();
-                            advCache.put(key, a);
-                            count++;
-                        } catch (Throwable t) {
-                            plugin.getLogger().fine("[成就防作弊] 预缓存跳过 key 获取失败: " + t);
-                        }
-                    }
-                }
-                plugin.getLogger().info("[成就防作弊] 预缓存完成: 共缓存 " + count + " 个成就");
-                if (count == 0) {
-                    plugin.getLogger().warning("[成就防作弊] 预缓存: 0 个成就被缓存，可能反射路径全部失败");
-                }
-            } else {
-                plugin.getLogger().warning("[成就防作弊] 预缓存: advancements 不是 Map 类型: "
-                        + (advMap == null ? "null" : advMap.getClass().getName()));
+                csClass = csClass.getSuperclass();
             }
         } catch (Throwable t) {
-            plugin.getLogger().warning("[成就防作弊] 预缓存异常: " + t);
+            plugin.getLogger().warning("[成就防作弊] findAdvancementRegistry 异常: " + t);
+        }
+        return null;
+    }
+
+    private void preCacheAllAdvancements() {
+        Map<?, ?> advMap = findAdvancementRegistry();
+        if (advMap == null) {
+            plugin.getLogger().warning("[成就防作弊] 预缓存: findAdvancementRegistry 返回 null——暴力遍历未找到含 Advancement 的 Map");
+            return;
+        }
+        int count = 0;
+        for (Object o : advMap.values()) {
+            if (o instanceof Advancement) {
+                Advancement a = (Advancement) o;
+                try {
+                    String key = a.getKey().getKey();
+                    advCache.put(key, a);
+                    count++;
+                } catch (Throwable t) {
+                    plugin.getLogger().fine("[成就防作弊] 预缓存跳过 key 获取失败: " + t);
+                }
+            }
+        }
+        plugin.getLogger().info("[成就防作弊] 预缓存完成: 共缓存 " + count + " 个成就");
+        if (count == 0) {
+            plugin.getLogger().warning("[成就防作弊] 预缓存: 0 个成就被缓存");
         }
     }
 
@@ -1169,77 +1150,28 @@ public class AchievementEffectGuard implements Listener {
                         + " 异常=" + t.getClass().getSimpleName() + ":" + t.getMessage());
             }
         }
-        // ★ 兜底：NamespacedKey 不支持撇号等特殊字符 → 反射遍历 NMS 内部注册表
-        //   路径：CraftServer.server → MinecraftServer.advancementManager → ServerAdvancementManager.advancements
+        // ★ 兜底：NamespacedKey 不支持撇号 → 暴力遍历 NMS 内部注册表（不依赖字段名）
         if (adv == null) {
-            try {
-                Object craftServer = Bukkit.getServer();
-                // ① CraftServer → MinecraftServer（遍历整个类继承链查找 server 字段）
-                Object mcServer = null;
-                Class<?> csClass = craftServer.getClass();
-                while (csClass != null && mcServer == null) {
-                    for (java.lang.reflect.Field f : csClass.getDeclaredFields()) {
-                        if (f.getName().equals("server")) {
-                            f.setAccessible(true);
-                            mcServer = f.get(craftServer);
-                            break;
-                        }
-                    }
-                    if (mcServer == null) csClass = csClass.getSuperclass();
-                }
-                if (mcServer == null) {
-                    plugin.getLogger().warning("[成就防作弊][诊断] 反射未找到 server 字段，遍历的类="
-                            + craftServer.getClass().getName());
-                } else {
-                    // ② MinecraftServer.advancementManager → ServerAdvancementManager
-                    Object am = null;
-                    Class<?> clazz = mcServer.getClass();
-                    while (clazz != null && am == null) {
+            Map<?, ?> advMap = findAdvancementRegistry();
+            if (advMap != null) {
+                for (Object o : advMap.values()) {
+                    if (o instanceof Advancement) {
+                        Advancement a = (Advancement) o;
                         try {
-                            java.lang.reflect.Field f = clazz.getDeclaredField("advancementManager");
-                            f.setAccessible(true);
-                            am = f.get(mcServer);
-                        } catch (NoSuchFieldException e) {
-                            clazz = clazz.getSuperclass();
-                        }
-                    }
-                    if (am == null) {
-                        plugin.getLogger().warning("[成就防作弊][诊断] 反射未找到 advancementManager 字段");
-                    } else {
-                        // ③ ServerAdvancementManager.advancements → Map<ResourceLocation, Advancement>
-                        Object advMap = null;
-                        clazz = am.getClass();
-                        while (clazz != null && advMap == null) {
-                            try {
-                                java.lang.reflect.Field f = clazz.getDeclaredField("advancements");
-                                f.setAccessible(true);
-                                advMap = f.get(am);
-                            } catch (NoSuchFieldException e) {
-                                clazz = clazz.getSuperclass();
+                            if (a.getKey().getKey().equals(plain)) {
+                                adv = a;
+                                plugin.getLogger().info("[成就防作弊][诊断] 暴力遍历找到 advancement key=" + plain
+                                        + " 类=" + a.getClass().getName());
+                                break;
                             }
-                        }
-                        if (advMap instanceof Map) {
-                            for (Object o : ((Map<?, ?>) advMap).values()) {
-                                if (o instanceof Advancement) {
-                                    Advancement a = (Advancement) o;
-                                    if (a.getKey().getKey().equals(plain)) {
-                                        adv = a;
-                                        plugin.getLogger().info("[成就防作弊][诊断] 反射找到 advancement key=" + plain
-                                                + " 类=" + a.getClass().getName());
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        if (adv == null) {
-                            plugin.getLogger().warning("[成就防作弊][诊断] 反射遍历 advancements 未命中 key=" + plain
-                                    + " map类型=" + (advMap == null ? "null" : advMap.getClass().getName()));
+                        } catch (Throwable t) {
+                            // getKey() 异常——跳过
                         }
                     }
                 }
-            } catch (Throwable t) {
-                plugin.getLogger().warning("[成就防作弊][诊断] 反射查找异常 key=" + plain
-                        + " 异常=" + t.getClass().getSimpleName() + ":" + t.getMessage());
+            }
+            if (adv == null) {
+                plugin.getLogger().warning("[成就防作弊][诊断] 暴力遍历未命中 key=" + plain);
             }
         }
         if (adv != null) advCache.put(plain, adv);
