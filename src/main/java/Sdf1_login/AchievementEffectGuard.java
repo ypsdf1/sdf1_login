@@ -327,17 +327,22 @@ public class AchievementEffectGuard implements Listener {
     private void preCacheAllAdvancements() {
         try {
             Object craftServer = Bukkit.getServer();
-            // ① CraftServer.server → MinecraftServer
+            // ① CraftServer → MinecraftServer（遍历整个类继承链查找 server 字段）
             Object mcServer = null;
-            for (java.lang.reflect.Field f : craftServer.getClass().getDeclaredFields()) {
-                if (f.getName().equals("server")) {
-                    f.setAccessible(true);
-                    mcServer = f.get(craftServer);
-                    break;
+            Class<?> csClass = craftServer.getClass();
+            while (csClass != null && mcServer == null) {
+                for (java.lang.reflect.Field f : csClass.getDeclaredFields()) {
+                    if (f.getName().equals("server")) {
+                        f.setAccessible(true);
+                        mcServer = f.get(craftServer);
+                        break;
+                    }
                 }
+                if (mcServer == null) csClass = csClass.getSuperclass();
             }
             if (mcServer == null) {
-                plugin.getLogger().warning("[成就防作弊] 预缓存: 未找到 CraftServer.server 字段");
+                plugin.getLogger().warning("[成就防作弊] 预缓存: 未找到 server 字段，遍历的类="
+                        + craftServer.getClass().getName());
                 return;
             }
             // ② MinecraftServer.advancementManager → ServerAdvancementManager
@@ -1133,17 +1138,22 @@ public class AchievementEffectGuard implements Listener {
         if (adv == null) {
             try {
                 Object craftServer = Bukkit.getServer();
-                // ① CraftServer.server → MinecraftServer
+                // ① CraftServer → MinecraftServer（遍历整个类继承链查找 server 字段）
                 Object mcServer = null;
-                for (java.lang.reflect.Field f : craftServer.getClass().getDeclaredFields()) {
-                    if (f.getName().equals("server")) {
-                        f.setAccessible(true);
-                        mcServer = f.get(craftServer);
-                        break;
+                Class<?> csClass = craftServer.getClass();
+                while (csClass != null && mcServer == null) {
+                    for (java.lang.reflect.Field f : csClass.getDeclaredFields()) {
+                        if (f.getName().equals("server")) {
+                            f.setAccessible(true);
+                            mcServer = f.get(craftServer);
+                            break;
+                        }
                     }
+                    if (mcServer == null) csClass = csClass.getSuperclass();
                 }
                 if (mcServer == null) {
-                    plugin.getLogger().warning("[成就防作弊][诊断] 反射未找到 CraftServer.server 字段");
+                    plugin.getLogger().warning("[成就防作弊][诊断] 反射未找到 server 字段，遍历的类="
+                            + craftServer.getClass().getName());
                 } else {
                     // ② MinecraftServer.advancementManager → ServerAdvancementManager
                     Object am = null;
