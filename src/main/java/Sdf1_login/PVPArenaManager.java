@@ -3271,6 +3271,15 @@ public class PVPArenaManager implements Listener {
         //   整个块被跳过 → 受害者连杀会话不清零 → 意外死亡后仍继续累加连杀（用户实测 bug）。
         arenaKillSessions.remove(vName);
         arenaTripleAnnounced.remove(vName);
+        // ★ 2026-12-12 被击杀归零升级进度：配置"被击杀是否归零进度"=true → 击杀数清零
+        PVPCustomModeManager.CustomConfig victimCfg = customCfg.get(vName);
+        if (victimCfg != null && victimCfg.armorUpgradeResetOnDeath) {
+            int hadKills = pvpKills.getOrDefault(vName, 0);
+            if (hadKills > 0) {
+                pvpKills.put(vName, 0);
+                plugin.getLogger().info("[PVP] 玩家 " + vName + " 被击杀，升级进度归零（原击杀数=" + hadKills + "）");
+            }
+        }
 
         // 总榜死亡数（第106批：公共/私人分流——私人房只记私人榜，不写公共DB会话）
         boolean victimInPrivate = isPrivateRoomWorld(player.getWorld().getName());

@@ -85,6 +85,8 @@ public class PVPCustomModeManager {
         public int armorUpgradeKills = 0;
         /** ★ 升级规则：阶段号→盔甲描述（如 1→"铁质套装", 2→"铁质套装+保护1附魔"） */
         public java.util.Map<Integer, String> armorUpgradeRules = new java.util.LinkedHashMap<>();
+        /** ★ 被击杀是否归零升级进度（击杀数清零重来） */
+        public boolean armorUpgradeResetOnDeath = false;
 
         public String describe() {
             // ★ 第120批：统一「是/否」用词，与 CLI 展示和按钮标签一致；盾牌改三态文案
@@ -932,6 +934,9 @@ public class PVPCustomModeManager {
             if (cfg.armorUpgradeEnabled) {
                 if (up.has("升级条件(击杀数)")) cfg.armorUpgradeKills = up.get("升级条件(击杀数)").getAsInt();
                 if (up.has("升级条件")) cfg.armorUpgradeKills = up.get("升级条件").getAsInt();
+                // ★ 被击杀是否归零升级进度
+                if (up.has("被击杀是否归零进度")) cfg.armorUpgradeResetOnDeath = parseBoolStatic(up.get("被击杀是否归零进度").getAsString());
+                if (up.has("被击杀是否归零")) cfg.armorUpgradeResetOnDeath = parseBoolStatic(up.get("被击杀是否归零").getAsString());
                 // ★ 升级规则：{"第N阶段":"...","第1阶段":"铁质套装",...}
                 if (up.has("升级规则") && up.get("升级规则").isJsonObject()) {
                     com.google.gson.JsonObject rules = up.getAsJsonObject("升级规则");
