@@ -353,15 +353,26 @@ public class AchievementEffectGuard implements Listener {
                                     vf.setAccessible(true);
                                     Object mapVal = vf.get(val);
                                     if (mapVal instanceof Map) {
-                                        // ★ 检查 Map key 是否含 "minecraft:" 前缀（advancement 注册表特征）
+                                        // ★ 检查 Map key 含 "minecraft:" 前缀 + Map 值是 Advancement 对象
+                                        //   （防止匹配到命令别名表等其它含 minecraft: key 的 Map）
                                         for (Object k : ((Map<?, ?>) mapVal).keySet()) {
                                             if (k != null && k.toString().startsWith("minecraft:")) {
-                                                plugin.getLogger().info("[成就防作弊] 找到 advancement 注册表: "
-                                                        + "CraftServer." + f.getName()
-                                                        + "." + vf.getName()
-                                                        + " 类型=" + mapVal.getClass().getName()
-                                                        + " key样本=" + k);
-                                                return (Map<?, ?>) mapVal;
+                                                // 检查值是否是 Advancement（NMS 或 Bukkit）
+                                                boolean hasAdvancement = false;
+                                                for (Object v : ((Map<?, ?>) mapVal).values()) {
+                                                    if (v != null && v.getClass().getName().toLowerCase().contains("advancement")) {
+                                                        hasAdvancement = true;
+                                                        break;
+                                                    }
+                                                }
+                                                if (hasAdvancement) {
+                                                    plugin.getLogger().info("[成就防作弊] 找到 advancement 注册表: "
+                                                            + "CraftServer." + f.getName()
+                                                            + "." + vf.getName()
+                                                            + " 类型=" + mapVal.getClass().getName()
+                                                            + " key样本=" + k);
+                                                    return (Map<?, ?>) mapVal;
+                                                }
                                             }
                                         }
                                     }
@@ -1160,7 +1171,12 @@ public class AchievementEffectGuard implements Listener {
                         + " 异常=" + t.getClass().getSimpleName() + ":" + t.getMessage());
             }
         }
-        // ★ 兜底：NamespacedKey 不支持撇号 → 暴力遍历 NMS 内部注册表（不依赖字段名）
+        // ★ 兜底1：NamespacedKey 不支持撇号 → 用反射绕过 NamespacedKey 验证，
+        //   直接构造含撇号的 key 查 Bukkit.getAdvancement
+        if (adv == null) {
+            adv = resolveAdvancementViaReflection(plain);
+        }
+        // ★ 兜底2：暴力遍历 NMS 内部注册表（不依赖字段名）
         if (adv == null) {
             Map<?, ?> advMap = findAdvancementRegistry();
             if (advMap != null) {
@@ -1196,19 +1212,68 @@ public class AchievementEffectGuard implements Listener {
     }
 
     /**
-     * ★ 2026-12-12 将 NMS Advancement 包装成 Bukkit Advancement（CraftAdvancement）。
-     * Paper 的 CraftAdvancement 构造器接受 NMS Advancement 对象。
+     * ★ 2026-12-12 反射绕过 NamespacedKey 验证——含撇号的 key 无法通过
+     *   NamespacedKey 构造器验证（撇号非法），但 Bukkit.getAdvancement 内部
+     *   只是 Map.get(key) 查找。用反射构造一个合法 NamespacedKey，再改 key 字段
+     *   为含撇号的值，直接查 CraftServer 的 advancement Map。
      */
-    private Advancement wrapNmsToBukkitAdvancement(Object nmsAdvancement) {
+    private Advancement resolveAdvancementViaReflection(String plain) {
         try {
-            Class<?> craftAdvClass = Class.forName("org.bukkit.craftbukkit.advancement.CraftAdvancement");
-            java.lang.reflect.Constructor<?> ctor = craftAdvClass.getConstructor(nmsAdvancement.getClass());
-            ctor.setAccessible(true);
-            return (Advancement) ctor.newInstance(nmsAdvancement);
+            // 用合法 key 构造 NamespacedKey（撇号替换为下划线）
+            String safeKey = plain.replace("'", "_");
+            NamespacedKey nk = NamespacedKey.minecraft(safeKey);
+            // 反射改 key 字段为含撇号的原始值
+            java.lang.reflect.Field keyField = NamespacedKey.class.getDeclaredField("key");
+            keyField.setAccessible(true);
+            keyField.set(nk, plain);
+            // 直接查 CraftServer.getAdvancement
+            Advancement adv = Bukkit.getAdvancement(nk);
+            if (adv != null) {
+                plugin.getLogger().info("[成就防作弊][诊断] 反射 NamespacedKey 绕过成功 key=" + plain
+                        + " 类=" + adv.getClass().getName());
+            }
+            return adv;
         } catch (Throwable t) {
-            plugin.getLogger().warning("[成就防作弊] wrapNmsToBukkitAdvancement 失败: " + t);
+            plugin.getLogger().warning("[成就防作弊][诊断] 反射 NamespacedKey 绕过失败 key=" + plain
+                    + " 异常=" + t.getClass().getSimpleName() + ":" + t.getMessage());
             return null;
         }
+    }
+
+    /**
+     * ★ 2026-12-12 将 NMS Advancement 包装成 Bukkit Advancement（CraftAdvancement）。
+     * Paper 的 CraftAdvancement 构造器接受 NMS Advancement 对象。
+     * ★ 修复：不再用 getConstructor(exactClass)——Paper 26.2 构造器参数类型可能
+     *   与 NMS 类不是精确匹配（接口/父类）。改为扫描所有构造器，用 isAssignableFrom
+     *   匹配参数类型，兼容任何签名。
+     */
+    private Advancement wrapNmsToBukkitAdvancement(Object nmsAdvancement) {
+        if (nmsAdvancement == null) return null;
+        try {
+            Class<?> craftAdvClass = Class.forName("org.bukkit.craftbukkit.advancement.CraftAdvancement");
+            for (java.lang.reflect.Constructor<?> ctor : craftAdvClass.getDeclaredConstructors()) {
+                try {
+                    ctor.setAccessible(true);
+                    Class<?>[] params = ctor.getParameterTypes();
+                    if (params.length == 0) continue;
+                    boolean match = true;
+                    for (Class<?> param : params) {
+                        if (!param.isAssignableFrom(nmsAdvancement.getClass())) {
+                            match = false;
+                            break;
+                        }
+                    }
+                    if (match) {
+                        return (Advancement) ctor.newInstance(nmsAdvancement);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            plugin.getLogger().warning("[成就防作弊] wrapNmsToBukkitAdvancement: 未找到匹配构造器, NMS类="
+                    + nmsAdvancement.getClass().getName());
+        } catch (Throwable t) {
+            plugin.getLogger().warning("[成就防作弊] wrapNmsToBukkitAdvancement 失败: " + t);
+        }
+        return null;
     }
 
     /** 是否是本插件要管的成就（只管这两条 potion 类成就） */
