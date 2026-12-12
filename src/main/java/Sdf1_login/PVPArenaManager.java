@@ -2628,23 +2628,31 @@ public class PVPArenaManager implements Listener {
         if (!(event.getEntity() instanceof Player player)) return;
         if (!inPVPArena.contains(player.getName())) return;
         if (event.getFinalDamage() <= 0) return;
-        // ★ 保命符消耗逻辑：先扣手持，再扣背包
+        // ★ 保命符消耗逻辑：先扣主手，再扣副手，再扣背包
         //   免除致命伤害的前提条件：背包里有 ≥1 个 TOTEM_OF_UNDYING
         boolean hasTotem = false;
-        // ① 先检查手持
+        // ① 先检查主手
         ItemStack mainHand = player.getInventory().getItemInMainHand();
         if (mainHand != null && mainHand.getType() == Material.TOTEM_OF_UNDYING) {
             hasTotem = true;
-            consumeTotem(player, mainHand, null);
+            consumeTotem(player, mainHand, null, -1);
         }
-        // ② 再检查背包（排除手持位已检查过的情况）
+        // ② 再检查副手
+        if (!hasTotem) {
+            ItemStack offHand = player.getInventory().getItemInOffHand();
+            if (offHand != null && offHand.getType() == Material.TOTEM_OF_UNDYING) {
+                hasTotem = true;
+                consumeTotem(player, offHand, null, 40);  // 副手槽位=40
+            }
+        }
+        // ③ 再检查背包（排除主手/副手位）
         if (!hasTotem) {
             for (int slot = 0; slot < player.getInventory().getSize(); slot++) {
-                if (slot == player.getInventory().getHeldItemSlot()) continue;
+                if (slot == player.getInventory().getHeldItemSlot() || slot == 40) continue;
                 ItemStack it = player.getInventory().getItem(slot);
                 if (it == null || it.getType() != Material.TOTEM_OF_UNDYING) continue;
                 hasTotem = true;
-                consumeTotem(player, it, slot);
+                consumeTotem(player, it, slot, -1);
                 break;
             }
         }
@@ -2660,19 +2668,23 @@ public class PVPArenaManager implements Listener {
         player.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING, player.getLocation().add(0, 1, 0), 20, 0.5, 0.5, 0.5, 0.1);
     }
 
-    /** 消耗一个保命符（手持位或指定槽位） */
-    private void consumeTotem(Player player, ItemStack totem, Integer slot) {
+    /** 消耗一个保命符（主手/副手/指定槽位） */
+    private void consumeTotem(Player player, ItemStack totem, Integer slot, int offHandSlot) {
         if (totem.getAmount() > 1) {
             ItemStack rest = totem.clone();
             rest.setAmount(totem.getAmount() - 1);
             if (slot != null) {
                 player.getInventory().setItem(slot, rest);
+            } else if (offHandSlot == 40) {
+                player.getInventory().setItemInOffHand(rest);
             } else {
                 player.getInventory().setItemInMainHand(rest);
             }
         } else {
             if (slot != null) {
                 player.getInventory().setItem(slot, null);
+            } else if (offHandSlot == 40) {
+                player.getInventory().setItemInOffHand(null);
             } else {
                 player.getInventory().setItemInMainHand(null);
             }

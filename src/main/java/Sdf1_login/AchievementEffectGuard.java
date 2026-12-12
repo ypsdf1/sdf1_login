@@ -90,9 +90,8 @@ public class AchievementEffectGuard implements Listener {
     private static final String ADV_SHINY_GEAR = "story/shiny_gear";
     /** 残骸裹身：整套下界合金盔甲（nether/netherite_armor） */
     private static final String ADV_NETHERITE = "nether/netherite_armor";
-    /** ★ 2026-12-12 天空即为极限：在高空建造结构（adventure/sky's_the_limit）——
-     *  插件给缓降/漂浮等效果让玩家飞到高空建造即可触发，需管控 */
-    private static final String ADV_SKY_LIMIT = "adventure/sky's_the_limit";
+    /** ★ 鞘翅/飞行：获得鞘翅（end/elytra）——玩家飞起来就触发，需管控 */
+    private static final String ADV_SKY_LIMIT = "end/elytra";
     /** 四条装备/建造成就（只撤销这四条；瞄准目标等其它成就不碰） */
     private static final List<String> ARMOR_ADV_KEYS = List.of(
             ADV_OBTAIN_ARMOR, ADV_SHINY_GEAR, ADV_NETHERITE, ADV_SKY_LIMIT);
@@ -1150,7 +1149,7 @@ public class AchievementEffectGuard implements Listener {
             case "story/obtain_armor": return "整装上阵";
             case "story/shiny_gear": return "钻石护体";
             case "nether/netherite_armor": return "残骸裹身";
-            case "adventure/sky's_the_limit": return "天空即为极限";
+            case "end/elytra": return "鞘翅";
             default: return advKey;
         }
     }
