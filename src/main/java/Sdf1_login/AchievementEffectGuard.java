@@ -329,14 +329,16 @@ public class AchievementEffectGuard implements Listener {
      *
      * <p>Paper 26.2 把 CraftServer.server 改成了 console，advancementManager 可能也改了。
      * 按字段名查找永远找不到。改为暴力遍历：CraftServer 所有字段 → 每个非 null 值
-     * → 遍历该值所有字段 → 找到任何 Map 且 Map 值含 Advancement 对象 → 就是注册表。</p>
+     * → 遍历该值所有字段 → 找到任何 Map 且 Map 的 key 含 "minecraft:" 前缀 → 就是注册表。</p>
+     *
+     * <p>★ 关键修正：Map 值是 NMS Advancement（net.minecraft...），不是 Bukkit Advancement
+     *   （org.bukkit...），instanceof Advancement 永远不匹配。改为检查 Map key 字符串。</p>
      *
      * @return advancement Map（可能为 null）
      */
     private Map<?, ?> findAdvancementRegistry() {
         try {
             Object craftServer = Bukkit.getServer();
-            // 遍历 CraftServer 所有字段（含继承链）
             Class<?> csClass = craftServer.getClass();
             while (csClass != null) {
                 for (java.lang.reflect.Field f : csClass.getDeclaredFields()) {
@@ -344,7 +346,6 @@ public class AchievementEffectGuard implements Listener {
                         f.setAccessible(true);
                         Object val = f.get(craftServer);
                         if (val == null) continue;
-                        // 遍历该值的所有字段（含继承链），找 Map
                         Class<?> vc = val.getClass();
                         while (vc != null) {
                             for (java.lang.reflect.Field vf : vc.getDeclaredFields()) {
@@ -352,26 +353,23 @@ public class AchievementEffectGuard implements Listener {
                                     vf.setAccessible(true);
                                     Object mapVal = vf.get(val);
                                     if (mapVal instanceof Map) {
-                                        // 检查 Map 是否含 Advancement
-                                        for (Object o : ((Map<?, ?>) mapVal).values()) {
-                                            if (o instanceof Advancement) {
+                                        // ★ 检查 Map key 是否含 "minecraft:" 前缀（advancement 注册表特征）
+                                        for (Object k : ((Map<?, ?>) mapVal).keySet()) {
+                                            if (k != null && k.toString().startsWith("minecraft:")) {
                                                 plugin.getLogger().info("[成就防作弊] 找到 advancement 注册表: "
                                                         + "CraftServer." + f.getName()
                                                         + "." + vf.getName()
-                                                        + " 类型=" + mapVal.getClass().getName());
+                                                        + " 类型=" + mapVal.getClass().getName()
+                                                        + " key样本=" + k);
                                                 return (Map<?, ?>) mapVal;
                                             }
                                         }
                                     }
-                                } catch (Throwable t) {
-                                    // 字段无法访问——跳过
-                                }
+                                } catch (Throwable t) {}
                             }
                             vc = vc.getSuperclass();
                         }
-                    } catch (Throwable t) {
-                        // 字段无法访问——跳过
-                    }
+                    } catch (Throwable t) {}
                 }
                 csClass = csClass.getSuperclass();
             }
@@ -384,20 +382,30 @@ public class AchievementEffectGuard implements Listener {
     private void preCacheAllAdvancements() {
         Map<?, ?> advMap = findAdvancementRegistry();
         if (advMap == null) {
-            plugin.getLogger().warning("[成就防作弊] 预缓存: findAdvancementRegistry 返回 null——暴力遍历未找到含 Advancement 的 Map");
+            plugin.getLogger().warning("[成就防作弊] 预缓存: findAdvancementRegistry 返回 null——暴力遍历未找到含 minecraft: key 的 Map");
             return;
         }
         int count = 0;
-        for (Object o : advMap.values()) {
-            if (o instanceof Advancement) {
-                Advancement a = (Advancement) o;
-                try {
-                    String key = a.getKey().getKey();
-                    advCache.put(key, a);
-                    count++;
-                } catch (Throwable t) {
-                    plugin.getLogger().fine("[成就防作弊] 预缓存跳过 key 获取失败: " + t);
+        for (Map.Entry<?, ?> entry : advMap.entrySet()) {
+            Object keyObj = entry.getKey();
+            Object valObj = entry.getValue();
+            if (keyObj == null) continue;
+            try {
+                String keyStr = keyObj.toString();
+                String plain = keyStr.startsWith("minecraft:") ? keyStr.substring("minecraft:".length()) : keyStr;
+                Advancement bukkitAdv = null;
+                if (valObj instanceof Advancement) {
+                    bukkitAdv = (Advancement) valObj;
+                } else {
+                    // ★ NMS Advancement——包装成 Bukkit CraftAdvancement
+                    bukkitAdv = wrapNmsToBukkitAdvancement(valObj);
                 }
+                if (bukkitAdv != null) {
+                    advCache.put(plain, bukkitAdv);
+                    count++;
+                }
+            } catch (Throwable t) {
+                // 跳过单条
             }
         }
         plugin.getLogger().info("[成就防作弊] 预缓存完成: 共缓存 " + count + " 个成就");
@@ -1156,20 +1164,27 @@ public class AchievementEffectGuard implements Listener {
         if (adv == null) {
             Map<?, ?> advMap = findAdvancementRegistry();
             if (advMap != null) {
-                for (Object o : advMap.values()) {
-                    if (o instanceof Advancement) {
-                        Advancement a = (Advancement) o;
-                        try {
-                            if (a.getKey().getKey().equals(plain)) {
-                                adv = a;
-                                plugin.getLogger().info("[成就防作弊][诊断] 暴力遍历找到 advancement key=" + plain
-                                        + " 类=" + a.getClass().getName());
-                                break;
+                for (Map.Entry<?, ?> entry : advMap.entrySet()) {
+                    Object keyObj = entry.getKey();
+                    Object valObj = entry.getValue();
+                    if (keyObj == null) continue;
+                    try {
+                        String keyStr = keyObj.toString();
+                        String entryPlain = keyStr.startsWith("minecraft:") ? keyStr.substring("minecraft:".length()) : keyStr;
+                        if (entryPlain.equals(plain)) {
+                            // ★ 值可能是 NMS Advancement——包装成 Bukkit Advancement
+                            if (valObj instanceof Advancement) {
+                                adv = (Advancement) valObj;
+                            } else {
+                                adv = wrapNmsToBukkitAdvancement(valObj);
                             }
-                        } catch (Throwable t) {
-                            // getKey() 异常——跳过
+                            if (adv != null) {
+                                plugin.getLogger().info("[成就防作弊][诊断] 暴力遍历找到 advancement key=" + plain
+                                        + " 类=" + (adv == null ? "null" : adv.getClass().getName()));
+                            }
+                            break;
                         }
-                    }
+                    } catch (Throwable t) {}
                 }
             }
             if (adv == null) {
@@ -1178,6 +1193,22 @@ public class AchievementEffectGuard implements Listener {
         }
         if (adv != null) advCache.put(plain, adv);
         return adv;
+    }
+
+    /**
+     * ★ 2026-12-12 将 NMS Advancement 包装成 Bukkit Advancement（CraftAdvancement）。
+     * Paper 的 CraftAdvancement 构造器接受 NMS Advancement 对象。
+     */
+    private Advancement wrapNmsToBukkitAdvancement(Object nmsAdvancement) {
+        try {
+            Class<?> craftAdvClass = Class.forName("org.bukkit.craftbukkit.advancement.CraftAdvancement");
+            java.lang.reflect.Constructor<?> ctor = craftAdvClass.getConstructor(nmsAdvancement.getClass());
+            ctor.setAccessible(true);
+            return (Advancement) ctor.newInstance(nmsAdvancement);
+        } catch (Throwable t) {
+            plugin.getLogger().warning("[成就防作弊] wrapNmsToBukkitAdvancement 失败: " + t);
+            return null;
+        }
     }
 
     /** 是否是本插件要管的成就（只管这两条 potion 类成就） */
