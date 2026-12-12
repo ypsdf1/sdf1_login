@@ -22,7 +22,8 @@
       "七牛云",
       "优云胜算",
       "zenmux",
-      "altare"
+      "altare",
+      "runcomputer"
     ],
     "混合类型": [
       "opencode",
@@ -321,7 +322,8 @@
       "url": "https://api.howtofix.id/v1",
       "说明": "注册需要梯子，每天签到赠送5$，注册送50$"
     },
-    "subq": "https://api.subq.ai/v1"
+    "subq": "https://api.subq.ai/v1",
+    "runcomputer": "https://api.runcomputer.id/v1"
   },
   "芯片厂商": {
     "nvidia": "https://integrate.api.nvidia.com/v1",
