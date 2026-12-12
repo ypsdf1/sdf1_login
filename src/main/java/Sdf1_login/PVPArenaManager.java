@@ -2628,32 +2628,23 @@ public class PVPArenaManager implements Listener {
         if (!(event.getEntity() instanceof Player player)) return;
         if (!inPVPArena.contains(player.getName())) return;
         if (event.getFinalDamage() <= 0) return;
-        // 检查玩家是否持有保命符——用槽位遍历 + setItem 确保消耗生效
+        // ★ 保命符消耗逻辑：先扣手持，再扣背包
+        //   免除致命伤害的前提条件：背包里有 ≥1 个 TOTEM_OF_UNDYING
         boolean hasTotem = false;
-        for (int slot = 0; slot < player.getInventory().getSize(); slot++) {
-            ItemStack it = player.getInventory().getItem(slot);
-            if (it == null || it.getType() != Material.TOTEM_OF_UNDYING) continue;
-            ItemMeta m = it.getItemMeta();
-            if (m == null) continue;
-            // ★ 诊断：首次打印图腾的 display name + lore
-            if (!totemDiagPrinted) {
-                totemDiagPrinted = true;
-                plugin.getLogger().info("[PVP] 保命符诊断 displayName=" + (m.hasDisplayName() ? m.getDisplayName() : "null")
-                        + " lore=" + m.getLore() + " marker=" + PVP_ITEM_MARKER);
-            }
-            // ★ 用 lore marker 或 display name 包含“保命符”识别
-            boolean loreMatch = m.getLore() != null && m.getLore().contains(PVP_ITEM_MARKER);
-            boolean nameMatch = m.hasDisplayName() && m.getDisplayName().contains("保命符");
-            if (loreMatch || nameMatch) {
+        // ① 先检查手持
+        ItemStack mainHand = player.getInventory().getItemInMainHand();
+        if (mainHand != null && mainHand.getType() == Material.TOTEM_OF_UNDYING) {
+            hasTotem = true;
+            consumeTotem(player, mainHand, null);
+        }
+        // ② 再检查背包（排除手持位已检查过的情况）
+        if (!hasTotem) {
+            for (int slot = 0; slot < player.getInventory().getSize(); slot++) {
+                if (slot == player.getInventory().getHeldItemSlot()) continue;
+                ItemStack it = player.getInventory().getItem(slot);
+                if (it == null || it.getType() != Material.TOTEM_OF_UNDYING) continue;
                 hasTotem = true;
-                // ★ 消耗保命符——用 setItem 确保写入生效
-                if (it.getAmount() > 1) {
-                    ItemStack rest = it.clone();
-                    rest.setAmount(it.getAmount() - 1);
-                    player.getInventory().setItem(slot, rest);
-                } else {
-                    player.getInventory().setItem(slot, null);
-                }
+                consumeTotem(player, it, slot);
                 break;
             }
         }
@@ -2667,6 +2658,25 @@ public class PVPArenaManager implements Listener {
         player.sendMessage("§d保命符生效！免除了一次致命伤害！");
         player.playSound(player.getLocation(), Sound.ITEM_TOTEM_USE, 1.0f, 1.0f);
         player.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING, player.getLocation().add(0, 1, 0), 20, 0.5, 0.5, 0.5, 0.1);
+    }
+
+    /** 消耗一个保命符（手持位或指定槽位） */
+    private void consumeTotem(Player player, ItemStack totem, Integer slot) {
+        if (totem.getAmount() > 1) {
+            ItemStack rest = totem.clone();
+            rest.setAmount(totem.getAmount() - 1);
+            if (slot != null) {
+                player.getInventory().setItem(slot, rest);
+            } else {
+                player.getInventory().setItemInMainHand(rest);
+            }
+        } else {
+            if (slot != null) {
+                player.getInventory().setItem(slot, null);
+            } else {
+                player.getInventory().setItemInMainHand(null);
+            }
+        }
     }
 
     /**

@@ -395,6 +395,18 @@ public class AchievementEffectGuard implements Listener {
             return;
         }
         int count = 0;
+        // ★ 诊断：打印含 sky/limit 的 key
+        for (Map.Entry<?, ?> entry : advMap.entrySet()) {
+            Object keyObj = entry.getKey();
+            if (keyObj != null) {
+                String ks = keyObj.toString().toLowerCase();
+                if (ks.contains("sky") || ks.contains("limit") || ks.contains("elytra")) {
+                    plugin.getLogger().info("[成就防作弊][诊断] 预缓存中含sky/limit/elytra的key: " + keyObj.toString()
+                            + " class=" + keyObj.getClass().getName()
+                            + " valClass=" + (entry.getValue() != null ? entry.getValue().getClass().getName() : "null"));
+                }
+            }
+        }
         for (Map.Entry<?, ?> entry : advMap.entrySet()) {
             Object keyObj = entry.getKey();
             Object valObj = entry.getValue();
