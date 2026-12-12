@@ -758,6 +758,8 @@ function queryIpLocation($ip) {
         $row = $result->fetchArray(SQLITE3_ASSOC);
         if ($row && isset($row['location'])) {
             $cachedLoc = $row['location'];
+            // ★ 2026-12-12 清理旧缓存脏数据（"北京北京联通北京 Province"→"北京 联通"）
+            $cachedLoc = normalizeIpLocation($cachedLoc);
             $cachedHash = isset($row['chain_hash']) ? $row['chain_hash'] : '';
             // ★ 供应商链变更时缓存失效
             list($curChain, $curHash) = ipProviderChain();
@@ -994,6 +996,60 @@ function translateEnToCn($loc) {
 }
 
 /**
+ * ★ 2026-12-12 清理 IP 属地字符串——去重、去残留英文、去 ISP 里的城市名
+ *
+ * <p>问题实锤：uapipro 返回 region="北京 北京"（直辖市省=市），代码去空格后变"北京北京"；
+ *   isp="联通北京"（运营商带城市名）→ 最终"北京北京 联通北京 Province"——
+ *   "北京北京"无意义、"联通北京"不是运营商名、"Province"是残留英文。</p>
+ *
+ * <p>修复：拆分位置部分与运营商部分，位置部分去重（"北京北京"→"北京"），
+ *   运营商部分去掉城市名（"联通北京"→"联通"），去掉残留英文（Province/City 等）。</p>
+ */
+function normalizeIpLocation($loc) {
+    if (!$loc || $loc === '-' || $loc === '内网IP' || $loc === '查询失败') return $loc;
+
+    // 直辖市名（省=市，去重用）
+    $municipalities = ['北京', '天津', '上海', '重庆'];
+    // 省/直辖市名（用于从 ISP 里剥离城市名）
+    $provinces = ['北京','天津','上海','重庆','河北','山西','辽宁','吉林','黑龙江',
+        '江苏','浙江','安徽','福建','江西','山东','河南','湖北','湖南','广东','海南',
+        '四川','贵州','云南','陕西','甘肃','青海','内蒙古','广西','西藏','宁夏','新疆',
+        '香港','澳门','台湾'];
+
+    // 按第一个空格拆分：位置部分 vs 运营商部分
+    $parts = preg_split('/\s+/', $loc, 2);
+    $locationPart = isset($parts[0]) ? $parts[0] : '';
+    $operatorPart = isset($parts[1]) ? $parts[1] : '';
+
+    // ★ 位置部分去重：直辖市省=市导致"北京北京"→"北京"
+    //   也处理"北京北京市"→"北京"
+    foreach ($municipalities as $m) {
+        // 去掉连续重复的直辖市名（"北京北京"→"北京"）
+        $locationPart = preg_replace('/' . preg_quote($m, '/') . '{2,}/u', $m, $locationPart);
+        // 去掉末尾"市"（"北京市"→"北京"）
+        $locationPart = preg_replace('/' . preg_quote($m . '市', '/') . '/u', $m, $locationPart);
+    }
+
+    // ★ 运营商部分清理
+    if ($operatorPart !== '') {
+        // 去掉残留英文词（Province/City/Communications 等）
+        $operatorPart = preg_replace('/\b(Province|City|Communications?|Group|Co\.?|Ltd\.?|Limited|Corporation|Corp\.?|Inc\.?|LLC|Network|Technologies?|Technology|Telecommunications|Broadband|Wireless|Internet|Services?|Solutions?|Systems?|Holding|Holdings|Company|Enterprises?|Pte\.?|Sdn|Bhd|AG|GmbH|SA|NV|BV|PLC|LP|LLP)\b/i', '', $operatorPart);
+        $operatorPart = trim($operatorPart);
+        // 去掉运营商里带的省/市名（"联通北京"→"联通"、"电信南京"→"电信"）
+        foreach ($provinces as $p) {
+            $operatorPart = preg_replace('/' . preg_quote($p, '/') . '/u', '', $operatorPart);
+        }
+        $operatorPart = trim($operatorPart);
+    }
+
+    // ★ 重组
+    if ($operatorPart !== '') {
+        return $locationPart . ' ' . $operatorPart;
+    }
+    return $locationPart;
+}
+
+/**
  * 读取 ipcfg.json 配置（IP查询接口供应商配置）
  * 返回 ['key' => ['uapipro' => null|'xxx', 'ip9' => ['baseurl'=>'', 'token'=>null], 'ipwhois'=>null], ...]
  */
@@ -1098,10 +1154,14 @@ function queryIpViaProvider($provider, $ip, &$bestResult) {
                         if ($d && isset($d['ret']) && $d['ret'] == 200) {
                             $item = isset($d['data'][0]) && is_array($d['data'][0]) ? $d['data'][0] : (isset($d['data']['prov']) ? $d['data'] : null);
                             if ($item) {
+                                $prov = isset($item['prov']) ? trim($item['prov']) : '';
+                                $city = isset($item['city']) ? trim($item['city']) : '';
+                                $isp = isset($item['isp']) ? trim($item['isp']) : '';
                                 $loc = '';
-                                if (isset($item['prov'])) $loc .= $item['prov'];
-                                if (isset($item['city'])) $loc .= $item['city'];
-                                if (isset($item['isp'])) $loc .= ' ' . $item['isp'];
+                                if ($prov !== '' && $city !== '' && $prov !== $city) $loc = $prov . ' ' . $city;
+                                elseif ($prov !== '') $loc = $prov;
+                                elseif ($city !== '') $loc = $city;
+                                if ($isp !== '' && $isp !== $loc) $loc .= ' ' . $isp;
                                 $loc = trim($loc);
                                 if (isValidIpLocationFormat($loc)) return $loc;
                                 if (!$bestResult) $bestResult = $loc;
@@ -1316,6 +1376,8 @@ function doQueryIpLocation($ip) {
         if ($loc !== null) {
             // ★ 英文结果翻译为中文
             $translated = translateEnToCn($loc);
+            // ★ 2026-12-12 清理：去重（"北京北京"→"北京"）、去残留英文（Province）、去 ISP 城市名（"联通北京"→"联通"）
+            $translated = normalizeIpLocation($translated);
             $cache[$ip] = ['location' => $translated, 'ip' => $ip];
             return $cache[$ip];
         }
@@ -1362,6 +1424,8 @@ function queryIpLocationWithTimeout($ip, $timeout) {
         $row = $result->fetchArray(SQLITE3_ASSOC);
         if ($row && isset($row['location'])) {
             $cachedLoc = $row['location'];
+            // ★ 2026-12-12 清理旧缓存脏数据（"北京北京联通北京 Province"→"北京 联通"）
+            $cachedLoc = normalizeIpLocation($cachedLoc);
             $cachedHash = isset($row['chain_hash']) ? $row['chain_hash'] : '';
             // ★ 供应商链变更时缓存失效
             list($curChain, $curHash) = ipProviderChain();
@@ -1596,11 +1660,21 @@ function queryIpLocationFromIp9($ip) {
 
     if ($item) {
         $loc = '';
-
-        // ★ 优先使用 prov + city 格式
-        if (isset($item['prov'])) $loc .= $item['prov'];
-        if (isset($item['city'])) $loc .= $item['city'];
-        if (isset($item['isp'])) $loc .= ' ' . $item['isp'];
+        // ★ 优先使用 prov + city 格式（去重：省=市时不重复）
+        $prov = isset($item['prov']) ? trim($item['prov']) : '';
+        $city = isset($item['city']) ? trim($item['city']) : '';
+        $isp = isset($item['isp']) ? trim($item['isp']) : '';
+        // 省和市同名（北京/上海/天津/重庆）只显示一次
+        if ($prov !== '' && $city !== '' && $prov !== $city) {
+            $loc = $prov . ' ' . $city;
+        } elseif ($prov !== '') {
+            $loc = $prov;
+        } elseif ($city !== '') {
+            $loc = $city;
+        }
+        if ($isp !== '' && $isp !== $loc) {
+            $loc .= ' ' . $isp;
+        }
 
         if (strlen($loc) > 0) {
             @error_log("[IP9] SUCCESS: $ip -> $loc");
@@ -1655,7 +1729,8 @@ function adminListUsers() {
                         } elseif (!isValidIpLocationFormat($row['location'])) {
                             $invalidIps4[] = $row['ip_address'];
                         } else {
-                            $locCache[$row['ip_address']] = $row['location'];
+                            // ★ 2026-12-12 清理旧缓存脏数据
+                            $locCache[$row['ip_address']] = normalizeIpLocation($row['location']);
                         }
                     }
                     if (!empty($invalidIps4)) {
@@ -2053,7 +2128,8 @@ function adminListUsersPaginated() {
                             $invalidIps[] = $row['ip_address'];
                             @error_log("[IP_QUERY] adminListUsersPaginated: stale/invalid cache: " . $row['ip_address'] . " => " . $row['location']);
                         } else {
-                            $locCache[$row['ip_address']] = $row['location'];
+                            // ★ 2026-12-12 清理旧缓存脏数据
+                            $locCache[$row['ip_address']] = normalizeIpLocation($row['location']);
                         }
                     }
                     // ★ 批量清理无效记录
@@ -2501,7 +2577,8 @@ function adminListOnlinePlayers() {
                         if ($storedHash !== $curHash || !isValidIpLocationFormat($row['location'])) {
                             $invalidIps2[] = $row['ip_address'];
                         } else {
-                            $locCache[$row['ip_address']] = $row['location'];
+                            // ★ 2026-12-12 清理旧缓存脏数据
+                            $locCache[$row['ip_address']] = normalizeIpLocation($row['location']);
                         }
                     }
                     if (!empty($invalidIps2)) {
