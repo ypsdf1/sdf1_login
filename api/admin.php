@@ -1024,16 +1024,20 @@ function normalizeIpLocation($loc) {
     // ★ 位置部分去重：直辖市省=市导致"北京北京"→"北京"
     //   也处理"北京北京市"→"北京"
     foreach ($municipalities as $m) {
-        // 去掉连续重复的直辖市名（"北京北京"→"北京"）
-        $locationPart = preg_replace('/' . preg_quote($m, '/') . '{2,}/u', $m, $locationPart);
+        // ★ 修正：必须用捕获组 (北京){2,} 匹配"北京"重复2+次
+        //   旧写法 北京{2,} = "北"+"京"重复2+次 = "北京京京..." 永远不匹配"北京北京"
+        $quoted = preg_quote($m, '/');
+        $locationPart = preg_replace('/(' . $quoted . '){2,}/u', $m, $locationPart);
         // 去掉末尾"市"（"北京市"→"北京"）
-        $locationPart = preg_replace('/' . preg_quote($m . '市', '/') . '/u', $m, $locationPart);
+        $locationPart = preg_replace('/(' . $quoted . '市)/u', $m, $locationPart);
     }
 
     // ★ 运营商部分清理
     if ($operatorPart !== '') {
         // 去掉残留英文词（Province/City/Communications 等）
         $operatorPart = preg_replace('/\b(Province|City|Communications?|Group|Co\.?|Ltd\.?|Limited|Corporation|Corp\.?|Inc\.?|LLC|Network|Technologies?|Technology|Telecommunications|Broadband|Wireless|Internet|Services?|Solutions?|Systems?|Holding|Holdings|Company|Enterprises?|Pte\.?|Sdn|Bhd|AG|GmbH|SA|NV|BV|PLC|LP|LLP)\b/i', '', $operatorPart);
+        // ★ 清理残留标点（英文词删除后留下的 ., 等）
+        $operatorPart = preg_replace('/[\s.,;:!?]+/u', ' ', $operatorPart);
         $operatorPart = trim($operatorPart);
         // 去掉运营商里带的省/市名（"联通北京"→"联通"、"电信南京"→"电信"）
         foreach ($provinces as $p) {
