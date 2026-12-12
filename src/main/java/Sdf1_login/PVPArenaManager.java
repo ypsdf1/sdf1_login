@@ -146,6 +146,8 @@ public class PVPArenaManager implements Listener {
     private Scoreboard pvpScoreboard = null;
     private final Map<String, Integer> pvpKills = new ConcurrentHashMap<>();
     private final Map<String, Integer> pvpDeaths = new ConcurrentHashMap<>();
+    /** ★ 2026-12-12 装备升级进度：被击杀后归零，从第1阶段重新打（独立于总击杀数） */
+    private final Map<String, Integer> upgradeProgress = new ConcurrentHashMap<>();
 
     // ★ 第106批：私人房间战绩隔离——私人房与公共竞技场各用各的击杀/死亡 Map + 各用各的记分板，
     //   私人房战绩只记在自己房间里，不混进公共竞技场的榜面，也不写公共 DB 会话（不同步给公开战绩）。
@@ -3091,6 +3093,8 @@ public class PVPArenaManager implements Listener {
             if (!inPrivate && creditedKiller != null) {
                 PVPCustomModeManager.CustomConfig killerCfg = customCfg.get(kName);
                 if (killerCfg != null && killerCfg.armorUpgradeEnabled) {
+                    // ★ 升级进度累加（独立于总击杀数——被击杀时归零，总击杀数不清零）
+                    upgradeProgress.put(kName, upgradeProgress.getOrDefault(kName, 0) + 1);
                     tryArmorUpgrade(creditedKiller, killerCfg);
                 }
             }
@@ -3271,13 +3275,14 @@ public class PVPArenaManager implements Listener {
         //   整个块被跳过 → 受害者连杀会话不清零 → 意外死亡后仍继续累加连杀（用户实测 bug）。
         arenaKillSessions.remove(vName);
         arenaTripleAnnounced.remove(vName);
-        // ★ 2026-12-12 被击杀归零升级进度：配置"被击杀是否归零进度"=true → 击杀数清零
+        // ★ 2026-12-12 被击杀归零升级进度：配置"被击杀是否归零进度"=true →
+        //   升级进度归零（第0阶段，从第1阶段重新打）——总击杀数不清零（记分板照常累加）
         PVPCustomModeManager.CustomConfig victimCfg = customCfg.get(vName);
         if (victimCfg != null && victimCfg.armorUpgradeResetOnDeath) {
-            int hadKills = pvpKills.getOrDefault(vName, 0);
-            if (hadKills > 0) {
-                pvpKills.put(vName, 0);
-                plugin.getLogger().info("[PVP] 玩家 " + vName + " 被击杀，升级进度归零（原击杀数=" + hadKills + "）");
+            int hadProgress = upgradeProgress.getOrDefault(vName, 0);
+            if (hadProgress > 0) {
+                upgradeProgress.put(vName, 0);
+                plugin.getLogger().info("[PVP] 玩家 " + vName + " 被击杀，升级进度归零（第0阶段重来，原进度=" + hadProgress + "）");
             }
         }
 
@@ -4926,16 +4931,17 @@ public class PVPArenaManager implements Listener {
         }
     }
 
-    /** ★ 2026-12-11 装备升级：击杀数达标后按规则升级盔甲，规则为空则按兜底顺序 */
+    /** ★ 2026-12-11 装备升级：升级进度（被击杀归零后从第0阶段重来）达标后按规则升级 */
     private void tryArmorUpgrade(Player player, PVPCustomModeManager.CustomConfig cfg) {
         if (!cfg.armorUpgradeEnabled || cfg.armorUpgradeKills <= 0) return;
         String name = player.getName();
-        int kills = pvpKills.getOrDefault(name, 0);
-        if (kills < cfg.armorUpgradeKills) return;
-        // 确定当前阶段
+        // ★ 2026-12-12 用升级进度计阶段（独立于总击杀数——总击杀数不清零）
+        int progress = upgradeProgress.getOrDefault(name, 0);
+        if (progress < cfg.armorUpgradeKills) return;
+        // 确定当前阶段：progress/killsThreshold → 阶段号（第0阶段=未升级，5杀→第1阶段）
         int stage = 1;
         for (int s : cfg.armorUpgradeRules.keySet()) {
-            if (s <= kills / cfg.armorUpgradeKills) stage = s;
+            if (s <= progress / cfg.armorUpgradeKills) stage = s;
         }
         String rule = cfg.armorUpgradeRules.get(stage);
         if (rule == null || rule.isEmpty()) {
@@ -5024,7 +5030,7 @@ public class PVPArenaManager implements Listener {
             }
         }
         // ★ 玩家提示（升级成功必须让玩家知道）
-        player.sendMessage("§a§l[PVP] §f击杀 §e" + kills + " §f次！装备升级到 §e第" + stage + "阶段§7: " + rule);
+        player.sendMessage("§a§l[PVP] §f升级进度 §e" + progress + " §f！装备升级到 §e第" + stage + "阶段§7: " + rule);
         player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.6f, 1.4f);
         plugin.getLogger().info("[PVP] 玩家 " + name + " 装备升级到第" + stage + "阶段: " + rule
                 + (enchantLevel > 0 ? " 附魔=保护" + enchantLevel : "")
