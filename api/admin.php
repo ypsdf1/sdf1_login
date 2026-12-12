@@ -758,7 +758,8 @@ function queryIpLocation($ip) {
         $row = $result->fetchArray(SQLITE3_ASSOC);
         if ($row && isset($row['location'])) {
             $cachedLoc = $row['location'];
-            // ★ 2026-12-12 清理旧缓存脏数据（"北京北京联通北京 Province"→"北京 联通"）
+            // ★ 2026-12-12 翻译+清理旧缓存脏数据（英文→中文 + 去重/去残留英文）
+            $cachedLoc = translateEnToCn($cachedLoc);
             $cachedLoc = normalizeIpLocation($cachedLoc);
             $cachedHash = isset($row['chain_hash']) ? $row['chain_hash'] : '';
             // ★ 供应商链变更时缓存失效
@@ -1428,7 +1429,8 @@ function queryIpLocationWithTimeout($ip, $timeout) {
         $row = $result->fetchArray(SQLITE3_ASSOC);
         if ($row && isset($row['location'])) {
             $cachedLoc = $row['location'];
-            // ★ 2026-12-12 清理旧缓存脏数据（"北京北京联通北京 Province"→"北京 联通"）
+            // ★ 2026-12-12 翻译+清理旧缓存脏数据（英文→中文 + 去重/去残留英文）
+            $cachedLoc = translateEnToCn($cachedLoc);
             $cachedLoc = normalizeIpLocation($cachedLoc);
             $cachedHash = isset($row['chain_hash']) ? $row['chain_hash'] : '';
             // ★ 供应商链变更时缓存失效
@@ -1734,7 +1736,7 @@ function adminListUsers() {
                             $invalidIps4[] = $row['ip_address'];
                         } else {
                             // ★ 2026-12-12 清理旧缓存脏数据
-                            $locCache[$row['ip_address']] = normalizeIpLocation($row['location']);
+                            $locCache[$row['ip_address']] = normalizeIpLocation(translateEnToCn($row['location']));
                         }
                     }
                     if (!empty($invalidIps4)) {
@@ -2133,7 +2135,7 @@ function adminListUsersPaginated() {
                             @error_log("[IP_QUERY] adminListUsersPaginated: stale/invalid cache: " . $row['ip_address'] . " => " . $row['location']);
                         } else {
                             // ★ 2026-12-12 清理旧缓存脏数据
-                            $locCache[$row['ip_address']] = normalizeIpLocation($row['location']);
+                            $locCache[$row['ip_address']] = normalizeIpLocation(translateEnToCn($row['location']));
                         }
                     }
                     // ★ 批量清理无效记录
@@ -2582,7 +2584,7 @@ function adminListOnlinePlayers() {
                             $invalidIps2[] = $row['ip_address'];
                         } else {
                             // ★ 2026-12-12 清理旧缓存脏数据
-                            $locCache[$row['ip_address']] = normalizeIpLocation($row['location']);
+                            $locCache[$row['ip_address']] = normalizeIpLocation(translateEnToCn($row['location']));
                         }
                     }
                     if (!empty($invalidIps2)) {
