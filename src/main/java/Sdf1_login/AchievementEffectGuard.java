@@ -857,6 +857,8 @@ public class AchievementEffectGuard implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
     public void onAdvancementDone(PlayerAdvancementDoneEvent event) {
         Advancement adv = event.getAdvancement();
+        // ★ 诊断：确认事件触发（最顶部，不依赖任何前置条件）
+        plugin.getLogger().info("[成就防作弊][诊断] onAdvancementDone 事件触发 adv=" + (adv == null ? "null" : adv.getClass().getName()) + " key=" + (adv != null && adv.getKey() != null ? adv.getKey().toString() : "null"));
         if (adv == null || adv.getKey() == null) return;
         String key = adv.getKey().toString();
         // ★ 2026-12-12 缓存 Advancement 对象
