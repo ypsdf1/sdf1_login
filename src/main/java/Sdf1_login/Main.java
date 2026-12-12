@@ -10500,6 +10500,10 @@ public class Main extends JavaPlugin
                         PVPCustomModeManager.CustomConfig preset = new PVPCustomModeManager.CustomConfig();
                         java.util.Map<String, String> kvMap = new java.util.LinkedHashMap<>();
                         boolean startTrue = false;
+                        // ★ 2026-12-12：已知 key 集合（用于 --key-value 无等号格式兜底）
+                        java.util.Set<String> knownKeys = new java.util.HashSet<>(java.util.Arrays.asList(
+                                "force","tool","items","item","kills","kill","build","block","bloack",
+                                "shield","card","bare","air","room","type","seed","look","lk","start"));
                         for (int i = 3; i < args.length; i++) {
                             String raw = args[i];
                             String a = dashStrip(raw);
@@ -10507,13 +10511,31 @@ public class Main extends JavaPlugin
                                 startTrue = true;
                                 continue;
                             }
-                            // 解析 --key=value
+                            // 解析 --key=value 或 --key-value（无等号兜底）
                             int eq = a.indexOf('=');
                             if (eq > 0) {
                                 String key = a.substring(0, eq).trim().toLowerCase();
                                 String val = a.substring(eq + 1).trim();
                                 kvMap.put(key, val);
                                 PVPCustomModeManager.applyConfigKey(preset, key, val);
+                            } else {
+                                // ★ 无等号：尝试 --key-value 格式（如 --type-private）
+                                //   遍历已知 key，取最长匹配前缀，剩余作为 value
+                                String matchedKey = null;
+                                String matchedVal = null;
+                                for (String k : knownKeys) {
+                                    if (a.length() > k.length() + 1
+                                            && a.startsWith(k) && a.charAt(k.length()) == '-') {
+                                        if (matchedKey == null || k.length() > matchedKey.length()) {
+                                            matchedKey = k;
+                                            matchedVal = a.substring(k.length() + 1);
+                                        }
+                                    }
+                                }
+                                if (matchedKey != null) {
+                                    kvMap.put(matchedKey, matchedVal);
+                                    PVPCustomModeManager.applyConfigKey(preset, matchedKey, matchedVal);
+                                }
                             }
                         }
                         if (startTrue) {

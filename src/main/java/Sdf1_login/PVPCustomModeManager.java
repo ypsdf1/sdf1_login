@@ -304,10 +304,15 @@ public class PVPCustomModeManager {
                 cfg.itemsOn = parseBoolStatic(val); return true;
             case "kills": case "kill": {
                 // ★ 第125批订正14：kill=null/false/off/0 = 关闭击杀换装（设0），不是默认值
+                // ★ 2026-12-12：kill=true/on/是 = 启用击杀换装（默认5），不是数字
                 String tv = val == null ? "" : val.toLowerCase().trim();
                 if (tv.equals("null") || tv.equals("false") || tv.equals("off")
                         || tv.equals("0") || tv.equals("否") || tv.equals("关") || tv.equals("n") || tv.equals("no")) {
                     cfg.killsToSwap = 0;
+                    return true;
+                }
+                if (tv.equals("true") || tv.equals("on") || tv.equals("是") || tv.equals("开")) {
+                    cfg.killsToSwap = 5;  // 默认5杀换装
                     return true;
                 }
                 try {
@@ -340,17 +345,6 @@ public class PVPCustomModeManager {
             }
             case "look": case "lk": case "观赏":
                 cfg.look = parseBoolStatic(val); return true;
-            case "specified": case "spec": case "指定武器": case "专属武器": {
-                // ★ 2026-12-12 房间模式支持指定武器：--specified=鞘翅、迅捷药水、木制长矛
-                //   顿号/逗号分隔多个武器名，写入 specifiedWeapons 列表
-                String[] parts = val.split("[、,，]");
-                for (String p : parts) {
-                    String t = p.trim();
-                    if (!t.isEmpty()) cfg.specifiedWeapons.add(t);
-                }
-                cfg.itemsOn = true;
-                return true;
-            }
             default: return false;
         }
     }
@@ -368,7 +362,6 @@ public class PVPCustomModeManager {
             case "bare": case "air": return "徒手模式";
             case "room": case "type": return "房间类型";
             case "look": case "lk": return "观赏模式";
-            case "specified": case "spec": return "指定武器";
             case "seed": return "指定种子";
             default: return key;
         }
