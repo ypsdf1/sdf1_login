@@ -2626,20 +2626,25 @@ public class PVPArenaManager implements Listener {
         if (!(event.getEntity() instanceof Player player)) return;
         if (!inPVPArena.contains(player.getName())) return;
         if (event.getFinalDamage() <= 0) return;
-        // 检查玩家是否持有保命符
+        // 检查玩家是否持有保命符（用 lore marker 识别，兼容 Paper 26.2 display name 格式差异）
         boolean hasTotem = false;
         for (ItemStack it : player.getInventory().getContents()) {
             if (it != null && it.getType() == Material.TOTEM_OF_UNDYING) {
                 ItemMeta m = it.getItemMeta();
-                if (m != null && m.hasDisplayName() && m.getDisplayName().equals(TOTEM_NAME)) {
-                    hasTotem = true;
-                    // 消耗保命符
-                    if (it.getAmount() > 1) {
-                        it.setAmount(it.getAmount() - 1);
-                    } else {
-                        player.getInventory().removeItem(it);
+                if (m != null) {
+                    // ★ 用 lore marker 识别（PVP_ITEM_MARKER），不依赖 display name 格式
+                    boolean loreMatch = m.getLore() != null && m.getLore().contains(PVP_ITEM_MARKER);
+                    boolean nameMatch = m.hasDisplayName() && m.getDisplayName().equals(TOTEM_NAME);
+                    if (loreMatch || nameMatch) {
+                        hasTotem = true;
+                        // 消耗保命符
+                        if (it.getAmount() > 1) {
+                            it.setAmount(it.getAmount() - 1);
+                        } else {
+                            player.getInventory().removeItem(it);
+                        }
+                        break;
                     }
-                    break;
                 }
             }
         }

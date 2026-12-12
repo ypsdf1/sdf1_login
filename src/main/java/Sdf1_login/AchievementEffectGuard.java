@@ -325,68 +325,62 @@ public class AchievementEffectGuard implements Listener {
      *   → ServerAdvancementManager.advancements (Map<ResourceLocation, Advancement>)</p>
      */
     /**
-     * ★ 2026-12-12 暴力查找 advancement 注册表——不依赖任何字段名。
+     * ★ 2026-12-12 暴力查找 advancement 注册表——递归遍历对象图，不依赖任何字段名。
      *
-     * <p>Paper 26.2 把 CraftServer.server 改成了 console，advancementManager 可能也改了。
-     * 按字段名查找永远找不到。改为暴力遍历：CraftServer 所有字段 → 每个非 null 值
-     * → 遍历该值所有字段 → 找到任何 Map 且 Map 的 key 含 "minecraft:" 前缀 → 就是注册表。</p>
-     *
-     * <p>★ 关键修正：Map 值是 NMS Advancement（net.minecraft...），不是 Bukkit Advancement
-     *   （org.bukkit...），instanceof Advancement 永远不匹配。改为检查 Map key 字符串。</p>
-     *
-     * @return advancement Map（可能为 null）
+     * <p>Paper 26.2 对象层级：CraftServer.console → MinecraftServer.advancementManager
+     *   → ServerAdvancementManager.advancements (Map)。旧版只遍历 2 层找不到，
+     *   改为递归遍历（最多 5 层深度），找到任何 Map 且 key 含 "minecraft:" 前缀
+     *   且值类名含 "advancement" → 就是注册表。</p>
      */
     private Map<?, ?> findAdvancementRegistry() {
         try {
             Object craftServer = Bukkit.getServer();
-            Class<?> csClass = craftServer.getClass();
-            while (csClass != null) {
-                for (java.lang.reflect.Field f : csClass.getDeclaredFields()) {
-                    try {
-                        f.setAccessible(true);
-                        Object val = f.get(craftServer);
-                        if (val == null) continue;
-                        Class<?> vc = val.getClass();
-                        while (vc != null) {
-                            for (java.lang.reflect.Field vf : vc.getDeclaredFields()) {
-                                try {
-                                    vf.setAccessible(true);
-                                    Object mapVal = vf.get(val);
-                                    if (mapVal instanceof Map) {
-                                        // ★ 检查 Map key 含 "minecraft:" 前缀 + Map 值是 Advancement 对象
-                                        //   （防止匹配到命令别名表等其它含 minecraft: key 的 Map）
-                                        for (Object k : ((Map<?, ?>) mapVal).keySet()) {
-                                            if (k != null && k.toString().startsWith("minecraft:")) {
-                                                // 检查值是否是 Advancement（NMS 或 Bukkit）
-                                                boolean hasAdvancement = false;
-                                                for (Object v : ((Map<?, ?>) mapVal).values()) {
-                                                    if (v != null && v.getClass().getName().toLowerCase().contains("advancement")) {
-                                                        hasAdvancement = true;
-                                                        break;
-                                                    }
-                                                }
-                                                if (hasAdvancement) {
-                                                    plugin.getLogger().info("[成就防作弊] 找到 advancement 注册表: "
-                                                            + "CraftServer." + f.getName()
-                                                            + "." + vf.getName()
-                                                            + " 类型=" + mapVal.getClass().getName()
-                                                            + " key样本=" + k);
-                                                    return (Map<?, ?>) mapVal;
-                                                }
-                                            }
-                                        }
-                                    }
-                                } catch (Throwable t) {}
-                            }
-                            vc = vc.getSuperclass();
-                        }
-                    } catch (Throwable t) {}
-                }
-                csClass = csClass.getSuperclass();
+            Map<?, ?> result = recursiveFindAdvancementMap(craftServer, 0, new java.util.HashSet<>());
+            if (result != null) {
+                plugin.getLogger().info("[成就防作弊] 找到 advancement 注册表: 类型=" + result.getClass().getName());
             }
+            return result;
         } catch (Throwable t) {
             plugin.getLogger().warning("[成就防作弊] findAdvancementRegistry 异常: " + t);
         }
+        return null;
+    }
+
+    /** 递归遍历对象图查找 advancement Map */
+    private Map<?, ?> recursiveFindAdvancementMap(Object obj, int depth, java.util.Set<Object> visited) {
+        if (obj == null || depth > 5 || visited.contains(obj)) return null;
+        visited.add(obj);
+        try {
+            Class<?> clazz = obj.getClass();
+            while (clazz != null) {
+                for (java.lang.reflect.Field f : clazz.getDeclaredFields()) {
+                    try {
+                        f.setAccessible(true);
+                        Object val = f.get(obj);
+                        if (val == null) continue;
+                        if (val instanceof Map) {
+                            Map<?, ?> map = (Map<?, ?>) val;
+                            for (Object k : map.keySet()) {
+                                if (k != null && k.toString().startsWith("minecraft:")) {
+                                    for (Object v : map.values()) {
+                                        if (v != null && v.getClass().getName().toLowerCase().contains("advancement")) {
+                                            plugin.getLogger().info("[成就防作弊] 递归找到 advancement 注册表: "
+                                                    + clazz.getName() + "." + f.getName()
+                                                    + " 深度=" + depth + " key样本=" + k);
+                                            return map;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // 递归深入
+                        Map<?, ?> found = recursiveFindAdvancementMap(val, depth + 1, visited);
+                        if (found != null) return found;
+                    } catch (Throwable t) {}
+                }
+                clazz = clazz.getSuperclass();
+            }
+        } catch (Throwable t) {}
         return null;
     }
 
