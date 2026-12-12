@@ -100,6 +100,8 @@ public class AchievementEffectGuard implements Listener {
      *  sky's_the_limit 含撇号（NamespacedKey 非法字符），Bukkit.getAdvancement 解析失败。
      *  从事件（onAdvancementCriterionGrant/onAdvancementDone）缓存 Advancement 对象兜底。 */
     private final Map<String, Advancement> advCache = new HashMap<>();
+    /** wrapNmsToBukkitAdvancement 诊断日志只打印一次 */
+    private boolean wrapDiagPrinted = false;
     /** 已撤销过的 (玩家UUID:成就key)，避免同玩家同成就重复刷日志/刷提示（不同成就不互拦） */
     private final Set<String> revokedLogged = new HashSet<>();
     /** ★ 2026-12-02：玩家「独立完成」的成就（UUID:advKey）——完成瞬间身上没有插件给的
@@ -1245,6 +1247,15 @@ public class AchievementEffectGuard implements Listener {
         if (nmsAdvancement == null) return null;
         try {
             Class<?> craftAdvClass = Class.forName("org.bukkit.craftbukkit.advancement.CraftAdvancement");
+            // ★ 诊断：打印所有构造器签名
+            if (!wrapDiagPrinted) {
+                wrapDiagPrinted = true;
+                StringBuilder sb = new StringBuilder("[成就防作弊] CraftAdvancement 构造器: ");
+                for (java.lang.reflect.Constructor<?> ctor : craftAdvClass.getDeclaredConstructors()) {
+                    sb.append(ctor).append("; ");
+                }
+                plugin.getLogger().info(sb.toString());
+            }
             for (java.lang.reflect.Constructor<?> ctor : craftAdvClass.getDeclaredConstructors()) {
                 try {
                     ctor.setAccessible(true);
