@@ -974,7 +974,8 @@ function translateEnToCn($loc) {
         'Co.,Ltd'=>'',     // 公司后缀（无空格连写）
         'Chinanet'=>'电信', // 电信骨干网名→电信
         // ★ 2026-12-12 补漏：腾讯/Shenzen拼写错误/Computer
-        'Tencent'=>'腾讯','Computer'=>'','Shenzen'=>'深圳','Shenzhen'=>'深圳',
+        //   ★ 腾讯是公司不是运营商→翻译为空（用户定调："腾讯公司什么是一个运营商了？"）
+        'Tencent'=>'','Computer'=>'','Shenzen'=>'深圳','Shenzhen'=>'深圳',
     ];
     // ★ 2026-12-09：大小写不敏感查找（CHINA UNICOM / communications 等大小写变体都能命中）
     $lowerMap = array_change_key_case($map, CASE_LOWER);
@@ -1066,10 +1067,13 @@ function normalizeIpLocation($loc) {
     // ★ 运营商部分清理
     if ($operatorPart !== '') {
         // 去掉残留英文词（Province/City/Communications 等）
-        $operatorPart = preg_replace('/\b(Province|City|Communications?|Group|Co\.?|Ltd\.?|Limited|Corporation|Corp\.?|Inc\.?|LLC|Network|Technologies?|Technology|Telecommunications|Broadband|Wireless|Internet|Services?|Solutions?|Systems?|Holding|Holdings|Company|Enterprises?|Pte\.?|Sdn|Bhd|AG|GmbH|SA|NV|BV|PLC|LP|LLP)\b/i', '', $operatorPart);
+        // ★ 2026-12-12：加 Communica\w* 模糊匹配——捕获 Communicaitons 等拼写错误变体
+        $operatorPart = preg_replace('/\b(Province|City|Communica\w*|Group|Co\.?|Ltd\.?|Limited|Corporation|Corp\.?|Inc\.?|LLC|Network|Technologies?|Technology|Telecommunications|Broadband|Wireless|Internet|Services?|Solutions?|Systems?|Holding|Holdings|Company|Enterprises?|Pte\.?|Sdn|Bhd|AG|GmbH|SA|NV|BV|PLC|LP|LLP)\b/i', '', $operatorPart);
         // ★ 清理残留标点（英文词删除后留下的 ., 等）
         $operatorPart = preg_replace('/[\s.,;:!?]+/u', ' ', $operatorPart);
         $operatorPart = trim($operatorPart);
+        // ★ 2026-12-12：剥离"腾讯"——腾讯是公司不是运营商
+        $operatorPart = preg_replace('/腾讯/u', '', $operatorPart);
         // 去掉运营商里带的省/市名（"联通北京"→"联通"、"电信南京"→"电信"）
         foreach ($provinces as $p) {
             $operatorPart = preg_replace('/' . preg_quote($p, '/') . '/u', '', $operatorPart);
