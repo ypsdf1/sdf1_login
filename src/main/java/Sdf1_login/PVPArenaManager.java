@@ -200,6 +200,8 @@ public class PVPArenaManager implements Listener {
     private final Set<String> givenPotatoMine = ConcurrentHashMap.newKeySet();
     // ★ 保命符激活状态（玩家名 -> true 表示已激活，免死一次后移除）
     private final Set<String> totemActive = ConcurrentHashMap.newKeySet();
+    /** 保命符诊断日志只打印一次 */
+    private boolean totemDiagPrinted = false;
     // ★ 2026-12-09 观赏模式：look=true 的玩家不得互掐
     private final Set<String> lookModePlayers = ConcurrentHashMap.newKeySet();
     // ★ 土豆雷追踪：mineKey(world:x:y:z) -> MineData{owner, armed, taskId}
@@ -2626,26 +2628,33 @@ public class PVPArenaManager implements Listener {
         if (!(event.getEntity() instanceof Player player)) return;
         if (!inPVPArena.contains(player.getName())) return;
         if (event.getFinalDamage() <= 0) return;
-        // 检查玩家是否持有保命符（用 lore marker 识别，兼容 Paper 26.2 display name 格式差异）
+        // 检查玩家是否持有保命符——用槽位遍历 + setItem 确保消耗生效
         boolean hasTotem = false;
-        for (ItemStack it : player.getInventory().getContents()) {
-            if (it != null && it.getType() == Material.TOTEM_OF_UNDYING) {
-                ItemMeta m = it.getItemMeta();
-                if (m != null) {
-                    // ★ 用 lore marker 识别（PVP_ITEM_MARKER），不依赖 display name 格式
-                    boolean loreMatch = m.getLore() != null && m.getLore().contains(PVP_ITEM_MARKER);
-                    boolean nameMatch = m.hasDisplayName() && m.getDisplayName().equals(TOTEM_NAME);
-                    if (loreMatch || nameMatch) {
-                        hasTotem = true;
-                        // 消耗保命符
-                        if (it.getAmount() > 1) {
-                            it.setAmount(it.getAmount() - 1);
-                        } else {
-                            player.getInventory().removeItem(it);
-                        }
-                        break;
-                    }
+        for (int slot = 0; slot < player.getInventory().getSize(); slot++) {
+            ItemStack it = player.getInventory().getItem(slot);
+            if (it == null || it.getType() != Material.TOTEM_OF_UNDYING) continue;
+            ItemMeta m = it.getItemMeta();
+            if (m == null) continue;
+            // ★ 诊断：首次打印图腾的 display name + lore
+            if (!totemDiagPrinted) {
+                totemDiagPrinted = true;
+                plugin.getLogger().info("[PVP] 保命符诊断 displayName=" + (m.hasDisplayName() ? m.getDisplayName() : "null")
+                        + " lore=" + m.getLore() + " marker=" + PVP_ITEM_MARKER);
+            }
+            // ★ 用 lore marker 或 display name 包含“保命符”识别
+            boolean loreMatch = m.getLore() != null && m.getLore().contains(PVP_ITEM_MARKER);
+            boolean nameMatch = m.hasDisplayName() && m.getDisplayName().contains("保命符");
+            if (loreMatch || nameMatch) {
+                hasTotem = true;
+                // ★ 消耗保命符——用 setItem 确保写入生效
+                if (it.getAmount() > 1) {
+                    ItemStack rest = it.clone();
+                    rest.setAmount(it.getAmount() - 1);
+                    player.getInventory().setItem(slot, rest);
+                } else {
+                    player.getInventory().setItem(slot, null);
                 }
+                break;
             }
         }
         if (!hasTotem) return;

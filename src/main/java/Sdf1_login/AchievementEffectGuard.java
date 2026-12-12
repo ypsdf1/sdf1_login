@@ -102,6 +102,8 @@ public class AchievementEffectGuard implements Listener {
     private final Map<String, Advancement> advCache = new HashMap<>();
     /** wrapNmsToBukkitAdvancement 诊断日志只打印一次 */
     private boolean wrapDiagPrinted = false;
+    /** 注册表 key 诊断日志只打印一次 */
+    private boolean registryDiagPrinted = false;
     /** 已撤销过的 (玩家UUID:成就key)，避免同玩家同成就重复刷日志/刷提示（不同成就不互拦） */
     private final Set<String> revokedLogged = new HashSet<>();
     /** ★ 2026-12-02：玩家「独立完成」的成就（UUID:advKey）——完成瞬间身上没有插件给的
@@ -1176,6 +1178,18 @@ public class AchievementEffectGuard implements Listener {
         if (adv == null) {
             Map<?, ?> advMap = findAdvancementRegistry();
             if (advMap != null) {
+                // ★ 诊断：打印含 "sky" 的 key（确认 sky's_the_limit 在 Map 里的实际格式）
+                if (!registryDiagPrinted) {
+                    registryDiagPrinted = true;
+                    for (Map.Entry<?, ?> entry : advMap.entrySet()) {
+                        Object k = entry.getKey();
+                        if (k != null && k.toString().toLowerCase().contains("sky")) {
+                            plugin.getLogger().info("[成就防作弊][诊断] Map中含sky的key: toString=" + k.toString()
+                                    + " class=" + k.getClass().getName()
+                                    + " hashCode=" + k.hashCode());
+                        }
+                    }
+                }
                 for (Map.Entry<?, ?> entry : advMap.entrySet()) {
                     Object keyObj = entry.getKey();
                     Object valObj = entry.getValue();
