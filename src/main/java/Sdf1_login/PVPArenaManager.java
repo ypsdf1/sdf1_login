@@ -3649,6 +3649,22 @@ public class PVPArenaManager implements Listener {
 
         // ★ 2026-12-10 专属武器/自定义盔甲：跳过GUI，只发自定义装备不发默认铁套
         PVPCustomModeManager.CustomConfig selCfg = customCfg.get(name);
+        // ★ 2026-12-12 tp/join 无配置加入：查世界中已有玩家是否有模板配置，有则继承
+        if ((selCfg == null || (selCfg.specifiedWeapons.isEmpty() && !selCfg.customArmor))
+                && isPVPWorld(player.getWorld())) {
+            for (Player existing : player.getWorld().getPlayers()) {
+                if (existing.equals(player)) continue;
+                PVPCustomModeManager.CustomConfig existingCfg = customCfg.get(existing.getName());
+                if (existingCfg != null
+                        && (!existingCfg.specifiedWeapons.isEmpty() || existingCfg.customArmor)) {
+                    selCfg = existingCfg;
+                    customCfg.put(name, existingCfg);
+                    plugin.getLogger().info("[PVP] 玩家 " + name + " tp/join继承模板配置来自 " + existing.getName()
+                            + ": " + existingCfg.describeForLog());
+                    break;
+                }
+            }
+        }
         if (selCfg != null && (!selCfg.specifiedWeapons.isEmpty() || selCfg.customArmor)) {
             // 只发专属武器 + 自定义盔甲，不发默认铁套
             giveSpecifiedWeapons(player, selCfg.specifiedWeapons);
@@ -5340,6 +5356,22 @@ public class PVPArenaManager implements Listener {
 
         // ★ 自定义模式生效（pvp.md 第一关）
         PVPCustomModeManager.CustomConfig cfg = customCfg.get(player.getName());
+        // ★ 2026-12-12 模板房间继承：新加入玩家若无指定武器/自定义盔甲，且世界中已有玩家带此类配置，
+        //   则继承该配置（QuickStart /pvp join 后续加入的玩家自动拿模板装备，不开 GUI）
+        if (cfg != null && cfg.specifiedWeapons.isEmpty() && !cfg.customArmor) {
+            for (Player existing : pvpWorld.getPlayers()) {
+                if (existing.equals(player)) continue;
+                PVPCustomModeManager.CustomConfig existingCfg = customCfg.get(existing.getName());
+                if (existingCfg != null
+                        && (!existingCfg.specifiedWeapons.isEmpty() || existingCfg.customArmor)) {
+                    cfg = existingCfg;
+                    customCfg.put(player.getName(), cfg);
+                    plugin.getLogger().info("[PVP] 玩家 " + player.getName() + " 继承模板配置来自 " + existing.getName()
+                            + ": " + cfg.describeForLog());
+                    break;
+                }
+            }
+        }
         if (cfg != null) {
             // ★ 第120批：本局开局房主 = 第一个带自定义配置进世界的人（/pvp join custom 点开始游戏者）
             if (customModeOwner == null) {
