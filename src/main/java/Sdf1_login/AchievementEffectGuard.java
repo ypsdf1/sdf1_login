@@ -96,6 +96,10 @@ public class AchievementEffectGuard implements Listener {
     /** 四条装备/建造成就（只撤销这四条；瞄准目标等其它成就不碰） */
     private static final List<String> ARMOR_ADV_KEYS = List.of(
             ADV_OBTAIN_ARMOR, ADV_SHINY_GEAR, ADV_NETHERITE, ADV_SKY_LIMIT);
+    /** ★ 2026-12-12 Advancement 缓存：key → Advancement 对象。
+     *  sky's_the_limit 含撇号（NamespacedKey 非法字符），Bukkit.getAdvancement 解析失败。
+     *  从事件（onAdvancementCriterionGrant/onAdvancementDone）缓存 Advancement 对象兜底。 */
+    private final Map<String, Advancement> advCache = new HashMap<>();
     /** 已撤销过的 (玩家UUID:成就key)，避免同玩家同成就重复刷日志/刷提示（不同成就不互拦） */
     private final Set<String> revokedLogged = new HashSet<>();
     /** ★ 2026-12-02：玩家「独立完成」的成就（UUID:advKey）——完成瞬间身上没有插件给的
@@ -623,6 +627,9 @@ public class AchievementEffectGuard implements Listener {
         Advancement adv = event.getAdvancement();
         if (adv == null || adv.getKey() == null) return;
         String key = adv.getKey().toString();   // 形如 nether/all_potions
+        // ★ 2026-12-12 缓存 Advancement 对象（sky's_the_limit 含撇号，Bukkit.getAdvancement 解析失败）
+        String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
+        advCache.put(plainKey, adv);
         Player p = event.getPlayer();
         if (p == null || !p.isOnline()) return;
 
@@ -630,7 +637,6 @@ public class AchievementEffectGuard implements Listener {
         //   效果 → 撤（2026-12-03 续8 新口径：插件给的无条件撤销，不查历史豁免表）。
         if (isGuardedAdvancement(key)) {
             // ★ 2026-12-03：领地快照模式（PVP 同款）——进入领地前未获得 → 撤
-            String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
             Set<String> landPre = landPreExisting.get(p.getUniqueId());
             if (landPre == null) return;   // 不在领地 → 不撤
             if (landPre.contains(plainKey)) return;   // 进场前已有（手打过）→ 不撤
@@ -654,7 +660,6 @@ public class AchievementEffectGuard implements Listener {
             // ★ 事件 key 带 minecraft: 前缀，快照存短 key，
             //   contains 前必须归一化——否则永远不命中，快照检查形同虚设，
             //   老玩家手打成就被误撤（生产 20:51/21:39 实锤）。
-            String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
             if (pvpPreExisting.getOrDefault(p.getUniqueId(), java.util.Collections.emptySet()).contains(plainKey)) {
                 return;
             }
@@ -748,6 +753,9 @@ public class AchievementEffectGuard implements Listener {
         Advancement adv = event.getAdvancement();
         if (adv == null || adv.getKey() == null) return;
         String key = adv.getKey().toString();
+        // ★ 2026-12-12 缓存 Advancement 对象
+        String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
+        advCache.put(plainKey, adv);
         Player p = event.getPlayer();
         if (p == null || !p.isOnline()) return;
 
@@ -764,7 +772,6 @@ public class AchievementEffectGuard implements Listener {
         //   快照有（进场前已获得=手打）/ 无插件标记效果（自己喝药凑的）/ 不在领地
         //     → 播报放行，成就保留（已达成跳过）。
         if (isGuardedAdvancement(key)) {
-            String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
             Set<String> preExisting = landPreExisting.get(p.getUniqueId());
             if (preExisting != null && !preExisting.contains(plainKey) && hasPluginMarkedEffects(p)) {
                 suppressAndRevoke(event, p, key, "领地成就完成：进入领地前未获得，插件给的效果凑成成就");
@@ -783,7 +790,6 @@ public class AchievementEffectGuard implements Listener {
             }
             // ★ 同 grant 路径，事件 key 带前缀，快照存短 key，
             //   contains 前先归一化，否则老玩家手打成就必被误撤。
-            String plainKey = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
             if (pvpPreExisting.getOrDefault(p.getUniqueId(), java.util.Collections.emptySet()).contains(plainKey)) {
                 return;
             }
@@ -1009,18 +1015,54 @@ public class AchievementEffectGuard implements Listener {
     /**
      * 解析 advancement：优先用 NamespacedKey（{@code Bukkit.getAdvancement}），
      * 失败则回退成 Bukkit 可识别的短 key。
+     * ★ 2026-12-12：sky's_the_limit 含撇号（NamespacedKey 非法字符），
+     *   NamespacedKey 解析失败时用反射遍历 CraftServer 内部 advancement 注册表兜底。
      */
     private Advancement resolveAdvancement(String key) {
         String plain = key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key;
+        // ★ 2026-12-12 缓存优先：从事件缓存的 Advancement 对象直接取
+        Advancement cached = advCache.get(plain);
+        if (cached != null) return cached;
         Advancement adv = null;
         try {
             adv = Bukkit.getAdvancement(NamespacedKey.minecraft(plain));
-        } catch (Throwable ignored) { }
+        } catch (Throwable t) {
+            plugin.getLogger().warning("[成就防作弊][诊断] NamespacedKey.minecraft 失败 key=" + plain
+                    + " 异常=" + t.getClass().getSimpleName() + ":" + t.getMessage());
+        }
         if (adv == null) {
             try {
                 adv = Bukkit.getAdvancement(new NamespacedKey("minecraft", plain));
+            } catch (Throwable t) {
+                plugin.getLogger().warning("[成就防作弊][诊断] NamespacedKey(minecraft,plain) 失败 key=" + plain
+                        + " 异常=" + t.getClass().getSimpleName() + ":" + t.getMessage());
+            }
+        }
+        // ★ 兜底：NamespacedKey 不支持撇号等特殊字符 → 反射遍历 CraftServer 内部注册表
+        if (adv == null) {
+            try {
+                Object server = Bukkit.getServer();
+                Class<?> csClass = server.getClass();
+                for (java.lang.reflect.Field field : csClass.getDeclaredFields()) {
+                    if (field.getName().toLowerCase().contains("advancement")) {
+                        try {
+                            field.setAccessible(true);
+                            Object val = field.get(server);
+                            if (val instanceof Iterable) {
+                                for (Object o : (Iterable<?>) val) {
+                                    if (o instanceof Advancement) {
+                                        Advancement a = (Advancement) o;
+                                        if (a.getKey().getKey().equals(plain)) { adv = a; break; }
+                                    }
+                                }
+                            }
+                            if (adv != null) break;
+                        } catch (Throwable ignored) { }
+                    }
+                }
             } catch (Throwable ignored) { }
         }
+        if (adv != null) advCache.put(plain, adv);
         return adv;
     }
 
