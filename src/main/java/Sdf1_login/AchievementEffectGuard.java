@@ -327,48 +327,73 @@ public class AchievementEffectGuard implements Listener {
     private void preCacheAllAdvancements() {
         try {
             Object craftServer = Bukkit.getServer();
-            // ① CraftServer → MinecraftServer（遍历整个类继承链查找 server 字段）
-            Object mcServer = null;
+            // ★ 不再按字段名 "server" 查找——Paper 26.2 可能改了字段名。
+            //   改为遍历 CraftServer 所有字段（含继承链），找到有 advancementManager 字段的对象。
+            Object am = null;
             Class<?> csClass = craftServer.getClass();
-            while (csClass != null && mcServer == null) {
+            while (csClass != null && am == null) {
                 for (java.lang.reflect.Field f : csClass.getDeclaredFields()) {
-                    if (f.getName().equals("server")) {
+                    try {
                         f.setAccessible(true);
-                        mcServer = f.get(craftServer);
-                        break;
+                        Object val = f.get(craftServer);
+                        if (val == null) continue;
+                        // 检查该对象是否有 advancementManager 字段
+                        Class<?> vc = val.getClass();
+                        while (vc != null) {
+                            try {
+                                vc.getDeclaredField("advancementManager");
+                                am = val;   // 找到了！这就是 MinecraftServer
+                                break;
+                            } catch (NoSuchFieldException e) {
+                                vc = vc.getSuperclass();
+                            }
+                        }
+                        if (am != null) break;
+                    } catch (Throwable t) {
+                        // 某些字段无法访问——跳过
                     }
                 }
-                if (mcServer == null) csClass = csClass.getSuperclass();
+                if (am == null) csClass = csClass.getSuperclass();
             }
-            if (mcServer == null) {
-                plugin.getLogger().warning("[成就防作弊] 预缓存: 未找到 server 字段，遍历的类="
-                        + craftServer.getClass().getName());
+            if (am == null) {
+                plugin.getLogger().warning("[成就防作弊] 预缓存: 未找到含 advancementManager 的对象，"
+                        + "CraftServer 类=" + craftServer.getClass().getName());
+                // 诊断：列出所有字段名
+                java.util.List<String> fieldNames = new java.util.ArrayList<>();
+                Class<?> dc = craftServer.getClass();
+                while (dc != null) {
+                    for (java.lang.reflect.Field f : dc.getDeclaredFields()) {
+                        fieldNames.add(dc.getSimpleName() + "." + f.getName() + ":" + f.getType().getSimpleName());
+                    }
+                    dc = dc.getSuperclass();
+                }
+                plugin.getLogger().warning("[成就防作弊] 预缓存: CraftServer 全部字段=" + fieldNames);
                 return;
             }
-            // ② MinecraftServer.advancementManager → ServerAdvancementManager
-            Object am = null;
-            Class<?> clazz = mcServer.getClass();
-            while (clazz != null && am == null) {
+            // ② 从 MinecraftServer 取 advancementManager
+            Object advMgr = null;
+            Class<?> clazz = am.getClass();
+            while (clazz != null && advMgr == null) {
                 try {
                     java.lang.reflect.Field f = clazz.getDeclaredField("advancementManager");
                     f.setAccessible(true);
-                    am = f.get(mcServer);
+                    advMgr = f.get(am);
                 } catch (NoSuchFieldException e) {
                     clazz = clazz.getSuperclass();
                 }
             }
-            if (am == null) {
-                plugin.getLogger().warning("[成就防作弊] 预缓存: 未找到 advancementManager 字段");
+            if (advMgr == null) {
+                plugin.getLogger().warning("[成就防作弊] 预缓存: advancementManager 字段为 null");
                 return;
             }
             // ③ ServerAdvancementManager.advancements → Map
             Object advMap = null;
-            clazz = am.getClass();
+            clazz = advMgr.getClass();
             while (clazz != null && advMap == null) {
                 try {
                     java.lang.reflect.Field f = clazz.getDeclaredField("advancements");
                     f.setAccessible(true);
-                    advMap = f.get(am);
+                    advMap = f.get(advMgr);
                 } catch (NoSuchFieldException e) {
                     clazz = clazz.getSuperclass();
                 }
@@ -383,7 +408,6 @@ public class AchievementEffectGuard implements Listener {
                             advCache.put(key, a);
                             count++;
                         } catch (Throwable t) {
-                            // getKey() 可能对某些 key 抛异常——跳过该条目
                             plugin.getLogger().fine("[成就防作弊] 预缓存跳过 key 获取失败: " + t);
                         }
                     }
@@ -728,6 +752,12 @@ public class AchievementEffectGuard implements Listener {
         Player p = event.getPlayer();
         if (p == null || !p.isOnline()) return;
 
+        // ★ 诊断：确认事件触发（尤其 sky's_the_limit）
+        if (isGuardedArmorAdvancement(key)) {
+            plugin.getLogger().info("[成就防作弊][诊断] onAdvancementCriterionGrant 触发 key=" + plainKey
+                    + " 玩家=" + p.getName() + " criterion=" + event.getCriterion() + " 缓存已put");
+        }
+
         // ① 药水类两条（原有）：在领地 + 快照没有（进场前未获得）+ 身上有插件标记
         //   效果 → 撤（2026-12-03 续8 新口径：插件给的无条件撤销，不查历史豁免表）。
         if (isGuardedAdvancement(key)) {
@@ -853,6 +883,12 @@ public class AchievementEffectGuard implements Listener {
         advCache.put(plainKey, adv);
         Player p = event.getPlayer();
         if (p == null || !p.isOnline()) return;
+
+        // ★ 诊断：确认事件触发（尤其 sky's_the_limit）
+        if (isGuardedArmorAdvancement(key)) {
+            plugin.getLogger().info("[成就防作弊][诊断] onAdvancementDone 触发 key=" + plainKey
+                    + " 玩家=" + p.getName() + " 缓存已put");
+        }
 
         // ★ 第123批再续12：Done 事件只压播报+尽力撤销，不再做「手打完成」标记——
         //   监管口径已改为「进场快照」（见 tickPlayer）：进竞技场时读一次成就，
