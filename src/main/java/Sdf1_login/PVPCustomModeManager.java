@@ -1055,7 +1055,7 @@ public class PVPCustomModeManager {
     /** ★ "xx套装" → 4件盔甲名展开。皮革套装→皮革帽子/皮革胸甲/皮革裤子/皮革鞋子 */
     public static String[] expandArmorSet(String setName) {
         String base = setName.replace("套装", "").replace("质", "").trim();
-        // 材质名→4件套前缀映射
+        // 材质名→4件套前缀映射（生成 zh_cn.json 官方中文名：头盔/胸甲/护腿/靴子）
         String[][] sets = {
             {"皮革", "皮革"}, {"皮", "皮革"},
             {"黄金", "金"}, {"金", "金"},
@@ -1067,7 +1067,7 @@ public class PVPCustomModeManager {
         for (String[] s : sets) {
             if (base.contains(s[0])) {
                 String m = s[1];
-                return new String[]{m + "帽子", m + "胸甲", m + "裤子", m + "鞋子"};
+                return new String[]{m + "头盔", m + "胸甲", m + "护腿", m + "靴子"};
             }
         }
         return null; // 未知套装
