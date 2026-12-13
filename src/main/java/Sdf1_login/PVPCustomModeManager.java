@@ -45,7 +45,7 @@ public class PVPCustomModeManager {
 
     /** 配置项中文名（CLI 菜单展示用） */
     public static final String[] OPTION_NAMES = {
-            "强制装备", "道具开启", "击杀换装", "破坏放置方块", "盾牌模式", "徒手模式", "房间类型", "指定种子", "观赏模式"
+            "强制装备", "道具开启", "击杀换装", "破坏放置方块", "盾牌模式", "徒手模式", "房间类型", "指定种子", "观赏模式", "附魔"
     };
 
     /** 盾牌三态（第121批）：关=禁盾/自由=中间值(玩家自选装不装)/开=强制装盾 */
@@ -53,6 +53,9 @@ public class PVPCustomModeManager {
 
     /** 房间类型（第121批续16）：public=公开房(现状) / private=私人房(独立世界+5分钟清场+/tpahere邀请) */
     public enum RoomType { PUBLIC, PRIVATE }
+
+    /** ★ 附魔三态：OFF=统一不附魔 / FREE=自由选定(玩家GUI自选) / ON=统一附魔 */
+    public enum SpellMode { OFF, FREE, ON }
 
     /** 当前正在配置的玩家 → 配置快照 */
     public static class CustomConfig {
@@ -87,6 +90,8 @@ public class PVPCustomModeManager {
         public java.util.Map<Integer, String> armorUpgradeRules = new java.util.LinkedHashMap<>();
         /** ★ 被击杀是否归零升级进度（击杀数清零重来） */
         public boolean armorUpgradeResetOnDeath = false;
+        /** ★ 2026-12-13 附魔三态：OFF=统一不附魔 / FREE=自由选定 / ON=统一附魔 */
+        public SpellMode spellMode = SpellMode.FREE;
 
         public String describe() {
             // ★ 第120批：统一「是/否」用词，与 CLI 展示和按钮标签一致；盾牌改三态文案
@@ -100,7 +105,8 @@ public class PVPCustomModeManager {
                     + " 房间类型=" + roomTypeLabel()
                     + " 种子=" + (seed == null ? "随机" : "指定")
                     + " 观赏模式=" + (look ? "是" : "否")
-                    + " 专属武器=" + (specifiedWeapons.isEmpty() ? "无" : String.join("、", specifiedWeapons));
+                    + " 专属武器=" + (specifiedWeapons.isEmpty() ? "无" : String.join("、", specifiedWeapons))
+                    + " 附魔=" + spellModeLabel();
         }
 
         /** 控制台日志用：显示真实种子码 */
@@ -114,7 +120,8 @@ public class PVPCustomModeManager {
                     + " 房间类型=" + roomTypeLabel()
                     + " 种子=" + (seed == null ? "随机" : String.valueOf(seed))
                     + " 观赏模式=" + (look ? "是" : "否")
-                    + " 专属武器=" + (specifiedWeapons.isEmpty() ? "无" : String.join("、", specifiedWeapons));
+                    + " 专属武器=" + (specifiedWeapons.isEmpty() ? "无" : String.join("、", specifiedWeapons))
+                    + " 附魔=" + spellModeLabel();
         }
 
         /** 盾牌三态文案：关/自由/开 */
@@ -130,6 +137,16 @@ public class PVPCustomModeManager {
         /** 房间类型文案：公开/私人 */
         private String roomTypeLabel() {
             return roomType == RoomType.PRIVATE ? "私人" : "公开";
+        }
+
+        /** 附魔三态文案：统一附魔/自由选定/统一不附魔 */
+        private String spellModeLabel() {
+            switch (spellMode) {
+                case ON: return "统一附魔";
+                case OFF: return "统一不附魔";
+                case FREE:
+                default: return "自由选定";
+            }
         }
     }
 
@@ -282,7 +299,7 @@ public class PVPCustomModeManager {
 
     /** 配置项命令键（/pvp custom set <键> <值> 用） */
     private static final String[] OPTION_KEYS = {
-            "force", "items", "kills", "build", "shield", "bare", "room", "seed", "look"
+            "force", "items", "kills", "build", "shield", "bare", "room", "seed", "look", "spell"
     };
 
     /**
@@ -350,6 +367,15 @@ public class PVPCustomModeManager {
             }
             case "look": case "lk": case "观赏":
                 cfg.look = parseBoolStatic(val); return true;
+            case "spell": case "enchant": case "附魔":
+                String sv = val == null ? "" : val.toLowerCase().trim();
+                if (sv.equals("true") || sv.equals("on") || sv.equals("1") || sv.equals("开") || sv.equals("是") || sv.equals("统一")) {
+                    cfg.spellMode = SpellMode.ON; return true;
+                }
+                if (sv.equals("false") || sv.equals("off") || sv.equals("0") || sv.equals("关") || sv.equals("否") || sv.equals("不")) {
+                    cfg.spellMode = SpellMode.OFF; return true;
+                }
+                cfg.spellMode = SpellMode.FREE; return true;  // free/mid/自由/空 = 自由选定
             default: return false;
         }
     }
@@ -367,6 +393,7 @@ public class PVPCustomModeManager {
             case "bare": case "air": return "徒手模式";
             case "room": case "type": return "房间类型";
             case "look": case "lk": return "观赏模式";
+            case "spell": case "enchant": return "附魔";
             case "seed": return "指定种子";
             default: return key;
         }
@@ -393,6 +420,10 @@ public class PVPCustomModeManager {
             case "room": case "type":
                 if (v.equals("private") || v.equals("pre") || v.equals("私人") || v.equals("私")) return "私人";
                 return "公开";
+            case "spell": case "enchant":
+                if (v.equals("on") || v.equals("1") || v.equals("true") || v.equals("开") || v.equals("是") || v.equals("统一")) return "统一附魔";
+                if (v.equals("off") || v.equals("0") || v.equals("false") || v.equals("关") || v.equals("否") || v.equals("不")) return "统一不附魔";
+                return "自由选定";
             case "seed":
                 if (v.equals("null") || v.equals("随机") || v.equals("random") || v.isEmpty()) return "随机";
                 return v;
@@ -762,6 +793,18 @@ public class PVPCustomModeManager {
             if (obj.has("方块")) cfg.blockBreakPlace = parseBoolStatic(obj.get("方块").getAsString());
             if (obj.has("徒手模式")) cfg.bareHands = parseBoolStatic(obj.get("徒手模式").getAsString());
             if (obj.has("观赏模式")) cfg.look = parseBoolStatic(obj.get("观赏模式").getAsString());
+            if (obj.has("附魔")) {
+                String sp = obj.get("附魔").getAsString().toLowerCase().trim();
+                if (sp.equals("true") || sp.equals("开") || sp.equals("统一")) cfg.spellMode = SpellMode.ON;
+                else if (sp.equals("false") || sp.equals("关")) cfg.spellMode = SpellMode.OFF;
+                else cfg.spellMode = SpellMode.FREE;
+            }
+            if (obj.has("spell")) {
+                String sp = obj.get("spell").getAsString().toLowerCase().trim();
+                if (sp.equals("true") || sp.equals("on") || sp.equals("1") || sp.equals("开") || sp.equals("统一")) cfg.spellMode = SpellMode.ON;
+                else if (sp.equals("false") || sp.equals("off") || sp.equals("0") || sp.equals("关")) cfg.spellMode = SpellMode.OFF;
+                else cfg.spellMode = SpellMode.FREE;
+            }
             if (obj.has("指定种子")) {
                 try { cfg.seed = obj.get("指定种子").getAsLong(); } catch (Exception ignored) {}
             }
@@ -880,7 +923,7 @@ public class PVPCustomModeManager {
             matchedKeys.add("指定武器"); matchedKeys.add("装备升级"); matchedKeys.add("升级规则");
             matchedKeys.add("tool"); matchedKeys.add("item"); matchedKeys.add("force");
             matchedKeys.add("block"); matchedKeys.add("kill"); matchedKeys.add("air");
-            matchedKeys.add("look"); matchedKeys.add("seed");
+            matchedKeys.add("look"); matchedKeys.add("seed"); matchedKeys.add("spell"); matchedKeys.add("enchant"); matchedKeys.add("附魔");
             for (java.util.Map.Entry<String, com.google.gson.JsonElement> entry : obj.entrySet()) {
                 String key = entry.getKey();
                 if (matchedKeys.contains(key)) continue;
@@ -889,7 +932,13 @@ public class PVPCustomModeManager {
                 String vs = val.getAsString();
                 if (key.contains("归零") || key.contains("重置")) {
                     cfg.armorUpgradeResetOnDeath = parseBoolStatic(vs);
-                } else if (key.contains("升级") || key.contains("附魔") || key.contains("阶段")
+                } else if (key.equals("spell") || key.equals("enchant") || key.equals("附魔")) {
+                    // ★ 附魔三态：true/开/统一=ON，false/关=OFF，free/自由= FREE
+                    String sp = vs.toLowerCase().trim();
+                    if (sp.equals("true") || sp.equals("开") || sp.equals("统一") || sp.equals("on")) cfg.spellMode = SpellMode.ON;
+                    else if (sp.equals("false") || sp.equals("关") || sp.equals("off")) cfg.spellMode = SpellMode.OFF;
+                    else cfg.spellMode = SpellMode.FREE;
+                } else if (key.contains("升级") || key.contains("阶段")
                         || key.contains("套装") || key.contains("盔甲")) {
                     if (key.contains("条件") || key.contains("击杀数") || key.contains("多少")) {
                         try { cfg.armorUpgradeKills = Integer.parseInt(vs); } catch (Exception ignored) {}

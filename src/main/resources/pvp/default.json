@@ -5,6 +5,7 @@
   "item": true,
   "kill": 5,
   "air": false,
+  "spell": "free",
   "msg": [
     "此模板是默认模板，`/pvp join custom --default --start=true即可使用`"
   ]

@@ -2260,6 +2260,14 @@ public class PVPArenaManager implements Listener {
         return cfg.shieldMode;
     }
 
+    /** ★ 2026-12-13 附魔三态解析：自定义房取房主配置，普通房取玩家自己配置 */
+    private PVPCustomModeManager.SpellMode resolveSpellMode(String playerName) {
+        PVPCustomModeManager.CustomConfig cfg =
+                (customModeOwner != null) ? customCfg.get(customModeOwner) : customCfg.get(playerName);
+        if (cfg == null) return PVPCustomModeManager.SpellMode.FREE;
+        return cfg.spellMode;
+    }
+
     /**
      * PVP火球 — 右键火焰弹发射SmallFireball，造成伤害。
      * ★ 抑制"按住右键连发"（2026-11-09 用户要求）：
@@ -3827,10 +3835,16 @@ public class PVPArenaManager implements Listener {
         //   避免旧逻辑 selShield 默认硬编码 true 导致「盾关了还发盾」。
         // ★ 第121批续12：公开房（customModeOwner==null）不再默认 OFF 误报锁定，交 resolveShieldMode 兜底 FREE
         PVPCustomModeManager.ShieldMode shieldMode = resolveShieldMode(name);
+        // ★ 2026-12-13 附魔三态
+        PVPCustomModeManager.SpellMode spellMode = resolveSpellMode(name);
 
         if (!selWeaponTier.containsKey(name)) selWeaponTier.put(name, lockedWeaponTier != null ? lockedWeaponTier : 0);
         if (!selArmorTier.containsKey(name)) selArmorTier.put(name, lockedArmorTier != null ? lockedArmorTier : 0);
-        if (!selEnchant.containsKey(name)) selEnchant.put(name, lockedEnchant != null ? lockedEnchant : false);
+        if (!selEnchant.containsKey(name)) {
+            if (spellMode == PVPCustomModeManager.SpellMode.ON) selEnchant.put(name, true);
+            else if (spellMode == PVPCustomModeManager.SpellMode.OFF) selEnchant.put(name, false);
+            else selEnchant.put(name, lockedEnchant != null ? lockedEnchant : false);
+        }
         if (!selShield.containsKey(name)) selShield.put(name, shieldMode != PVPCustomModeManager.ShieldMode.OFF);
         if (!selFood.containsKey(name)) selFood.put(name, FOOD_DEFAULT);
         if (!selRangedWeapon.containsKey(name)) selRangedWeapon.put(name, 0); // 0=弓(默认)
@@ -3845,7 +3859,8 @@ public class PVPArenaManager implements Listener {
         boolean isOwnerPlayer = (customModeOwner != null && customModeOwner.equals(name));
         boolean weaponLocked = !isOwnerPlayer && forceEquip && (lockedWeaponOwner != null);
         boolean armorLocked = !isOwnerPlayer && forceEquip && (lockedArmorOwner != null);
-        boolean enchantLocked = !isOwnerPlayer && forceEquip && (lockedEnchantOwner != null);
+        boolean enchantLocked = (spellMode == PVPCustomModeManager.SpellMode.ON || spellMode == PVPCustomModeManager.SpellMode.OFF)
+                || (!isOwnerPlayer && forceEquip && (lockedEnchantOwner != null));
 
         // ★ 队伍模式：非队长不可选装武器/护甲/附魔——仅队长可选，队员仅能预览+调食物/盾/弓弩
         RoomInfo rRoom = roomForPlayer(player);
@@ -4686,8 +4701,14 @@ public class PVPArenaManager implements Listener {
         //   自定义模式"强制装备=否"时跳过锁定，全员自由选择
         PVPCustomModeManager.CustomConfig cfg = customCfg.get(name);
         boolean forceEquip = (cfg != null) ? cfg.forceEquip : true;
+        // ★ 2026-12-13 附魔三态：ON=统一附魔(强制true) / OFF=统一不附魔(强制false) / FREE=自由选定
+        PVPCustomModeManager.SpellMode spellMode = (cfg != null) ? cfg.spellMode : PVPCustomModeManager.SpellMode.FREE;
         boolean enchant;
-        if (forceEquip && lockedEnchantOwner != null
+        if (spellMode == PVPCustomModeManager.SpellMode.ON) {
+            enchant = true;  // 统一附魔
+        } else if (spellMode == PVPCustomModeManager.SpellMode.OFF) {
+            enchant = false;  // 统一不附魔
+        } else if (forceEquip && lockedEnchantOwner != null
                 && !lockedEnchantOwner.equals(name)) {
             enchant = (lockedEnchant != null) ? lockedEnchant : false;
         } else {
