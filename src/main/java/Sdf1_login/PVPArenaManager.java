@@ -4982,39 +4982,51 @@ public class PVPArenaManager implements Listener {
         armorPart = armorSegs.isEmpty() ? rule : String.join("+", armorSegs);
         // 展开套装并穿戴
         String[] armor = PVPCustomModeManager.expandArmorSet(armorPart);
-        if (armor == null) {
-            // 规则里不是"xx套装"格式，尝试贪婪匹配
-            List<Material> mats = greedyMatchZhCn(armorPart);
-            if (mats.size() >= 4) {
-                player.getInventory().setHelmet(makeSpecifiedItem(mats.get(0), armorPart));
-                player.getInventory().setChestplate(makeSpecifiedItem(mats.get(1), armorPart));
-                player.getInventory().setLeggings(makeSpecifiedItem(mats.get(2), armorPart));
-                player.getInventory().setBoots(makeSpecifiedItem(mats.get(3), armorPart));
-            } else {
-                plugin.getLogger().warning("[PVP] 装备升级规则无法解析: " + rule + " 玩家=" + name);
-                return;
-            }
-        } else {
-            org.bukkit.inventory.ItemStack[] items = new org.bukkit.inventory.ItemStack[4];
+        org.bukkit.inventory.ItemStack[] items = new org.bukkit.inventory.ItemStack[4];
+        if (armor != null) {
             for (int i = 0; i < 4; i++) {
                 Material mat = resolveSingleMaterial(armor[i]);
                 items[i] = mat != null ? makeSpecifiedItem(mat, armor[i]) : null;
             }
-            player.getInventory().setHelmet(items[0]);
-            player.getInventory().setChestplate(items[1]);
-            player.getInventory().setLeggings(items[2]);
-            player.getInventory().setBoots(items[3]);
-            // ★ 附魔段：保护N附魔 → 4件盔甲全部附保护N（强制附魔，覆盖已有）
-            if (enchantLevel > 0) {
-                org.bukkit.enchantments.Enchantment protection =
-                        org.bukkit.enchantments.Enchantment.getByKey(org.bukkit.NamespacedKey.minecraft("protection"));
-                if (protection != null) {
-                    for (int i = 0; i < 4; i++) {
-                        if (items[i] != null) {
-                            items[i].addUnsafeEnchantment(protection, enchantLevel);
-                        }
+        } else {
+            // 规则里不是"xx套装"格式，尝试贪婪匹配
+            List<Material> mats = greedyMatchZhCn(armorPart);
+            if (mats.size() >= 4) {
+                for (int i = 0; i < 4; i++) {
+                    items[i] = makeSpecifiedItem(mats.get(i), armorPart);
+                }
+            } else {
+                plugin.getLogger().warning("[PVP] 装备升级规则无法解析: " + rule + " 玩家=" + name);
+                return;
+            }
+        }
+        // 穿戴到对应槽位
+        player.getInventory().setHelmet(items[0]);
+        player.getInventory().setChestplate(items[1]);
+        player.getInventory().setLeggings(items[2]);
+        player.getInventory().setBoots(items[3]);
+        // ★ 附魔段：保护N附魔 → 4件盔甲全部附保护N（强制附魔，覆盖已有）
+        if (enchantLevel > 0) {
+            org.bukkit.enchantments.Enchantment protection = null;
+            // Paper 26.2 多级回退获取保护附魔
+            try { protection = org.bukkit.enchantments.Enchantment.getByKey(org.bukkit.NamespacedKey.minecraft("protection")); } catch (Exception ignored) {}
+            if (protection == null) {
+                try { protection = org.bukkit.enchantments.Enchantment.getByName("protection"); } catch (Exception ignored) {}
+            }
+            if (protection != null) {
+                for (int i = 0; i < 4; i++) {
+                    if (items[i] != null) {
+                        items[i].addUnsafeEnchantment(protection, enchantLevel);
                     }
                 }
+                // 重新设置确保附魔生效（Paper 可能内部 copy 引用）
+                player.getInventory().setHelmet(items[0]);
+                player.getInventory().setChestplate(items[1]);
+                player.getInventory().setLeggings(items[2]);
+                player.getInventory().setBoots(items[3]);
+                player.updateInventory();
+            } else {
+                plugin.getLogger().warning("[PVP] 附魔获取失败: protection enchantment not found, 玩家=" + name + " 附魔等级=" + enchantLevel);
             }
         }
         // ★ 武器段："铁矛1杆" → 材质名+数量（贪婪匹配解析材质）
