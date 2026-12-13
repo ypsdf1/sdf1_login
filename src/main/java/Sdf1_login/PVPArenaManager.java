@@ -2639,9 +2639,9 @@ public class PVPArenaManager implements Listener {
     @EventHandler
     public void onTotemProtect(EntityDamageEvent event) {
         if (!(event.getEntity() instanceof Player player)) return;
-        if (!inPVPArena.contains(player.getName())) return;
+        if (event.isCancelled()) return;
         if (event.getFinalDamage() <= 0) return;
-        // ★ 保命符消耗逻辑：先扣主手，再扣副手，再扣背包
+        // ★ 保命符消耗逻辑（全局生效，不限竞技场）：先扣主手，再扣副手，再扣背包
         //   免除致命伤害的前提条件：背包里有 ≥1 个 TOTEM_OF_UNDYING
         boolean hasTotem = false;
         // ① 先检查主手
@@ -2674,9 +2674,10 @@ public class PVPArenaManager implements Listener {
         event.setCancelled(true);
         player.setHealth(1.0);
         player.setFireTicks(0);
+        // ★ 原版图腾增益效果：5秒抗性提升2 + 30秒防火 + 30秒生命恢复2
         player.addPotionEffect(new PotionEffect(PotionEffectType.ABSORPTION, 5 * 20, 1));
-        player.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, 5 * 20, 1));
-        player.sendMessage("§d保命符生效！免除了一次致命伤害！");
+        player.addPotionEffect(new PotionEffect(PotionEffectType.FIRE_RESISTANCE, 30 * 20, 0));
+        player.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, 30 * 20, 1));
         player.playSound(player.getLocation(), Sound.ITEM_TOTEM_USE, 1.0f, 1.0f);
         player.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING, player.getLocation().add(0, 1, 0), 20, 0.5, 0.5, 0.5, 0.1);
     }
