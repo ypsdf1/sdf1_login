@@ -148,6 +148,8 @@ public class PVPArenaManager implements Listener {
     private final Map<String, Integer> pvpDeaths = new ConcurrentHashMap<>();
     /** ★ 2026-12-12 装备升级进度：被击杀后归零，从第1阶段重新打（独立于总击杀数） */
     private final Map<String, Integer> upgradeProgress = new ConcurrentHashMap<>();
+    /** ★ 2026-12-13 上次已升级的阶段号（仅跨入新阶段才发装备+消息，否则不发） */
+    private final Map<String, Integer> lastUpgradeStage = new ConcurrentHashMap<>();
 
     // ★ 第106批：私人房间战绩隔离——私人房与公共竞技场各用各的击杀/死亡 Map + 各用各的记分板，
     //   私人房战绩只记在自己房间里，不混进公共竞技场的榜面，也不写公共 DB 会话（不同步给公开战绩）。
@@ -1869,6 +1871,7 @@ public class PVPArenaManager implements Listener {
         if (upgradeProgress.containsKey(playerName)) {
             plugin.getLogger().info("[PVP] 玩家 " + playerName + " 进入新竞技场，升级进度归零（原=" + upgradeProgress.get(playerName) + "）");
             upgradeProgress.remove(playerName);
+            lastUpgradeStage.remove(playerName);
         }
         // ★ 2026-12-09 观赏模式：cfg.look=true → 加入观赏模式集合（不得互掐）
         //   cfg.look=false → 强制清除旧标记（防止上一局观赏模式残留导致普通房被免疫）
@@ -3193,15 +3196,34 @@ public class PVPArenaManager implements Listener {
                 }
                 killerP.getInventory().addItem(fc5);
 
-                // 替换全身装备（用玩家当前选中的护甲档位，无选中默认铁）
-                int tier = selArmorTier.getOrDefault(killerP.getName(), 0);
-                Material[] armorSet = ARMOR_SETS[tier];
-                killerP.getInventory().setHelmet(new ItemStack(armorSet[0]));
-                killerP.getInventory().setChestplate(new ItemStack(armorSet[1]));
-                killerP.getInventory().setLeggings(new ItemStack(armorSet[2]));
-                killerP.getInventory().setBoots(new ItemStack(armorSet[3]));
-
-                killerP.sendMessage("§a§l[PVP] §f击杀达 §e5 §f次！获得 §b箭矢×16 §a+ 搭桥蛋 §c+ 火焰弹 §f+ 全新" + ARMOR_TIER_NAMES[tier] + "护甲");
+                // 替换全身装备：按玩家当前升级阶段发对应装备，无升级配置则默认铁套
+                PVPCustomModeManager.CustomConfig killerCfg = customCfg.get(killerP.getName());
+                String armorDesc = "铁套";
+                if (killerCfg != null && killerCfg.armorUpgradeEnabled && !killerCfg.armorUpgradeRules.isEmpty()) {
+                    int upStage = lastUpgradeStage.getOrDefault(killerP.getName(), 0);
+                    String upRule = killerCfg.armorUpgradeRules.get(upStage);
+                    if (upRule != null && !upRule.isEmpty()) {
+                        String armorPart = upRule.split("\\+")[0].trim();
+                        String[] armorNames = PVPCustomModeManager.expandArmorSet(armorPart);
+                        if (armorNames != null) {
+                            Material[] set = new Material[4];
+                            for (int i = 0; i < 4; i++) set[i] = resolveSingleMaterial(armorNames[i]);
+                            killerP.getInventory().setHelmet(set[0] != null ? new ItemStack(set[0]) : null);
+                            killerP.getInventory().setChestplate(set[1] != null ? new ItemStack(set[1]) : null);
+                            killerP.getInventory().setLeggings(set[2] != null ? new ItemStack(set[2]) : null);
+                            killerP.getInventory().setBoots(set[3] != null ? new ItemStack(set[3]) : null);
+                            armorDesc = armorPart;
+                        }
+                    }
+                }
+                if (armorDesc.equals("铁套")) {
+                    Material[] armorSet = ARMOR_SETS[0];
+                    killerP.getInventory().setHelmet(new ItemStack(armorSet[0]));
+                    killerP.getInventory().setChestplate(new ItemStack(armorSet[1]));
+                    killerP.getInventory().setLeggings(new ItemStack(armorSet[2]));
+                    killerP.getInventory().setBoots(new ItemStack(armorSet[3]));
+                }
+                killerP.sendMessage("§a§l[PVP] §f击杀达 §e" + swapN + " §f次！获得 §b箭矢×16 §a+ 搭桥蛋 §c+ 火焰弹 §f+ 全新" + armorDesc + "护甲");
                 killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
             }
 
@@ -3290,6 +3312,7 @@ public class PVPArenaManager implements Listener {
             int hadProgress = upgradeProgress.getOrDefault(vName, 0);
             if (hadProgress > 0) {
                 upgradeProgress.put(vName, 0);
+                lastUpgradeStage.remove(vName);
                 plugin.getLogger().info("[PVP] 玩家 " + vName + " 被击杀，升级进度归零（第0阶段重来，原进度=" + hadProgress + "）");
             }
         }
@@ -4970,6 +4993,10 @@ public class PVPArenaManager implements Listener {
         for (int s : cfg.armorUpgradeRules.keySet()) {
             if (s <= progress / cfg.armorUpgradeKills) stage = s;
         }
+        // ★ 2026-12-13 只在跨入新阶段时触发——同阶段内反复击杀不发装备不发消息
+        int prevStage = lastUpgradeStage.getOrDefault(name, 0);
+        if (stage == prevStage) return;  // 同阶段，不重复触发
+        lastUpgradeStage.put(name, stage);
         String rule = cfg.armorUpgradeRules.get(stage);
         if (rule == null || rule.isEmpty()) {
             // ★ 规则为空 → 按兜底顺序：皮革→黄金→锁链→铁→钻石→合金
@@ -7002,6 +7029,7 @@ public class PVPArenaManager implements Listener {
             if (upgradeProgress.containsKey(m)) {
                 plugin.getLogger().info("[PVP] 房间解散 " + room.code + "，玩家 " + m + " 升级进度归零（原=" + upgradeProgress.get(m) + "）");
                 upgradeProgress.put(m, 0);
+                lastUpgradeStage.remove(m);
             }
         }
         // ★ 提示全员（含触发解散的队长本人）：房间已解散——此前只遣返 PVP 世界里的非触发者，
