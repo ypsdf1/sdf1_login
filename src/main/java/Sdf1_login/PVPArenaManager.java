@@ -2260,11 +2260,18 @@ public class PVPArenaManager implements Listener {
         return cfg.shieldMode;
     }
 
-    /** ★ 2026-12-13 附魔三态解析：自定义房取房主配置，普通房取玩家自己配置 */
+    /** ★ 2026-12-13 附魔三态解析：可用范围由 forceEquip + 房间类型决定
+     *  强制装备=开 → 只有 ON/OFF（自定义/模板/普通都一样）
+     *  强制装备=否 + 自定义房间 → 只有 FREE
+     *  强制装备=否 + 普通房间 → 只有 ON/OFF（首人锁定决定） */
     private PVPCustomModeManager.SpellMode resolveSpellMode(String playerName) {
         PVPCustomModeManager.CustomConfig cfg =
                 (customModeOwner != null) ? customCfg.get(customModeOwner) : customCfg.get(playerName);
         if (cfg == null) return PVPCustomModeManager.SpellMode.FREE;
+        // 强制装备=否 + 自定义房间 → 只有自由选定
+        if (!cfg.forceEquip && customModeOwner != null) return PVPCustomModeManager.SpellMode.FREE;
+        // 其余情况（强制装备=开 或 普通房间）→ 只有 ON/OFF，FREE 视为默认 ON
+        if (cfg.spellMode == PVPCustomModeManager.SpellMode.FREE) return PVPCustomModeManager.SpellMode.ON;
         return cfg.spellMode;
     }
 
@@ -4702,7 +4709,7 @@ public class PVPArenaManager implements Listener {
         PVPCustomModeManager.CustomConfig cfg = customCfg.get(name);
         boolean forceEquip = (cfg != null) ? cfg.forceEquip : true;
         // ★ 2026-12-13 附魔三态：ON=统一附魔(强制true) / OFF=统一不附魔(强制false) / FREE=自由选定
-        PVPCustomModeManager.SpellMode spellMode = (cfg != null) ? cfg.spellMode : PVPCustomModeManager.SpellMode.FREE;
+        PVPCustomModeManager.SpellMode spellMode = resolveSpellMode(name);
         boolean enchant;
         if (spellMode == PVPCustomModeManager.SpellMode.ON) {
             enchant = true;  // 统一附魔
