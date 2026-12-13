@@ -4767,6 +4767,25 @@ public class PVPArenaManager implements Listener {
     // 数据源：插件数据目录 zh_cn.json（官方翻译生成器产物），键格式 item.minecraft.<snake_case材质名>
     // 惰性加载：zh_cn.json 可能晚于本插件生成；mtime 缓存：生成器更新文件后自动重载
     private static final Map<String, Material> ZH_CN_ITEM_MAP = new HashMap<>();
+    /** ★ 盔甲直接映射表（不依赖 zh_cn.json，覆盖所有材质×4件套） */
+    private static final Map<String, Material> ARMOR_DIRECT_MAP = new HashMap<>();
+    static {
+        String[][] armorSets = {
+            {"皮革", "LEATHER"}, {"金", "GOLD"}, {"锁链", "CHAIN"},
+            {"铁", "IRON"}, {"钻石", "DIAMOND"}, {"下界合金", "NETHERITE"},
+        };
+        String[][] slots = {
+            {"头盔", "HELMET"}, {"胸甲", "CHESTPLATE"}, {"护腿", "LEGGINGS"}, {"靴子", "BOOTS"},
+        };
+        for (String[] mat : armorSets) {
+            for (String[] slot : slots) {
+                Material m = Material.matchMaterial(mat[1] + "_" + slot[1]);
+                if (m != null && m.isItem()) {
+                    ARMOR_DIRECT_MAP.put(mat[0] + slot[0], m);
+                }
+            }
+        }
+    }
     /** Material → 官方中文措辞（显示名用） */
     private static final Map<Material, String> MATERIAL_ZH_NAME = new HashMap<>();
     private static File zhCnFileRef;
@@ -5055,13 +5074,16 @@ public class PVPArenaManager implements Listener {
                 + (weaponPart != null ? " 武器=" + weaponPart : ""));
     }
 
-    /** 解析单个物品名 → Material（官方精确→俗称归一→英文直传，不贪婪匹配） */
+    /** 解析单个物品名 → Material（官方精确→俗称归一→盔甲直映→英文直传，不贪婪匹配） */
     private Material resolveSingleMaterial(String name) {
         String n = name.trim();
         ensureZhCnLookup();
         Material m = ZH_CN_ITEM_MAP.get(n);
         if (m != null) return m;
         m = ZH_CN_ITEM_MAP.get(normalizeZhAlias(n));
+        if (m != null) return m;
+        // ★ 盔甲直接映射（不依赖 zh_cn.json）
+        m = ARMOR_DIRECT_MAP.get(n);
         if (m != null) return m;
         return Material.matchMaterial(n);
     }
