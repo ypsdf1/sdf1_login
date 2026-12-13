@@ -1859,6 +1859,9 @@ public class PVPArenaManager implements Listener {
 
         // 标记进入PVP世界
         inPVPArena.add(playerName);
+        // ★ 2026-12-13 连杀继承修复：进新竞技场清旧连杀会话（上一局残留不继承）
+        arenaKillSessions.remove(playerName);
+        arenaTripleAnnounced.remove(playerName);
         // ★ 2026-12-09 观赏模式：cfg.look=true → 加入观赏模式集合（不得互掐）
         //   cfg.look=false → 强制清除旧标记（防止上一局观赏模式残留导致普通房被免疫）
         PVPCustomModeManager.CustomConfig joinCfg = customCfg.get(playerName);

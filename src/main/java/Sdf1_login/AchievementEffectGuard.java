@@ -601,25 +601,13 @@ public class AchievementEffectGuard implements Listener {
     private boolean isDoneDiag(Player p, String advKey) {
         Advancement adv = resolveAdvancement(advKey);
         if (adv == null) {
-            plugin.getLogger().warning("[成就防作弊][诊断] resolveAdvancement 返回 null! key=" + advKey
-                    + " 玩家=" + p.getName() + " → 快照无法收录该成就");
             return false;
         }
         AdvancementProgress prog = p.getAdvancementProgress(adv);
         if (prog == null) {
-            plugin.getLogger().warning("[成就防作弊][诊断] getAdvancementProgress 返回 null! key=" + advKey
-                    + " 玩家=" + p.getName());
             return false;
         }
-        boolean done = prog.isDone();
-        if (!done) {
-            plugin.getLogger().info("[成就防作弊][诊断] isDone=false key=" + advKey
-                    + " 玩家=" + p.getName()
-                    + " 已授criterion=" + prog.getAwardedCriteria()
-                    + " 剩余criterion=" + prog.getRemainingCriteria()
-                    + "（advancement 对象=" + adv.getKey() + "）");
-        }
-        return done;
+        return prog.isDone();
     }
 
     // ==================== 标记接口（供 AreaProtection 调用） ====================
@@ -761,12 +749,6 @@ public class AchievementEffectGuard implements Listener {
         Player p = event.getPlayer();
         if (p == null || !p.isOnline()) return;
 
-        // ★ 诊断：确认事件触发（尤其 sky's_the_limit）
-        if (isGuardedArmorAdvancement(key)) {
-            plugin.getLogger().info("[成就防作弊][诊断] onAdvancementCriterionGrant 触发 key=" + plainKey
-                    + " 玩家=" + p.getName() + " criterion=" + event.getCriterion() + " 缓存已put");
-        }
-
         // ① 药水类两条（原有）：在领地 + 快照没有（进场前未获得）+ 身上有插件标记
         //   效果 → 撤（2026-12-03 续8 新口径：插件给的无条件撤销，不查历史豁免表）。
         if (isGuardedAdvancement(key)) {
@@ -885,8 +867,6 @@ public class AchievementEffectGuard implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
     public void onAdvancementDone(PlayerAdvancementDoneEvent event) {
         Advancement adv = event.getAdvancement();
-        // ★ 诊断：确认事件触发（最顶部，不依赖任何前置条件）
-        plugin.getLogger().info("[成就防作弊][诊断] onAdvancementDone 事件触发 adv=" + (adv == null ? "null" : adv.getClass().getName()) + " key=" + (adv != null && adv.getKey() != null ? adv.getKey().toString() : "null"));
         if (adv == null || adv.getKey() == null) return;
         String key = adv.getKey().toString();
         // ★ 2026-12-12 缓存 Advancement 对象
@@ -894,12 +874,6 @@ public class AchievementEffectGuard implements Listener {
         advCache.put(plainKey, adv);
         Player p = event.getPlayer();
         if (p == null || !p.isOnline()) return;
-
-        // ★ 诊断：确认事件触发（尤其 sky's_the_limit）
-        if (isGuardedArmorAdvancement(key)) {
-            plugin.getLogger().info("[成就防作弊][诊断] onAdvancementDone 触发 key=" + plainKey
-                    + " 玩家=" + p.getName() + " 缓存已put");
-        }
 
         // ★ 第123批再续12：Done 事件只压播报+尽力撤销，不再做「手打完成」标记——
         //   监管口径已改为「进场快照」（见 tickPlayer）：进竞技场时读一次成就，
@@ -1367,9 +1341,6 @@ public class AchievementEffectGuard implements Listener {
             if (isDoneDiag(p, key)) snapshot.add(key);
         }
         pvpPreExisting.put(uid, snapshot);
-        plugin.getLogger().info("[成就防作弊] 进场快照 玩家=" + p.getName()
-                + " 已有(手打)成就=" + snapshot + " 监管范围=" + allGuardedKeys()
-                + (force ? " [强制重建:发放装备前]" : ""));
     }
 
     /**
