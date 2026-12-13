@@ -1807,6 +1807,9 @@ public class PVPArenaManager implements Listener {
     public void onPlayerEnterPVPWorld(Player player) {
         String playerName = player.getName();
 
+        // ★ 懒重载：玩家进出竞技场时检查 pvp 配置文件是否被修改
+        plugin.getCustomModeManager().checkAndReloadConfigs();
+
         if (inPVPArena.contains(playerName)) {
             return; // 已经在流程中，防止重复触发
         }
@@ -5357,6 +5360,8 @@ public class PVPArenaManager implements Listener {
     public void joinArena(Player player, PVPCustomModeManager.CustomConfig cfg) {
         // ★ 2026-12-08：公共房间发起时懒重载 tool.json
         loadToolConfig();
+        // ★ 懒重载：建房/建队时检查 pvp 配置文件是否被修改
+        plugin.getCustomModeManager().checkAndReloadConfigs();
         // ★ 12-04（用户定调）：已在竞技场内的玩家不需要再 join——保留期内房主就在
         //   私人房世界里，再跑 join 命令逻辑不成立（世界没空，不存在「开新房」）。
         if (isPVPWorld(player.getWorld())) {
@@ -5548,6 +5553,9 @@ public class PVPArenaManager implements Listener {
      * 玩家离开PVP竞技场（/pvp leave）
      */
     public void leaveArena(Player player) {
+        // ★ 懒重载：玩家离场时检查 pvp 配置文件是否被修改
+        plugin.getCustomModeManager().checkAndReloadConfigs();
+
         // ★ 第123批：/pvp leave 管辖扩展到「所有 PVP 世界」（公共竞技场 + 私人房 +
         //   私人陪练 password 房）。旧口径只看 inPVPArena，password 房落地后
         //   /pvp leave 报「你不在PVP竞技场中」、且 5 分钟清场也不管 password 房。
@@ -6480,6 +6488,8 @@ public class PVPArenaManager implements Listener {
                            java.util.Map<String, String> kvMap) {
         // ★ 2026-12-08：队伍房间发起时懒重载 tool.json
         loadToolConfig();
+        // ★ 懒重载：建房时检查 pvp 配置文件是否被修改
+        plugin.getCustomModeManager().checkAndReloadConfigs();
         String name = owner.getName();
         for (RoomInfo r : roomByCode.values()) {
             if (name.equals(r.captain)) {

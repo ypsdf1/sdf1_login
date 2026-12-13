@@ -134,6 +134,9 @@ public class PVPCustomModeManager {
     }
 
     private final Map<String, CustomConfig> configs = new HashMap<>();
+    /** ★ 2026-12-13 懒重载：配置文件 mtime 追踪（运维改文件即生效，无需重启） */
+    private long lastConfigMtime = 0L;
+    private boolean configMtimeChecked = false;
 
     // ===== 第123批问题2：password 房挂接模式 =====
     /** 玩家名 → 该玩家 custom 菜单配置完成后应创建的 password 房密码；
@@ -868,10 +871,101 @@ public class PVPCustomModeManager {
                     plugin.getLogger().warning("[QuickStart] 模板 " + tplName + " seed解析失败: " + e.getMessage());
                 }
             }
+            // ★ 2026-12-13 贪婪匹配：扫描所有未精确匹配的键，按语义猜含义
+            java.util.Set<String> matchedKeys = new java.util.HashSet<>();
+            matchedKeys.add("强制装备"); matchedKeys.add("道具开启"); matchedKeys.add("激励道具");
+            matchedKeys.add("击杀换装"); matchedKeys.add("破坏放置方块"); matchedKeys.add("方块");
+            matchedKeys.add("徒手模式"); matchedKeys.add("观赏模式"); matchedKeys.add("指定种子");
+            matchedKeys.add("种子"); matchedKeys.add("盾牌模式"); matchedKeys.add("房间类型");
+            matchedKeys.add("指定武器"); matchedKeys.add("装备升级"); matchedKeys.add("升级规则");
+            matchedKeys.add("tool"); matchedKeys.add("item"); matchedKeys.add("force");
+            matchedKeys.add("block"); matchedKeys.add("kill"); matchedKeys.add("air");
+            matchedKeys.add("look"); matchedKeys.add("seed");
+            for (java.util.Map.Entry<String, com.google.gson.JsonElement> entry : obj.entrySet()) {
+                String key = entry.getKey();
+                if (matchedKeys.contains(key)) continue;
+                com.google.gson.JsonElement val = entry.getValue();
+                if (val == null || !val.isJsonPrimitive()) continue;
+                String vs = val.getAsString();
+                if (key.contains("升级") || key.contains("附魔") || key.contains("阶段")
+                        || key.contains("套装") || key.contains("盔甲")) {
+                    if (key.contains("条件") || key.contains("击杀数") || key.contains("多少")) {
+                        try { cfg.armorUpgradeKills = Integer.parseInt(vs); } catch (Exception ignored) {}
+                    } else if (key.contains("规则") || key.contains("目标")) {
+                        parseMdUpgradeRules(cfg, vs);
+                        if (!cfg.armorUpgradeRules.isEmpty()) cfg.armorUpgradeEnabled = true;
+                    } else if (key.contains("归零") || key.contains("重置")) {
+                        cfg.armorUpgradeResetOnDeath = parseBoolStatic(vs);
+                    } else {
+                        cfg.armorUpgradeEnabled = parseBoolStatic(vs);
+                    }
+                } else if (key.contains("击杀") && key.contains("换装")) {
+                    try { cfg.killsToSwap = Integer.parseInt(vs); } catch (Exception ignored) {}
+                } else if (key.contains("连杀") || key.contains("击杀数") || key.contains("目标")) {
+                    // 连杀/击杀数/目标 → 暂存（tool.json 驱动，QuickStart 不直接用）
+                } else if (key.contains("道具") || key.contains("激励")) {
+                    cfg.itemsOn = parseBoolStatic(vs);
+                } else if (key.contains("方块") || key.contains("破坏")) {
+                    cfg.blockBreakPlace = parseBoolStatic(vs);
+                } else if (key.contains("徒手") || key.contains("空手")) {
+                    cfg.bareHands = parseBoolStatic(vs);
+                } else if (key.contains("观赏")) {
+                    cfg.look = parseBoolStatic(vs);
+                } else if (key.contains("种子")) {
+                    try { cfg.seed = Long.parseLong(vs); } catch (Exception ignored) {}
+                } else if (key.contains("盾")) {
+                    if ("开".equals(vs)) cfg.shieldMode = ShieldMode.ON;
+                    else if ("自由".equals(vs)) cfg.shieldMode = ShieldMode.FREE;
+                    else cfg.shieldMode = ShieldMode.OFF;
+                } else if (key.contains("房间") || key.contains("类型")) {
+                    cfg.roomType = ("私人".equals(vs) || "private".equalsIgnoreCase(vs)) ? RoomType.PRIVATE : RoomType.PUBLIC;
+                } else if (key.contains("武器") || key.contains("装备")) {
+                    for (String w : vs.split("[、,，]")) {
+                        String t = w.trim();
+                        if (t.endsWith("套装")) {
+                            String[] armor = expandArmorSet(t);
+                            if (armor != null) {
+                                cfg.customArmor = true;
+                                cfg.armorHelmet = armor[0]; cfg.armorChestplate = armor[1];
+                                cfg.armorLeggings = armor[2]; cfg.armorBoots = armor[3];
+                            }
+                        } else if (!t.isEmpty()) cfg.specifiedWeapons.add(t);
+                    }
+                    cfg.itemsOn = true;
+                } else {
+                    plugin.getLogger().warning("[QuickStart] 模板 " + tplName + " 无法识别的键: " + key + "=" + vs + "（走默认值）");
+                }
+            }
+            // ★ 2026-12-13 markdown表格无"升级条件(击杀数)"键 → 默认5（与yaqian.json一致）
+            if (cfg.armorUpgradeEnabled && cfg.armorUpgradeKills <= 0) {
+                cfg.armorUpgradeKills = 5;
+            }
             return cfg;
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** ★ 2026-12-13 懒重载：检查配置文件 mtime，变了就清缓存（运维改文件即生效，无需重启） */
+    public void checkAndReloadConfigs() {
+        try {
+            java.io.File baseDir = new java.io.File(plugin.getDataFolder(), "pvp");
+            if (!baseDir.exists()) return;
+            long maxMtime = 0L;
+            java.io.File[] files = baseDir.listFiles();
+            if (files == null) return;
+            for (java.io.File f : files) {
+                if (f.isFile() && (f.getName().endsWith(".json") || f.getName().endsWith(".md"))) {
+                    if (f.lastModified() > maxMtime) maxMtime = f.lastModified();
+                }
+            }
+            if (configMtimeChecked && maxMtime > lastConfigMtime) {
+                configs.clear();
+                plugin.getLogger().info("[QuickStart] 配置文件已变更，清缓存重载（mtime " + lastConfigMtime + " → " + maxMtime + "）");
+            }
+            lastConfigMtime = maxMtime;
+            configMtimeChecked = true;
+        } catch (Exception ignored) {}
     }
 
     /** ★ 解析 markdown 表格（chuizi.md 格式）为 JsonObject */
