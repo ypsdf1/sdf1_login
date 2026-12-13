@@ -2633,51 +2633,40 @@ public class PVPArenaManager implements Listener {
         }
     }
 
+    /** 墙钟秒 → tick（Paper PotionEffect 只收 tick，1秒=20tick） */
+    private static int sec(int s) { return s * 20; }
+
     /**
      * 保命符 — 免除一次致命伤害
+     * ★ 主手/副手图腾交给原版处理（效果/重复触发等全部原版），
+     *   仅背包里的图腾由本插件接管（原版够不到背包）。
      */
     @EventHandler
     public void onTotemProtect(EntityDamageEvent event) {
         if (!(event.getEntity() instanceof Player player)) return;
-        if (event.isCancelled()) return;
+        if (event.isCancelled()) return;  // ★ 重复触发防护：原版已处理则跳过
         if (event.getFinalDamage() <= 0) return;
-        // ★ 保命符消耗逻辑（全局生效，不限竞技场）：先扣主手，再扣副手，再扣背包
-        //   免除致命伤害的前提条件：背包里有 ≥1 个 TOTEM_OF_UNDYING
-        boolean hasTotem = false;
-        // ① 先检查主手
-        ItemStack mainHand = player.getInventory().getItemInMainHand();
-        if (mainHand != null && mainHand.getType() == Material.TOTEM_OF_UNDYING) {
-            hasTotem = true;
-            consumeTotem(player, mainHand, null, -1);
-        }
-        // ② 再检查副手
-        if (!hasTotem) {
-            ItemStack offHand = player.getInventory().getItemInOffHand();
-            if (offHand != null && offHand.getType() == Material.TOTEM_OF_UNDYING) {
-                hasTotem = true;
-                consumeTotem(player, offHand, null, 40);  // 副手槽位=40
+        // ★ 仅检查背包（原版已覆盖主手/副手，这里只管背包里的图腾）
+        ItemStack found = null;
+        int foundSlot = -1;
+        for (int slot = 0; slot < player.getInventory().getSize(); slot++) {
+            if (slot == player.getInventory().getHeldItemSlot() || slot == 40) continue;
+            ItemStack it = player.getInventory().getItem(slot);
+            if (it != null && it.getType() == Material.TOTEM_OF_UNDYING) {
+                found = it; foundSlot = slot; break;
             }
         }
-        // ③ 再检查背包（排除主手/副手位）
-        if (!hasTotem) {
-            for (int slot = 0; slot < player.getInventory().getSize(); slot++) {
-                if (slot == player.getInventory().getHeldItemSlot() || slot == 40) continue;
-                ItemStack it = player.getInventory().getItem(slot);
-                if (it == null || it.getType() != Material.TOTEM_OF_UNDYING) continue;
-                hasTotem = true;
-                consumeTotem(player, it, slot, -1);
-                break;
-            }
-        }
-        if (!hasTotem) return;
-        // 免除致命伤害
+        if (found == null) return;  // 背包没图腾 → 交原版处理主手/副手
+        // ★ 背包有图腾：本插件接管——消耗 + 免死 + 原版增益效果
+        consumeTotem(player, found, foundSlot, -1);
         event.setCancelled(true);
         player.setHealth(1.0);
         player.setFireTicks(0);
-        // ★ 原版图腾增益效果：5秒抗性提升2 + 30秒防火 + 30秒生命恢复2
-        player.addPotionEffect(new PotionEffect(PotionEffectType.ABSORPTION, 5 * 20, 1));
-        player.addPotionEffect(new PotionEffect(PotionEffectType.FIRE_RESISTANCE, 30 * 20, 0));
-        player.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, 30 * 20, 1));
+        // ★ 原版图腾增益效果（墙钟秒）：5秒抗性提升2 + 30秒防火 + 30秒生命恢复2
+        player.addPotionEffect(new PotionEffect(PotionEffectType.ABSORPTION, sec(5), 1));
+        player.addPotionEffect(new PotionEffect(PotionEffectType.FIRE_RESISTANCE, sec(30), 0));
+        player.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, sec(30), 1));
+        player.sendMessage("§d保命符生效！免除了一次致命伤害！");
         player.playSound(player.getLocation(), Sound.ITEM_TOTEM_USE, 1.0f, 1.0f);
         player.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING, player.getLocation().add(0, 1, 0), 20, 0.5, 0.5, 0.5, 0.1);
     }
