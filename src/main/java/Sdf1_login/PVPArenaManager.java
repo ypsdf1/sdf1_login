@@ -1865,6 +1865,11 @@ public class PVPArenaManager implements Listener {
         // ★ 2026-12-13 连杀继承修复：进新竞技场清旧连杀会话（上一局残留不继承）
         arenaKillSessions.remove(playerName);
         arenaTripleAnnounced.remove(playerName);
+        // ★ 2026-12-13 升级进度继承修复：进新竞技场清旧升级进度（换新房间不继承）
+        if (upgradeProgress.containsKey(playerName)) {
+            plugin.getLogger().info("[PVP] 玩家 " + playerName + " 进入新竞技场，升级进度归零（原=" + upgradeProgress.get(playerName) + "）");
+            upgradeProgress.remove(playerName);
+        }
         // ★ 2026-12-09 观赏模式：cfg.look=true → 加入观赏模式集合（不得互掐）
         //   cfg.look=false → 强制清除旧标记（防止上一局观赏模式残留导致普通房被免疫）
         PVPCustomModeManager.CustomConfig joinCfg = customCfg.get(playerName);
@@ -6995,6 +7000,13 @@ public class PVPArenaManager implements Listener {
         roomByWorld.remove(room.worldName);
         // ★ 先清 roomByPlayer 再发提示——被提示者若后续走 forceLeaveArena 不会递归再触发本方法
         for (String m : new ArrayList<>(room.members)) roomByPlayer.remove(m);
+        // ★ 房间解散：全体成员升级进度归零（换新房间不继承旧进度）
+        for (String m : new ArrayList<>(room.members)) {
+            if (upgradeProgress.containsKey(m)) {
+                plugin.getLogger().info("[PVP] 房间解散 " + room.code + "，玩家 " + m + " 升级进度归零（原=" + upgradeProgress.get(m) + "）");
+                upgradeProgress.put(m, 0);
+            }
+        }
         // ★ 提示全员（含触发解散的队长本人）：房间已解散——此前只遣返 PVP 世界里的非触发者，
         //   房主/成员（人都在主世界）一条提示都收不到（用户实测 bug2）
         for (String m : new ArrayList<>(room.members)) {
