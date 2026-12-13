@@ -2638,15 +2638,23 @@ public class PVPArenaManager implements Listener {
 
     /**
      * 保命符 — 免除一次致命伤害
-     * ★ 主手/副手图腾交给原版处理（效果/重复触发等全部原版），
-     *   仅背包里的图腾由本插件接管（原版够不到背包）。
+     * ★ 插件不做监管员，只在危急时刻试着拉一把，失败了就放手：
+     *   1. 主手有图腾 → 插件不管，交原版
+     *   2. 副手有图腾 → 插件不管，交原版
+     *   3. 主/副手都没 → 插件扫背包 → 有则消耗接管 → 没有则放手让原版自然死亡
      */
     @EventHandler
     public void onTotemProtect(EntityDamageEvent event) {
         if (!(event.getEntity() instanceof Player player)) return;
-        if (event.isCancelled()) return;  // ★ 重复触发防护：原版已处理则跳过
+        if (event.isCancelled()) return;
         if (event.getFinalDamage() <= 0) return;
-        // ★ 仅检查背包（原版已覆盖主手/副手，这里只管背包里的图腾）
+        // ① 主手有图腾 → 插件不管，交原版
+        ItemStack mainHand = player.getInventory().getItemInMainHand();
+        if (mainHand != null && mainHand.getType() == Material.TOTEM_OF_UNDYING) return;
+        // ② 副手有图腾 → 插件不管，交原版
+        ItemStack offHand = player.getInventory().getItemInOffHand();
+        if (offHand != null && offHand.getType() == Material.TOTEM_OF_UNDYING) return;
+        // ③ 主/副手都没 → 插件扫背包
         ItemStack found = null;
         int foundSlot = -1;
         for (int slot = 0; slot < player.getInventory().getSize(); slot++) {
@@ -2656,13 +2664,12 @@ public class PVPArenaManager implements Listener {
                 found = it; foundSlot = slot; break;
             }
         }
-        if (found == null) return;  // 背包没图腾 → 交原版处理主手/副手
-        // ★ 背包有图腾：本插件接管——消耗 + 免死 + 原版增益效果
+        if (found == null) return;  // 背包也没 → 放手，让原版自然死亡
+        // ★ 背包有图腾：插件接管——消耗 + 免死 + 原版增益效果
         consumeTotem(player, found, foundSlot, -1);
         event.setCancelled(true);
         player.setHealth(1.0);
         player.setFireTicks(0);
-        // ★ 原版图腾增益效果（墙钟秒）：5秒抗性提升2 + 30秒防火 + 30秒生命恢复2
         player.addPotionEffect(new PotionEffect(PotionEffectType.ABSORPTION, sec(5), 1));
         player.addPotionEffect(new PotionEffect(PotionEffectType.FIRE_RESISTANCE, sec(30), 0));
         player.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, sec(30), 1));
