@@ -320,7 +320,13 @@
     "Synthetic": "https://api.synthetic.new/openai/v1",
     "howtofix": {
       "url": "https://api.howtofix.id/v1",
-      "说明": "注册需要梯子，每天签到赠送5$，注册送50$"
+      "说明": [
+        "注册需要梯子，每天签到赠送5$，注册送50$",
+        "可选公共档和私人档",
+        "公共档位每天共享300$额度，用完就会扣除私人额度",
+        "私人档则直接扣除私人额度",
+        "但实测，私人额度会受公共额度影响(不确定是作者的key问题还是什么问题)"
+      ]
     },
     "subq": "https://api.subq.ai/v1",
     "runcomputer": "https://api.runcomputer.id/v1"

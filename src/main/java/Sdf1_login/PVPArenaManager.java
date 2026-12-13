@@ -3196,33 +3196,43 @@ public class PVPArenaManager implements Listener {
                 }
                 killerP.getInventory().addItem(fc5);
 
-                // 替换全身装备：按玩家当前升级阶段发对应装备，无升级配置则默认铁套
+                // 替换全身装备：按房间类型决定装备来源
                 PVPCustomModeManager.CustomConfig killerCfg = customCfg.get(killerP.getName());
                 String armorDesc = "铁套";
-                if (killerCfg != null && killerCfg.armorUpgradeEnabled && !killerCfg.armorUpgradeRules.isEmpty()) {
+                Material[] armorSet = null;
+                if (customModeOwner != null && killerCfg != null && killerCfg.armorUpgradeEnabled && !killerCfg.armorUpgradeRules.isEmpty()) {
+                    // ★ 自定义房间+强制装备+有升级规则 → 按升级阶段发对应装备
                     int upStage = lastUpgradeStage.getOrDefault(killerP.getName(), 0);
                     String upRule = killerCfg.armorUpgradeRules.get(upStage);
                     if (upRule != null && !upRule.isEmpty()) {
                         String armorPart = upRule.split("\\+")[0].trim();
                         String[] armorNames = PVPCustomModeManager.expandArmorSet(armorPart);
                         if (armorNames != null) {
-                            Material[] set = new Material[4];
-                            for (int i = 0; i < 4; i++) set[i] = resolveSingleMaterial(armorNames[i]);
-                            killerP.getInventory().setHelmet(set[0] != null ? new ItemStack(set[0]) : null);
-                            killerP.getInventory().setChestplate(set[1] != null ? new ItemStack(set[1]) : null);
-                            killerP.getInventory().setLeggings(set[2] != null ? new ItemStack(set[2]) : null);
-                            killerP.getInventory().setBoots(set[3] != null ? new ItemStack(set[3]) : null);
+                            armorSet = new Material[4];
+                            for (int i = 0; i < 4; i++) armorSet[i] = resolveSingleMaterial(armorNames[i]);
                             armorDesc = armorPart;
                         }
                     }
                 }
-                if (armorDesc.equals("铁套")) {
-                    Material[] armorSet = ARMOR_SETS[0];
-                    killerP.getInventory().setHelmet(new ItemStack(armorSet[0]));
-                    killerP.getInventory().setChestplate(new ItemStack(armorSet[1]));
-                    killerP.getInventory().setLeggings(new ItemStack(armorSet[2]));
-                    killerP.getInventory().setBoots(new ItemStack(armorSet[3]));
+                if (armorSet == null) {
+                    // ★ 普通房间 → 房主装备选择；自定义房间不强制装备 → 每人自己的选择
+                    int tier;
+                    if (customModeOwner == null) {
+                        // 普通房间：找房主装备选择
+                        RoomInfo room = roomByWorld.get(killerP.getWorld().getName());
+                        String captainName = (room != null) ? room.captain : null;
+                        tier = captainName != null ? selArmorTier.getOrDefault(captainName, 0) : selArmorTier.getOrDefault(killerP.getName(), 0);
+                    } else {
+                        // 自定义房间不强制装备 → 每人自己的选择
+                        tier = selArmorTier.getOrDefault(killerP.getName(), 0);
+                    }
+                    armorSet = ARMOR_SETS[tier];
+                    armorDesc = ARMOR_TIER_NAMES[tier];
                 }
+                killerP.getInventory().setHelmet(new ItemStack(armorSet[0]));
+                killerP.getInventory().setChestplate(new ItemStack(armorSet[1]));
+                killerP.getInventory().setLeggings(new ItemStack(armorSet[2]));
+                killerP.getInventory().setBoots(new ItemStack(armorSet[3]));
                 killerP.sendMessage("§a§l[PVP] §f击杀达 §e" + swapN + " §f次！获得 §b箭矢×16 §a+ 搭桥蛋 §c+ 火焰弹 §f+ 全新" + armorDesc + "护甲");
                 killerP.playSound(killerP.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
             }
