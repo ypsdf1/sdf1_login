@@ -887,15 +887,15 @@ public class PVPCustomModeManager {
                 com.google.gson.JsonElement val = entry.getValue();
                 if (val == null || !val.isJsonPrimitive()) continue;
                 String vs = val.getAsString();
-                if (key.contains("升级") || key.contains("附魔") || key.contains("阶段")
+                if (key.contains("归零") || key.contains("重置")) {
+                    cfg.armorUpgradeResetOnDeath = parseBoolStatic(vs);
+                } else if (key.contains("升级") || key.contains("附魔") || key.contains("阶段")
                         || key.contains("套装") || key.contains("盔甲")) {
                     if (key.contains("条件") || key.contains("击杀数") || key.contains("多少")) {
                         try { cfg.armorUpgradeKills = Integer.parseInt(vs); } catch (Exception ignored) {}
                     } else if (key.contains("规则") || key.contains("目标")) {
                         parseMdUpgradeRules(cfg, vs);
                         if (!cfg.armorUpgradeRules.isEmpty()) cfg.armorUpgradeEnabled = true;
-                    } else if (key.contains("归零") || key.contains("重置")) {
-                        cfg.armorUpgradeResetOnDeath = parseBoolStatic(vs);
                     } else {
                         cfg.armorUpgradeEnabled = parseBoolStatic(vs);
                     }
