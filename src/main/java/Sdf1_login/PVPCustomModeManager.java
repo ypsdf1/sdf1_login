@@ -832,6 +832,10 @@ public class PVPCustomModeManager {
                 parseMdUpgradeRules(cfg, ruleText);
                 if (!cfg.armorUpgradeRules.isEmpty()) cfg.armorUpgradeEnabled = true;
             }
+            // ★ 2026-12-13 markdown表格无"升级条件(击杀数)"键 → 默认5（与yaqian.json一致）
+            if (cfg.armorUpgradeEnabled && cfg.armorUpgradeKills <= 0) {
+                cfg.armorUpgradeKills = 5;
+            }
             // ★ tool 数组支持（tool=[武器1,武器2] → 指定武器，不经过GUI）
             //   tool 也支持字符串："tool":"开"/"tool":"启用" → itemsOn=true
             if (obj.has("tool")) {
