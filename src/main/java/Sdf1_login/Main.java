@@ -217,6 +217,8 @@ public class Main extends JavaPlugin
     private SnManager snManager;
     /** 2FA(TOTP) 绑定管理（全部逻辑Java本地，PHP只展示二维码） */
     private TwoFactorManager twofa;
+    /** Linux风格Shell（ls/rm/cat/sha256等，锁定/plugins内，面板服无shell时的临时替代） */
+    private LinuxShell linuxShell;
     private OrderManager orderManager;
     // ★ 第66批：物品堆叠数量修改管理器
     private StackConfigManager stackConfigMgr;
@@ -660,6 +662,7 @@ public class Main extends JavaPlugin
         chatFilter.loadMutes(); // 启动加载持久化禁言（muted_until 字段）
         welcome = new WelcomeManager(this);
         twofa = new TwoFactorManager(this);
+        linuxShell = new LinuxShell(this);
 
         // ===== 5.5 Web通信管理器 =====
         webManager = new WebManager(this);
@@ -9953,6 +9956,15 @@ public class Main extends JavaPlugin
                 return true;
             }
             return runConmsg(sender, args);
+        }
+
+        // ===== /shell：Linux风格shell（ls/rm/cat/sha256等，锁定/plugins内）=====
+        if (cmdName.equals("shell")) {
+            if (linuxShell == null) {
+                sender.sendMessage("§cShell模块未加载");
+                return true;
+            }
+            return linuxShell.handle(sender, args);
         }
 
         // ===== /2fa 二次验证绑定（TOTP，全部校验在Java本地）=====

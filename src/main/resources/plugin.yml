@@ -238,3 +238,6 @@ commands:
   rules:
     description: 查看已签协议原文（CLI 分页 / GUI 书与笔）
     usage: /rules [协议名|gui|prev|next|back|quit]
+  shell:
+    description: Linux风格shell（ls/rm/cat/sha256等，锁定/plugins内）
+    usage: /shell <指令> [&& 或 ; 连接]

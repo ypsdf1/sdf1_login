@@ -1,0 +1,506 @@
+package Sdf1_login;
+
+import org.bukkit.Bukkit;
+import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+
+/**
+ * Linux 风格 Shell（面板服无 shell 时的临时替代品）
+ *
+ * 安全模型（铁律）：
+ *   1. 所有路径操作锁定在服务器 /plugins 目录内（canonical containment），
+ *      cd 绝逃不出 /plugins，绝不触碰服务器根目录
+ *   2. rm -rf /* → 无条件直接拒
+ *   3. rm 任何 .jar（rm xxx.jar / rm -f *.jar / rm *.jar）→ 拒（毁服操作）
+ *   4. rm /plugins 本身 → 拒
+ *   5. curl / wget → 一律丢弃（远程文件下载请求全部拒绝）
+ *   6. kill 及相关 → 拒（不允许杀进程）
+ *   7. 复合指令：&&（Linux）与 ;（PowerShell 习惯）都支持，双引号/单引号内不拆
+ *
+ * 会话：每个 sender（玩家或控制台）独立 cwd，初始 /plugins。
+ */
+public class LinuxShell {
+
+    private final Main plugin;
+    /** shell 的根：服务器 plugins 目录。所有操作锁死在此子树内 */
+    private final File pluginsRoot;
+    /** 服务器根目录（仅用于解析绝对路径，随后 containment 校验拦截） */
+    private final File serverRoot;
+    private final Map<String, File> cwdSessions = new ConcurrentHashMap<>();
+
+    public LinuxShell(Main plugin) {
+        this.plugin = plugin;
+        this.pluginsRoot = plugin.getDataFolder().getParentFile();
+        this.serverRoot = pluginsRoot.getParentFile();
+    }
+
+    // ==================== 入口 ====================
+
+    public boolean handle(CommandSender sender, String[] args) {
+        if (sender instanceof Player p && !p.isOp()) {
+            sender.sendMessage("§c仅管理员可用");
+            return true;
+        }
+        String line = String.join(" ", args).trim();
+        if (line.isEmpty()) {
+            sendHelp(sender);
+            return true;
+        }
+        String sessionKey = (sender instanceof Player p) ? p.getName() : "console";
+        File cwd = cwdSessions.computeIfAbsent(sessionKey, k -> pluginsRoot);
+        List<String> segments = splitCompound(line);
+        StringBuilder out = new StringBuilder();
+        for (String seg : segments) {
+            if (seg.isEmpty()) continue;
+            String msg = runOne(cwd, sessionKey, seg);
+            if (msg != null && !msg.isEmpty()) out.append(msg).append('\n');
+        }
+        if (out.length() > 0) sender.sendMessage(out.toString().trim());
+        return true;
+    }
+
+    private void sendHelp(CommandSender sender) {
+        sender.sendMessage("§eLinux Shell — 操作锁定在 /plugins 内，支持 && 和 ; 复合指令");
+        sender.sendMessage("§e可用: ls [-la] [路径] | pwd | cd <路径> | mkdir [-p] <目录> | rmdir <目录>");
+        sender.sendMessage("§e       touch <文件> | rm <选项> <目标> | mv <源> <目标> | cp <源> <目标>");
+        sender.sendMessage("§e       cat <文件> | echo <文本> | sha256|sha512|md5|sha1 [-model 算法] <文件>");
+        sender.sendMessage("§e禁用: rm -rf /*、rm *.jar、curl、wget、kill（安全规则）");
+    }
+
+    // ==================== 复合指令拆分（&& 与 ;，引号内不拆） ====================
+
+    private static List<String> splitCompound(String line) {
+        List<String> parts = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean dq = false, sq = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '"' && !sq) {
+                dq = !dq;
+                cur.append(c);
+            } else if (c == '\'' && !dq) {
+                sq = !sq;
+                cur.append(c);
+            } else if (!dq && !sq && c == '&' && i + 1 < line.length() && line.charAt(i + 1) == '&') {
+                parts.add(cur.toString().trim());
+                cur.setLength(0);
+                i++;
+            } else if (!dq && !sq && c == ';') {
+                parts.add(cur.toString().trim());
+                cur.setLength(0);
+            } else {
+                cur.append(c);
+            }
+        }
+        parts.add(cur.toString().trim());
+        parts.removeIf(String::isEmpty);
+        return parts;
+    }
+
+    /** 单条指令 → 引号感知分词 */
+    private static List<String> tokenize(String seg) {
+        List<String> tokens = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean dq = false, sq = false;
+        for (int i = 0; i < seg.length(); i++) {
+            char c = seg.charAt(i);
+            if (c == '"' && !sq) {
+                dq = !dq;
+            } else if (c == '\'' && !dq) {
+                sq = !sq;
+            } else if (Character.isWhitespace(c) && !dq && !sq) {
+                if (cur.length() > 0) {
+                    tokens.add(cur.toString());
+                    cur.setLength(0);
+                }
+            } else {
+                cur.append(c);
+            }
+        }
+        if (cur.length() > 0) tokens.add(cur.toString());
+        return tokens;
+    }
+
+    // ==================== 单条指令执行 ====================
+
+    private String runOne(File cwd, String sessionKey, String seg) {
+        List<String> t = tokenize(seg);
+        if (t.isEmpty()) return null;
+        String cmd = t.get(0);
+        List<String> rest = t.subList(1, t.size());
+        try {
+            switch (cmd) {
+                case "pwd":   return cmdPwd(sessionKey);
+                case "ls":    return cmdLs(cwd, rest);
+                case "cd":    return cmdCd(cwd, sessionKey, rest);
+                case "mkdir": return cmdMkdir(cwd, rest);
+                case "rmdir": return cmdRmdir(cwd, rest);
+                case "touch": return cmdTouch(cwd, rest);
+                case "rm":    return cmdRm(cwd, rest);
+                case "mv":    return cmdMv(cwd, rest);
+                case "cp":    return cmdCp(cwd, rest);
+                case "cat":   return cmdCat(cwd, rest);
+                case "echo":  return cmdEcho(rest);
+                case "sha256":
+                case "sha512":
+                case "md5":
+                case "sha1": return cmdHash(cwd, rest, cmd);
+                case "clear":
+                    cwdSessions.remove(sessionKey);
+                    return null;
+                case "curl":
+                case "wget":
+                    return "§c[安全] curl/wget 一律丢弃：不允许远程文件下载";
+                case "kill":
+                case "pkill":
+                case "killall":
+                    return "§c[安全] 不允许杀进程";
+                default:
+                    return "§c未识别指令: " + cmd + "（输入 /shell 查看可用指令）";
+            }
+        } catch (Exception e) {
+            return "§c执行出错: " + e.getMessage();
+        }
+    }
+
+    // ==================== 路径解析与 containment ====================
+
+    /** 解析路径：绝对路径(以/开头)基于服务器根，相对路径基于 cwd；返回 null 表示越界拒绝 */
+    private File resolve(File base, String p) {
+        File f = p.startsWith("/") ? new File(serverRoot, p.substring(1)) : new File(base, p);
+        try {
+            f = f.getCanonicalFile();
+        } catch (IOException e) {
+            return null;
+        }
+        String root = pluginsRoot.getAbsolutePath();
+        String self = f.getAbsolutePath();
+        if (!self.equals(root) && !self.startsWith(root + File.separator)) return null;
+        return f;
+    }
+
+    // ==================== 指令实现 ====================
+
+    private String cmdPwd(String sessionKey) {
+        return "§f" + toShellPath(cwdSessions.get(sessionKey));
+    }
+
+    /** File → shell 视角路径（/plugins 起） */
+    private String toShellPath(File f) {
+        String self = f.getAbsolutePath();
+        String root = pluginsRoot.getAbsolutePath();
+        if (self.equals(root)) return "/plugins";
+        return "/plugins" + self.substring(root.length());
+    }
+
+    private String cmdLs(File cwd, List<String> args) {
+        boolean longFmt = args.contains("-l") || args.contains("-la") || args.contains("-al");
+        boolean showAll = args.contains("-a") || args.contains("-la") || args.contains("-al");
+        String target = null;
+        for (String a : args) {
+            if (a.startsWith("-")) continue;
+            target = a;
+            break;
+        }
+        File dir = (target == null) ? cwd : resolve(cwd, target);
+        if (dir == null) return "§c路径越界：仅允许 /plugins 内操作";
+        if (!dir.isDirectory()) return "§c不是目录: " + toShellPath(dir);
+        File[] files = dir.listFiles();
+        if (files == null) return "§c无法读取目录";
+        List<File> dirs = new ArrayList<>(), plain = new ArrayList<>();
+        for (File f : files) {
+            if (!showAll && f.getName().startsWith(".")) continue;
+            (f.isDirectory() ? dirs : plain).add(f);
+        }
+        dirs.sort(Comparator.comparing(File::getName));
+        plain.sort(Comparator.comparing(File::getName));
+        List<File> all = new ArrayList<>(dirs);
+        all.addAll(plain);
+        if (all.isEmpty()) return null;
+        SimpleDateFormat fmt = new SimpleDateFormat("MMM dd HH:mm", Locale.ENGLISH);
+        StringBuilder sb = new StringBuilder();
+        for (File f : all) {
+            if (longFmt) {
+                String perm = f.isDirectory() ? "drwxr-xr-x" : "-rw-r--r--";
+                sb.append(perm).append(' ')
+                        .append(String.format("%8d", f.length())).append(' ')
+                        .append(fmt.format(new Date(f.lastModified()))).append(' ')
+                        .append(f.getName()).append('\n');
+            } else {
+                sb.append(f.isDirectory() ? "§e" : "§f").append(f.getName()).append("  ");
+            }
+        }
+        if (!longFmt && sb.length() > 0) sb.setLength(sb.length() - 2);
+        return sb.toString().trim();
+    }
+
+    private String cmdCd(File cwd, String sessionKey, List<String> args) {
+        if (args.isEmpty()) {
+            cwdSessions.put(sessionKey, pluginsRoot);
+            return null;
+        }
+        File target = resolve(cwd, args.get(0));
+        if (target == null) return "§c[安全] cd 被锁定在 /plugins 内，拒绝越界";
+        if (!target.isDirectory()) return "§c不是目录: " + args.get(0);
+        cwdSessions.put(sessionKey, target);
+        return null;
+    }
+
+    private String cmdMkdir(File cwd, List<String> args) {
+        boolean parents = args.contains("-p");
+        List<String> targets = new ArrayList<>();
+        for (String a : args) {
+            if (a.startsWith("-")) continue;
+            targets.add(a);
+        }
+        if (targets.isEmpty()) return "§c用法: mkdir [-p] <目录>";
+        StringBuilder sb = new StringBuilder();
+        for (String t : targets) {
+            File f = resolve(cwd, t);
+            if (f == null) { sb.append("§c路径越界: ").append(t).append('\n'); continue; }
+            if (parents) {
+                f.getParentFile().mkdirs();
+            }
+            if (f.exists()) { sb.append("§e已存在: ").append(t).append('\n'); continue; }
+            if (f.mkdir() || f.mkdirs()) sb.append("§a已创建: ").append(t).append('\n');
+            else sb.append("§c创建失败: ").append(t).append('\n');
+        }
+        return sb.toString().trim();
+    }
+
+    private String cmdRmdir(File cwd, List<String> args) {
+        if (args.isEmpty()) return "§c用法: rmdir <目录>";
+        StringBuilder sb = new StringBuilder();
+        for (String a : args) {
+            if (a.startsWith("-")) continue;
+            File f = resolve(cwd, a);
+            if (f == null) { sb.append("§c路径越界: ").append(a).append('\n'); continue; }
+            if (!f.isDirectory()) { sb.append("§c不是目录: ").append(a).append('\n'); continue; }
+            String[] kids = f.list();
+            if (kids != null && kids.length > 0) { sb.append("§c目录非空: ").append(a).append('\n'); continue; }
+            if (f.delete()) sb.append("§a已删除空目录: ").append(a).append('\n');
+            else sb.append("§c删除失败: ").append(a).append('\n');
+        }
+        return sb.toString().trim();
+    }
+
+    private String cmdTouch(File cwd, List<String> args) {
+        if (args.isEmpty()) return "§c用法: touch <文件>";
+        StringBuilder sb = new StringBuilder();
+        for (String a : args) {
+            if (a.startsWith("-")) continue;
+            File f = resolve(cwd, a);
+            if (f == null) { sb.append("§c路径越界: ").append(a).append('\n'); continue; }
+            try {
+                if (!f.exists() && !f.createNewFile()) sb.append("§c创建失败: ").append(a);
+                else sb.append("§a已更新: ").append(a);
+                sb.append('\n');
+            } catch (IOException e) {
+                sb.append("§c出错: ").append(a).append(' ').append(e.getMessage()).append('\n');
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    /** rm — 安全规则最重的指令 */
+    private String cmdRm(File cwd, List<String> args) {
+        boolean hasR = false, hasF = false;
+        List<String> targets = new ArrayList<>();
+        for (String a : args) {
+            if (a.startsWith("-")) {
+                String flags = a.substring(1);
+                if (flags.contains("r")) hasR = true;
+                if (flags.contains("f")) hasF = true;
+                continue;
+            }
+            targets.add(a);
+        }
+        if (targets.isEmpty()) return "§c用法: rm [-rf] <目标>";
+        // 规则1: rm -rf /* → 无条件直接拒
+        boolean targetsRoot = targets.stream().anyMatch(t -> t.equals("/") || t.equals("/*") || t.equals(".") || t.equals("./"));
+        if (hasR && hasF && targetsRoot) {
+            return "§c[安全] rm -rf /* 无条件拒绝，禁止执行";
+        }
+        // 规则2: 任何 .jar 目标（含 glob）→ 拒（毁服操作）
+        for (String t : targets) {
+            if (t.endsWith(".jar") || t.equals("*.jar") || t.contains("*.jar") || t.toLowerCase(Locale.ENGLISH).endsWith(".jar")) {
+                return "§c[安全] 拒绝删除 .jar 文件（毁服操作）: " + t;
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String t : targets) {
+            File f = resolve(cwd, t);
+            if (f == null) { sb.append("§c路径越界: ").append(t).append('\n'); continue; }
+            if (f.equals(pluginsRoot)) { sb.append("§c[安全] 拒绝删除 /plugins 本身\n"); continue; }
+            if (f.equals(serverRoot)) { sb.append("§c[安全] 拒绝删除服务器根目录\n"); continue; }
+            if (!f.exists()) { sb.append("§e不存在: ").append(t).append('\n'); continue; }
+            if (f.isDirectory() && !hasR) { sb.append("§c目录需 -r: ").append(t).append('\n'); continue; }
+            // 递归删目录时，若目录内含 .jar 同样拒绝（毁服）
+            if (f.isDirectory() && hasR && containsJar(f)) {
+                sb.append("§c[安全] 目录内含 .jar 文件，拒绝递归删除: ").append(t).append('\n');
+                continue;
+            }
+            if (!deleteRecursive(f, hasR)) sb.append("§c删除失败: ").append(t).append('\n');
+            else sb.append("§a已删除: ").append(t).append('\n');
+        }
+        return sb.toString().trim();
+    }
+
+    private boolean deleteRecursive(File f, boolean recursive) {
+        if (f.isDirectory()) {
+            if (!recursive) return false;
+            File[] kids = f.listFiles();
+            if (kids == null) return false;
+            for (File k : kids) {
+                if (!deleteRecursive(k, true)) return false;
+            }
+        }
+        return f.delete();
+    }
+
+    /** 目录子树内是否含 .jar 文件（递归删目录前的毁服检查） */
+    private boolean containsJar(File dir) {
+        File[] kids = dir.listFiles();
+        if (kids == null) return false;
+        for (File k : kids) {
+            if (k.getName().toLowerCase(Locale.ENGLISH).endsWith(".jar")) return true;
+            if (k.isDirectory() && containsJar(k)) return true;
+        }
+        return false;
+    }
+
+    private String cmdMv(File cwd, List<String> args) {
+        if (args.size() < 2) return "§c用法: mv <源> <目标>";
+        File src = resolve(cwd, args.get(0));
+        File dst = resolve(cwd, args.get(1));
+        if (src == null) return "§c路径越界: " + args.get(0);
+        if (dst == null) return "§c路径越界: " + args.get(1);
+        if (!src.exists()) return "§c源不存在: " + args.get(0);
+        if (dst.isDirectory()) dst = new File(dst, src.getName());
+        try {
+            Files.move(src.toPath(), dst.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            return "§a已移动: " + args.get(0) + " → " + args.get(1);
+        } catch (IOException e) {
+            return "§c移动失败: " + e.getMessage();
+        }
+    }
+
+    private String cmdCp(File cwd, List<String> args) {
+        if (args.size() < 2) return "§c用法: cp <源> <目标>";
+        File src = resolve(cwd, args.get(0));
+        File dst = resolve(cwd, args.get(1));
+        if (src == null) return "§c路径越界: " + args.get(0);
+        if (dst == null) return "§c路径越界: " + args.get(1);
+        if (!src.exists()) return "§c源不存在: " + args.get(0);
+        if (dst.isDirectory()) dst = new File(dst, src.getName());
+        try {
+            if (src.isDirectory()) {
+                copyTree(src, dst);
+            } else {
+                Files.copy(src.toPath(), dst.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            return "§a已复制: " + args.get(0) + " → " + args.get(1);
+        } catch (IOException e) {
+            return "§c复制失败: " + e.getMessage();
+        }
+    }
+
+    private void copyTree(File src, File dst) throws IOException {
+        dst.mkdirs();
+        File[] kids = src.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            File target = new File(dst, k.getName());
+            if (k.isDirectory()) copyTree(k, target);
+            else Files.copy(k.toPath(), target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private String cmdCat(File cwd, List<String> args) {
+        if (args.isEmpty()) return "§c用法: cat <文件>";
+        File f = resolve(cwd, args.get(0));
+        if (f == null) return "§c路径越界: " + args.get(0);
+        if (!f.exists()) return "§c不存在: " + args.get(0);
+        if (f.length() > 64 * 1024) return "§c文件过大(>64KB)，拒绝输出";
+        try {
+            byte[] data = Files.readAllBytes(f.toPath());
+            boolean binary = false;
+            for (byte b : data) {
+                if (b < 9 || (b > 13 && b < 32 && b != 27)) { binary = true; break; }
+            }
+            if (binary) return "§c二进制文件，拒绝输出内容（可用 sha256 校验哈希）";
+            return new String(data);
+        } catch (IOException e) {
+            return "§c读取失败: " + e.getMessage();
+        }
+    }
+
+    private String cmdEcho(List<String> args) {
+        return String.join(" ", args);
+    }
+
+    /** sha256|sha512|md5|sha1 [-model 算法] <文件> [期望哈希] */
+    private String cmdHash(File cwd, List<String> args, String defaultAlgo) {
+        String algo = null;
+        List<String> paths = new ArrayList<>();
+        String expected = null;
+        for (int i = 0; i < args.size(); i++) {
+            String a = args.get(i);
+            if (a.equals("-model") && i + 1 < args.size()) {
+                algo = args.get(++i).toLowerCase(Locale.ENGLISH);
+                continue;
+            }
+            if (a.startsWith("-")) continue;
+            if (paths.isEmpty() && !a.matches("(?i)^[0-9a-f]{32,128}$")) {
+                paths.add(a);
+            } else if (expected == null) {
+                expected = a.toLowerCase(Locale.ENGLISH);
+            }
+        }
+        if (algo == null) algo = defaultAlgo;
+        if (paths.isEmpty()) return "§c用法: " + algo + " [-model 算法] <文件> [期望哈希]";
+        if (!Arrays.asList("sha256", "sha512", "md5", "sha1").contains(algo)) {
+            return "§c不支持算法: " + algo + "（可选 sha256/sha512/md5/sha1）";
+        }
+        File f = resolve(cwd, paths.get(0));
+        if (f == null) return "§c路径越界: " + paths.get(0);
+        if (!f.exists()) return "§c不存在: " + paths.get(0);
+        try {
+            MessageDigest md = MessageDigest.getInstance(algo);
+            byte[] data = Files.readAllBytes(f.toPath());
+            byte[] dig = md.digest(data);
+            StringBuilder hex = new StringBuilder();
+            for (byte b : dig) hex.append(String.format("%02x", b));
+            String hash = hex.toString();
+            String line = "§f" + hash + "  " + toShellPath(f);
+            if (expected != null) {
+                boolean ok = hash.equals(expected);
+                line += ok ? "  §a✓ 哈希一致" : "  §c✗ 哈希不一致（期望 " + expected + "）";
+            }
+            return line;
+        } catch (NoSuchAlgorithmException | IOException e) {
+            return "§c校验失败: " + e.getMessage();
+        }
+    }
+}
