@@ -399,8 +399,22 @@ public class LinuxShell {
         return "§c文件不存在";
     }
 
-    private static boolean isUserJson(File f, File userJsonFile) {
-        return userJsonFile.equals(f);
+    /**
+     * user.json 判定（三重匹配，防路径归一化失配——Docker/符号链接环境）：
+     *   1. 直接 equals
+     *   2. canonical 路径相等
+     *   3. 结构匹配：父目录是 bash、祖父是插件数据目录、文件名 user.json
+     */
+    private boolean isUserJson(File f) {
+        if (userJsonFile.equals(f)) return true;
+        try {
+            if (userJsonFile.getCanonicalFile().equals(f.getCanonicalFile())) return true;
+        } catch (IOException ignored) { }
+        File parent = f.getParentFile();
+        return parent != null && parent.getName().equals("bash")
+                && parent.getParentFile() != null
+                && parent.getParentFile().equals(plugin.getDataFolder())
+                && f.getName().equals("user.json");
     }
 
     // ==================== 指令实现 ====================
@@ -524,7 +538,7 @@ public class LinuxShell {
         for (String t : targets) {
             File f = resolve(cwd, t);
             if (f == null) { sb.append("§c路径越界: ").append(t).append('\n'); continue; }
-            if (isUserJson(f, userJsonFile)) { sb.append(denyUserJson()).append('\n'); continue; }
+            if (isUserJson(f)) { sb.append(denyUserJson()).append('\n'); continue; }
             if (parents) {
                 f.getParentFile().mkdirs();
             }
@@ -542,7 +556,7 @@ public class LinuxShell {
             if (a.startsWith("-")) continue;
             File f = resolve(cwd, a);
             if (f == null) { sb.append("§c路径越界: ").append(a).append('\n'); continue; }
-            if (isUserJson(f, userJsonFile)) { sb.append(denyUserJson()).append('\n'); continue; }
+            if (isUserJson(f)) { sb.append(denyUserJson()).append('\n'); continue; }
             if (!f.isDirectory()) { sb.append("§c不是目录: ").append(a).append('\n'); continue; }
             String[] kids = f.list();
             if (kids != null && kids.length > 0) { sb.append("§c目录非空: ").append(a).append('\n'); continue; }
@@ -559,7 +573,7 @@ public class LinuxShell {
             if (a.startsWith("-")) continue;
             File f = resolve(cwd, a);
             if (f == null) { sb.append("§c路径越界: ").append(a).append('\n'); continue; }
-            if (isUserJson(f, userJsonFile)) { sb.append(denyUserJson()).append('\n'); continue; }
+            if (isUserJson(f)) { sb.append(denyUserJson()).append('\n'); continue; }
             try {
                 if (!f.exists() && !f.createNewFile()) sb.append("§c创建失败: ").append(a);
                 else sb.append("§a已更新: ").append(a);
@@ -600,7 +614,7 @@ public class LinuxShell {
         for (String t : targets) {
             File f = resolve(cwd, t);
             if (f == null) { sb.append("§c路径越界: ").append(t).append('\n'); continue; }
-            if (isUserJson(f, userJsonFile)) { sb.append(denyUserJson()).append('\n'); continue; }
+            if (isUserJson(f)) { sb.append(denyUserJson()).append('\n'); continue; }
             if (f.equals(pluginsRoot)) { sb.append("§c[安全] 拒绝删除 /plugins 本身\n"); continue; }
             if (f.equals(serverRoot)) { sb.append("§c[安全] 拒绝删除服务器根目录\n"); continue; }
             if (!f.exists()) { sb.append("§e不存在: ").append(t).append('\n'); continue; }
@@ -645,8 +659,8 @@ public class LinuxShell {
         File dst = resolve(cwd, args.get(1));
         if (src == null) return "§c路径越界: " + args.get(0);
         if (dst == null) return "§c路径越界: " + args.get(1);
-        if (isUserJson(src, userJsonFile)) return denyUserJson();
-        if (isUserJson(dst, userJsonFile)) return denyUserJson();
+        if (isUserJson(src)) return denyUserJson();
+        if (isUserJson(dst)) return denyUserJson();
         if (!src.exists()) return "§c源不存在: " + args.get(0);
         if (dst.isDirectory()) dst = new File(dst, src.getName());
         try {
@@ -664,8 +678,8 @@ public class LinuxShell {
         File dst = resolve(cwd, args.get(1));
         if (src == null) return "§c路径越界: " + args.get(0);
         if (dst == null) return "§c路径越界: " + args.get(1);
-        if (isUserJson(src, userJsonFile)) return denyUserJson();
-        if (isUserJson(dst, userJsonFile)) return denyUserJson();
+        if (isUserJson(src)) return denyUserJson();
+        if (isUserJson(dst)) return denyUserJson();
         if (!src.exists()) return "§c源不存在: " + args.get(0);
         if (dst.isDirectory()) dst = new File(dst, src.getName());
         try {
@@ -701,7 +715,7 @@ public class LinuxShell {
         StringBuilder sb = new StringBuilder();
         for (File f : files) {
             // ★ user.json 保护：最小化信息透露——统一回"文件不存在"，不透露该文件存在
-            if (isUserJson(f, userJsonFile)) {
+            if (isUserJson(f)) {
                 sb.append("§c文件不存在: ").append(args.get(0)).append('\n');
                 continue;
             }
@@ -730,7 +744,9 @@ public class LinuxShell {
         int n = 10;
         List<String> paths = new ArrayList<>();
         for (int i = 0; i < args.size(); i++) {
-            if (args.get(i).equals("-n") && i + 1 < args.size()) {
+            String a = args.get(i);
+            // ★ -n <行数> 与 -<行数> 简写（tail -50）都支持
+            if (a.equals("-n") && i + 1 < args.size()) {
                 try {
                     n = Integer.parseInt(args.get(++i));
                 } catch (NumberFormatException e) {
@@ -738,8 +754,13 @@ public class LinuxShell {
                 }
                 continue;
             }
-            if (args.get(i).startsWith("-")) continue;
-            paths.add(args.get(i));
+            if (a.startsWith("-") && a.length() > 1) {
+                try {
+                    n = Integer.parseInt(a.substring(1));
+                    continue;
+                } catch (NumberFormatException ignored) { }
+            }
+            paths.add(a);
         }
         if (paths.isEmpty()) return "§c用法: tail [-n 行数] <文件>";
         List<File> files = resolveFiles(cwd, paths.get(0));
@@ -748,7 +769,7 @@ public class LinuxShell {
         if (n < 0) n = 0;
         StringBuilder sb = new StringBuilder();
         for (File f : files) {
-            if (isUserJson(f, userJsonFile)) { sb.append("§c文件不存在: ").append(paths.get(0)).append('\n'); continue; }
+            if (isUserJson(f)) { sb.append("§c文件不存在: ").append(paths.get(0)).append('\n'); continue; }
             try {
                 // ★ 原始字节按行切（兼容 \n 与 \r\n），UTF-8 容错解码——不再依赖 readAllLines
                 byte[] data = Files.readAllBytes(f.toPath());
@@ -823,7 +844,7 @@ public class LinuxShell {
             if (r == null) return "§c路径越界: " + path;
             if (r.isEmpty()) return "§c文件不存在: " + path;
             for (File f : r) {
-                if (isUserJson(f, userJsonFile)) continue;  // user.json 静默跳过
+                if (isUserJson(f)) continue;  // user.json 静默跳过
                 if (f.isDirectory() && !recursive) continue;
                 if (recursive && f.isDirectory()) {
                     collectFiles(f, targets);
@@ -863,7 +884,7 @@ public class LinuxShell {
         if (kids == null) return;
         for (File k : kids) {
             if (k.isDirectory()) collectFiles(k, out);
-            else if (!isUserJson(k, userJsonFile)) out.add(k);
+            else if (!isUserJson(k)) out.add(k);
         }
     }
 
@@ -985,7 +1006,7 @@ public class LinuxShell {
         }
         File f = resolve(cwd, paths.get(0));
         if (f == null) return "§c路径越界: " + paths.get(0);
-        if (isUserJson(f, userJsonFile)) return denyUserJson();
+        if (isUserJson(f)) return denyUserJson();
         if (!f.exists()) return "§c不存在: " + paths.get(0);
         try {
             MessageDigest md = MessageDigest.getInstance(algo);
