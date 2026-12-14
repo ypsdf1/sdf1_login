@@ -4556,7 +4556,13 @@ public class PVPArenaManager implements Listener {
         boolean clickOwner = (customModeOwner != null && customModeOwner.equals(name));
         boolean weaponLocked = !clickOwner && lockedWeaponOwner != null;
         boolean armorLocked = !clickOwner && lockedArmorOwner != null;
-        boolean enchantLocked = !clickOwner && lockedEnchantOwner != null;
+        // ★ 2026-12-14 附魔锁定口径与 GUI 打开一致：ON/OFF 强制锁定；FREE 时仅强制装备=开才锁首人值
+        PVPCustomModeManager.SpellMode clickSpellMode = resolveSpellMode(name);
+        PVPCustomModeManager.CustomConfig clickCfg = customCfg.get(name);
+        boolean clickForceEquip = (clickCfg != null) ? clickCfg.forceEquip : true;
+        boolean enchantLocked = (clickSpellMode == PVPCustomModeManager.SpellMode.ON
+                || clickSpellMode == PVPCustomModeManager.SpellMode.OFF)
+                || (!clickOwner && clickForceEquip && lockedEnchantOwner != null);
 
         // ★ 队伍模式：非队长不可选装武器/护甲/附魔
         RoomInfo clickRoom = roomForPlayer(player);
