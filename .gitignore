@@ -164,7 +164,9 @@ test.*
 # ★ key.txt 现为模板（key= 空走免费配额）；填真实 key 后该副本勿入库（改数据目录），目录内其它配置文件正常入库
 !/src/main/resources/机器翻译/
 !/src/main/resources/机器翻译/**
-
+# liunx bash
+!/src/main/resources/bash
+!/src/main/resources/bash/**
 # ★ oauth.md（第三方登录凭证兜底）：进仓库保证「git clone 开箱即用」——
 #   clone 用户能拿到 oauth.md 文件骨架（占位版），OauthFallback 读到占位时返回空、不崩。
 #   真值版只存本地磁盘 + 手打 release jar，永 commit 固化后假定未更改（真值改动 git 假装看不见）。
