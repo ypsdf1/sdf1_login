@@ -709,12 +709,14 @@ public class LinuxShell {
             if (f.length() > 64 * 1024) { sb.append("§c文件过大(>64KB)，拒绝输出: ").append(f.getName()).append('\n'); continue; }
             try {
                 byte[] data = Files.readAllBytes(f.toPath());
+                // ★ 二进制判定：仅 NUL 字节（0x00）——git/file 标准启发式，
+                //   不再用宽泛控制字节判定（避免中文/特殊文本被误判）
                 boolean binary = false;
                 for (byte b : data) {
-                    if (b < 9 || (b > 13 && b < 32 && b != 27)) { binary = true; break; }
+                    if (b == 0) { binary = true; break; }
                 }
                 if (binary) { sb.append("§c二进制文件，拒绝输出内容（可用 sha256 校验哈希）: ").append(f.getName()).append('\n'); continue; }
-                sb.append(new String(data));
+                sb.append(new String(data, java.nio.charset.StandardCharsets.UTF_8));
                 sb.append('\n');
             } catch (IOException e) {
                 sb.append("§c读取失败: ").append(f.getName()).append(' ').append(e.getMessage()).append('\n');
@@ -748,7 +750,21 @@ public class LinuxShell {
         for (File f : files) {
             if (isUserJson(f, userJsonFile)) { sb.append("§c文件不存在: ").append(paths.get(0)).append('\n'); continue; }
             try {
-                List<String> lines = Files.readAllLines(f.toPath());
+                // ★ 原始字节按行切（兼容 \n 与 \r\n），UTF-8 容错解码——不再依赖 readAllLines
+                byte[] data = Files.readAllBytes(f.toPath());
+                List<String> lines = new ArrayList<>();
+                int start = 0;
+                for (int i = 0; i < data.length; i++) {
+                    if (data[i] == '\n') {
+                        int end = i;
+                        if (end > start && data[end - 1] == '\r') end--;
+                        lines.add(new String(data, start, end - start, java.nio.charset.StandardCharsets.UTF_8));
+                        start = i + 1;
+                    }
+                }
+                if (start < data.length) {
+                    lines.add(new String(data, start, data.length - start, java.nio.charset.StandardCharsets.UTF_8));
+                }
                 int from = Math.max(0, lines.size() - n);
                 for (int i = from; i < lines.size(); i++) sb.append(lines.get(i)).append('\n');
             } catch (IOException e) {
@@ -877,7 +893,7 @@ public class LinuxShell {
         final int fCount = count;
         new Thread(() -> {
             try {
-                sender.sendMessage(doPing(fHost, fCount));
+                doPing(sender, fHost, fCount);
             } catch (Exception e) {
                 sender.sendMessage("§cping 出错: " + e.getMessage());
             }
@@ -885,11 +901,10 @@ public class LinuxShell {
         return null;  // 异步，结果稍后送达
     }
 
-    private String doPing(String host, int count) throws UnknownHostException, IOException {
+    private void doPing(CommandSender sender, String host, int count) throws UnknownHostException, java.io.IOException {
         InetAddress addr = InetAddress.getByName(host);
         String ip = addr.getHostAddress();
-        StringBuilder sb = new StringBuilder();
-        sb.append("§f正在 Ping ").append(host).append(" [").append(ip).append("] 具有 32 字节的数据:\n");
+        sender.sendMessage("§f正在 Ping " + host + " [" + ip + "] 具有 32 字节的数据:");
         int sent = 0, recv = 0;
         List<Long> times = new ArrayList<>();
         for (int i = 0; i < count; i++) {
@@ -897,28 +912,43 @@ public class LinuxShell {
             long t0 = System.nanoTime();
             boolean ok = addr.isReachable(2000);
             long ms = (System.nanoTime() - t0) / 1_000_000L;
+            if (!ok) {
+                // ICMP blocked in panel env -> TCP fallback: probe 80/443
+                ok = tcpProbe(addr, 2000);
+            }
             if (ok) {
                 recv++;
                 times.add(ms);
-                sb.append("§a来自 ").append(ip).append(" 的回复: 字节=32 时间=").append(ms).append("ms\n");
+                // per-packet immediate reply (native bash style)
+                sender.sendMessage("§a来自 " + ip + " 的回复: 字节=32 时间=" + ms + "ms");
             } else {
-                sb.append("§c请求超时。\n");
+                sender.sendMessage("§c请求超时。");
             }
         }
-        sb.append(ip).append(" 的 Ping 统计:\n");
         int lost = sent - recv;
-        sb.append("    数据包: 已发送 = ").append(sent).append("，已接收 = ").append(recv)
-                .append("，丢失 = ").append(lost).append(" (")
-                .append(sent == 0 ? 0 : lost * 100 / sent).append("% 丢失)，\n");
+        sender.sendMessage(ip + " 的 Ping 统计:");
+        sender.sendMessage("    数据包: 已发送 = " + sent + "，已接收 = " + recv
+                + "，丢失 = " + lost + " (" + (sent == 0 ? 0 : lost * 100 / sent) + "% 丢失)，");
         if (!times.isEmpty()) {
             long min = Collections.min(times), max = Collections.max(times);
             long avg = 0;
             for (long t : times) avg += t;
             avg /= times.size();
-            sb.append("往返行程的估计时间(以毫秒为单位):\n");
-            sb.append("    最短 = ").append(min).append("ms，最长 = ").append(max).append("ms，平均 = ").append(avg).append("ms");
+            sender.sendMessage("往返行程的估计时间(以毫秒为单位):");
+            sender.sendMessage("    最短 = " + min + "ms，最长 = " + max + "ms，平均 = " + avg + "ms");
         }
-        return sb.toString();
+    }
+
+    /** TCP probe fallback: connect 80/443, success = reachable */
+    private boolean tcpProbe(InetAddress addr, int timeoutMs) throws java.io.IOException {
+        int[] ports = {80, 443};
+        for (int port : ports) {
+            try (java.net.Socket s = new java.net.Socket()) {
+                s.connect(new java.net.InetSocketAddress(addr, port), timeoutMs);
+                return true;
+            } catch (Exception ignored) { }
+        }
+        return false;
     }
 
     private String cmdEcho(List<String> args) {
