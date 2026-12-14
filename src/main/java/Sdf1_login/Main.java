@@ -9838,6 +9838,17 @@ public class Main extends JavaPlugin
                 break;
             case "start": case "直接开始": break; // --start=true 免确认直开（入口已识别）
             case "look": case "lk": case "观赏": cfg.look = parseFlagBool(val); break;
+            case "spell": case "enchant": case "附魔":
+                // ★ 2026-12-14 附魔三态：true/开/on/统一=ON，false/关/off=OFF，free/自由/空=FREE
+                String sv = val == null ? "" : val.toLowerCase().trim();
+                if (sv.equals("true") || sv.equals("1") || sv.equals("on") || sv.equals("开") || sv.equals("是") || sv.equals("统一")) {
+                    cfg.spellMode = PVPCustomModeManager.SpellMode.ON;
+                } else if (sv.equals("false") || sv.equals("0") || sv.equals("off") || sv.equals("关") || sv.equals("否") || sv.equals("不")) {
+                    cfg.spellMode = PVPCustomModeManager.SpellMode.OFF;
+                } else {
+                    cfg.spellMode = PVPCustomModeManager.SpellMode.FREE;
+                }
+                break;
             case "type": case "房间类型":
                 cfg.roomType = val.equalsIgnoreCase("private") || val.equalsIgnoreCase("priv")
                         || val.equalsIgnoreCase("pre") || val.equalsIgnoreCase("私人")
@@ -10503,7 +10514,8 @@ public class Main extends JavaPlugin
                         // ★ 2026-12-12：已知 key 集合（用于 --key-value 无等号格式兜底）
                         java.util.Set<String> knownKeys = new java.util.HashSet<>(java.util.Arrays.asList(
                                 "force","tool","items","item","kills","kill","build","block","bloack",
-                                "shield","card","bare","air","room","type","seed","look","lk","start"));
+                                "shield","card","bare","air","room","type","seed","look","lk","start",
+                                "spell","enchant","附魔"));
                         for (int i = 3; i < args.length; i++) {
                             String raw = args[i];
                             String a = dashStrip(raw);
@@ -13473,7 +13485,7 @@ public class Main extends JavaPlugin
                 List<String> flags = new ArrayList<>(Arrays.asList("public", "pub", "private", "pre"));
                 flags.add("--type="); flags.add("--start="); flags.add("--seed="); flags.add("--tool=");
                 flags.add("--item="); flags.add("--iteam="); flags.add("--block="); flags.add("--card="); flags.add("--air=");
-                flags.add("--kill=");
+                flags.add("--kill="); flags.add("--spell="); flags.add("--enchant=");
                 return pvpTabDashed(flags, args[2]);
             }
             // ★ 第123批问题1：/pvp join password <密码> [model]

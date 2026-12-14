@@ -277,6 +277,21 @@ public class PVPCustomModeManager {
                             "/pvp custom set seed 随机"))
                     .hoverEvent(HoverEvent.showText(Component.text("§e恢复随机地形（防背图）")));
             line = line.append(btnRandom);
+        } else if (step == 9) {
+            // ★ 2026-12-14 附魔三态「统一附魔/自由选定/统一不附魔」——三档按钮全部独立 Component
+            Component btnOn = Component.text("§a[统一附魔] ")
+                    .clickEvent(ClickEvent.runCommand(
+                            "/pvp custom set " + OPTION_KEYS[step] + " on"))
+                    .hoverEvent(HoverEvent.showText(Component.text("§e全员强制附魔")));
+            Component btnFree = Component.text("§b[自由选定] ")
+                    .clickEvent(ClickEvent.runCommand(
+                            "/pvp custom set " + OPTION_KEYS[step] + " free"))
+                    .hoverEvent(HoverEvent.showText(Component.text("§e玩家自选是否附魔")));
+            Component btnOff = Component.text("§c[统一不附魔] ")
+                    .clickEvent(ClickEvent.runCommand(
+                            "/pvp custom set " + OPTION_KEYS[step] + " off"))
+                    .hoverEvent(HoverEvent.showText(Component.text("§e全员强制不附魔")));
+            line = line.append(btnOn).append(btnFree).append(btnOff);
         } else {
             // 是/否项（step 0/1/3/5）：按钮点击即执行 /pvp custom set <项> <值>，直接切换（不拉起聊天栏）
             // ★ 第120批根因：原写法 line.append(text("[是]").clickEvent(on).hover(...).append(text("[否]")).clickEvent(off))
@@ -446,6 +461,15 @@ public class PVPCustomModeManager {
         return ShieldMode.OFF;
     }
 
+    /** ★ 2026-12-14 附魔三态：true/开/统一=ON，false/关=OFF，free/自由=FREE */
+    private static SpellMode parseSpellModeStatic(String val) {
+        if (val == null) return SpellMode.FREE;
+        String t = val.toLowerCase().trim();
+        if (t.equals("true") || t.equals("on") || t.equals("1") || t.equals("开") || t.equals("是") || t.equals("统一")) return SpellMode.ON;
+        if (t.equals("false") || t.equals("off") || t.equals("0") || t.equals("关") || t.equals("否") || t.equals("不")) return SpellMode.OFF;
+        return SpellMode.FREE;
+    }
+
     /** 取消整个流程（不进入PVP） */
     public void cancel(Player p) {
         configs.remove(p.getName());
@@ -505,6 +529,7 @@ public class PVPCustomModeManager {
             case 5: cfg.bareHands = parseBool(val); break;
             case 6: cfg.roomType = parseRoomType(val); break;
             case 7: cfg.seed = parseSeed(val); break;
+            case 9: cfg.spellMode = parseSpellModeStatic(val); break;
             default: return false;
         }
         renderMenu(p);
@@ -638,6 +663,13 @@ public class PVPCustomModeManager {
             case 6: return cfg.roomTypeLabel();
             case 7: return cfg.seed == null ? "随机" : String.valueOf(cfg.seed);
             case 8: return cfg.look ? "是" : "否";
+            case 9:
+                switch (cfg.spellMode) {
+                    case ON: return "统一附魔";
+                    case OFF: return "统一不附魔";
+                    case FREE:
+                    default: return "自由选定";
+                }
             default: return "?";
         }
     }
@@ -652,7 +684,8 @@ public class PVPCustomModeManager {
     private static final Set<String> QUICKSTART_KEYS = new HashSet<>(java.util.Arrays.asList(
             "强制装备", "道具开启", "激励道具", "击杀换装", "破坏放置方块", "方块",
             "徒手模式", "观赏模式", "指定种子", "种子", "盾牌模式", "房间类型", "指定武器",
-            "force", "block", "tool", "item", "kill", "air", "look", "seed"
+            "force", "block", "tool", "item", "kill", "air", "look", "seed",
+            "spell", "enchant", "附魔"
     ));
 
     /** ★ 校验：解析后的JsonObject是否含QuickStart合法键（排除tool.json等非模板文件） */
