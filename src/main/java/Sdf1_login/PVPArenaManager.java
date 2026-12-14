@@ -2660,6 +2660,9 @@ public class PVPArenaManager implements Listener {
         if (!(event.getEntity() instanceof Player player)) return;
         if (event.isCancelled()) return;
         if (event.getFinalDamage() <= 0) return;
+        // ★ 只有"这次伤害会致命"（health - finalDamage <= 0）才消耗图腾抵消；
+        //   非致命伤害（如坠落未摔死）放手不碰图腾，交还原版自然行为
+        if (player.getHealth() - event.getFinalDamage() > 0) return;
         // ① 主手有图腾 → 插件不管，交原版
         ItemStack mainHand = player.getInventory().getItemInMainHand();
         if (mainHand != null && mainHand.getType() == Material.TOTEM_OF_UNDYING) return;
