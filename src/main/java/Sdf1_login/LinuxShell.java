@@ -338,12 +338,43 @@ public class LinuxShell {
     private List<File> resolveFiles(File cwd, String target) {
         List<File> out = new ArrayList<>();
         if (hasWildcard(target)) {
+            // ★ ** 递归穿透（/**/*.json → 从 /plugins 递归找全部 .json）
+            int dd = target.indexOf("**");
+            if (dd >= 0) {
+                String basePart = target.substring(0, dd);
+                String pattern = target.substring(dd + 2).replaceFirst("^/+", "");
+                File base;
+                if (basePart.isEmpty() || basePart.equals("/")) {
+                    base = pluginsRoot;
+                } else {
+                    String bp = basePart.startsWith("/") ? basePart.substring(1) : basePart;
+                    base = resolve(cwd, bp);
+                }
+                if (base == null) return null;
+                collectGlob(base, pattern, out);
+                return out;
+            }
             int idx = target.lastIndexOf('/');
             String parentPart = idx > 0 ? target.substring(0, idx) : ".";
             String pattern = idx > 0 ? target.substring(idx + 1) : target;
-            File parent = (parentPart.equals(".") || parentPart.isEmpty())
-                    ? cwd : resolve(cwd, parentPart);
+            // ★ 绝对路径 glob（/*/*.json）→ 锚定 /plugins 根（containment 根），不是服务器根
+            File parent;
+            if (parentPart.equals("/") || parentPart.equals("/*")) {
+                parent = pluginsRoot;
+            } else if (parentPart.equals(".") || parentPart.isEmpty()) {
+                parent = cwd;
+            } else {
+                parent = resolve(cwd, parentPart.startsWith("/") ? parentPart.substring(1) : parentPart);
+            }
             if (parent == null) return null;
+            // ★ 父目录含 glob（/*xx/*.json → plugins 下匹配 *xx 的目录里找 *.json）
+            if (hasWildcard(parentPart)) {
+                String parentPattern = parentPart.startsWith("/") ? parentPart.substring(1) : parentPart;
+                for (File d : expandGlob(pluginsRoot, parentPattern)) {
+                    if (d.isDirectory() && !isBashDir(d)) out.addAll(expandGlob(d, pattern));
+                }
+                return out;
+            }
             out.addAll(expandGlob(parent, pattern));
             return out;
         }
@@ -351,6 +382,16 @@ public class LinuxShell {
         if (f == null) return null;
         out.add(f);
         return out;
+    }
+
+    /** 递归穿透收集（glob -r 风格）：目录内匹配 + 全部子目录递归，跳过 bash 目录 */
+    private void collectGlob(File dir, String pattern, List<File> out) {
+        out.addAll(expandGlob(dir, pattern));
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            if (k.isDirectory() && !isBashDir(k)) collectGlob(k, pattern, out);
+        }
     }
 
     /** user.json（白名单配置）保护：最小化信息透露——统一回"文件不存在"，不透露该文件存在 */
@@ -895,6 +936,11 @@ public class LinuxShell {
                 algo = args.get(++i).toLowerCase(Locale.ENGLISH);
                 continue;
             }
+            // ★ 算法简写：sha256 -md5 / sha256 -sha1 / md5 -sha512 等
+            if (a.equals("-md5")) { algo = "md5"; continue; }
+            if (a.equals("-sha256")) { algo = "sha256"; continue; }
+            if (a.equals("-sha1")) { algo = "sha1"; continue; }
+            if (a.equals("-sha512")) { algo = "sha512"; continue; }
             if (a.startsWith("-")) continue;
             if (paths.isEmpty() && !a.matches("(?i)^[0-9a-f]{32,128}$")) {
                 paths.add(a);
