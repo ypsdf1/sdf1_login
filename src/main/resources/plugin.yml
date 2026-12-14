@@ -281,6 +281,9 @@ commands:
   nslookup:
     description: DNS域名解析
     usage: /nslookup <域名>
+  grep:
+    description: 行内搜索（-i忽略大小写 -n行号 -v反选 -c计数 -r递归）
+    usage: /grep [-i] [-n] [-v] [-c] [-r] <模式> <文件>
   sha256:
     description: SHA-256哈希校验
     usage: /sha256 [-model 算法] <文件> [期望哈希]

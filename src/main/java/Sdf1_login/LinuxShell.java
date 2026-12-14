@@ -52,7 +52,7 @@ public class LinuxShell {
     static {
         Set<String> s = new HashSet<>(Arrays.asList(
                 "ls", "pwd", "cd", "mkdir", "rmdir", "touch", "rm", "mv", "cp",
-                "cat", "tail", "echo", "nslookup", "ping",
+                "cat", "tail", "echo", "nslookup", "ping", "grep",
                 "sha256", "sha512", "md5", "sha1",
                 "curl", "wget", "kill", "pkill", "killall"));
         SHELL_COMMANDS = Collections.unmodifiableSet(s);
@@ -165,7 +165,7 @@ public class LinuxShell {
         return "§e可用指令（操作锁定在 /plugins 内）: "
                 + "ls [-la] [路径] | pwd | cd <路径> | mkdir [-p] <目录> | rmdir <目录> | "
                 + "touch <文件> | rm [-rf] <目标> | mv <源> <目标> | cp <源> <目标> | "
-                + "cat <文件> | tail [-n 行数] <文件> | echo <文本> | nslookup <域名> | "
+                + "cat <文件> | tail [-n 行数] <文件> | echo <文本> | nslookup <域名> | grep [-i] [-n] [-v] [-c] [-r] <模式> <文件> | "
                 + "sha256|sha512|md5|sha1 [-model 算法] <文件> [期望哈希]";
     }
 
@@ -245,6 +245,7 @@ public class LinuxShell {
                 case "tail":  return cmdTail(cwd, rest);
                 case "echo":  return cmdEcho(rest);
                 case "nslookup": return cmdNslookup(rest);
+                case "grep":   return cmdGrep(cwd, rest);
                 case "ping":  return cmdPing(sender, rest);
                 case "sha256":
                 case "sha512":
@@ -738,6 +739,77 @@ public class LinuxShell {
      * -t 长ping（风险操作）不支持；次数可用 -n 或 -c 指定，上限 100。
      * 异步执行，避免阻塞主线程（超时 2s × 4 包最坏 8s）。
      */
+    /** grep [-i] [-n] [-v] [-c] [-r] <模式> <文件>：行内搜索，-r 递归目录 */
+    private String cmdGrep(File cwd, List<String> args) {
+        boolean ignoreCase = args.contains("-i");
+        boolean lineNo = args.contains("-n");
+        boolean invert = args.contains("-v");
+        boolean countOnly = args.contains("-c");
+        boolean recursive = args.contains("-r");
+        String pattern = null;
+        List<String> paths = new ArrayList<>();
+        for (String a : args) {
+            if (a.startsWith("-")) continue;
+            if (pattern == null) { pattern = a; continue; }
+            paths.add(a);
+        }
+        if (pattern == null || paths.isEmpty()) return "§c用法: grep [-i] [-n] [-v] [-c] [-r] <pattern> <file>";
+        java.util.regex.Pattern p;
+        try {
+            p = java.util.regex.Pattern.compile(pattern, ignoreCase ? java.util.regex.Pattern.CASE_INSENSITIVE : 0);
+        } catch (Exception e) {
+            return "§c无效正则: " + pattern;
+        }
+        List<File> targets = new ArrayList<>();
+        for (String path : paths) {
+            List<File> r = resolveFiles(cwd, path);
+            if (r == null) return "§c路径越界: " + path;
+            if (r.isEmpty()) return "§c文件不存在: " + path;
+            for (File f : r) {
+                if (isUserJson(f, userJsonFile)) continue;  // user.json 静默跳过
+                if (f.isDirectory() && !recursive) continue;
+                if (recursive && f.isDirectory()) {
+                    collectFiles(f, targets);
+                } else {
+                    targets.add(f);
+                }
+            }
+        }
+        if (targets.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder();
+        int matched = 0;
+        for (File f : targets) {
+            List<String> lines;
+            try {
+                lines = Files.readAllLines(f.toPath());
+            } catch (IOException e) {
+                continue;
+            }
+            for (int i = 0; i < lines.size(); i++) {
+                boolean hit = p.matcher(lines.get(i)).find();
+                if (hit != invert) {
+                    matched++;
+                    if (countOnly) continue;
+                    if (lineNo) sb.append(f.getName()).append(":").append(i + 1).append(":");
+                    sb.append(lines.get(i)).append('\n');
+                }
+            }
+        }
+        if (countOnly) return "§f" + matched + " 处匹配";
+        if (matched == 0) return null;
+        return sb.toString().trim();
+    }
+
+    /** 递归收集目录下全部文件（grep -r） */
+    private void collectFiles(File dir, List<File> out) {
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            if (k.isDirectory()) collectFiles(k, out);
+            else if (!isUserJson(k, userJsonFile)) out.add(k);
+        }
+    }
+
     private String cmdPing(CommandSender sender, List<String> args) {
         if (args.contains("-t") || args.contains("-i")) {
             return "§c不支持 -t 长ping（风险操作）";
