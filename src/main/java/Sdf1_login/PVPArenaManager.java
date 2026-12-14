@@ -2260,18 +2260,12 @@ public class PVPArenaManager implements Listener {
         return cfg.shieldMode;
     }
 
-    /** ★ 2026-12-13 附魔三态解析：可用范围由 forceEquip + 房间类型决定
-     *  强制装备=开 → 只有 ON/OFF（自定义/模板/普通都一样）
-     *  强制装备=否 + 自定义房间 → 只有 FREE
-     *  强制装备=否 + 普通房间 → 只有 ON/OFF（首人锁定决定） */
+    /** ★ 2026-12-14 附魔三态：直接返回配置值，不转换
+     *  ON=统一附魔(锁定) / OFF=统一不附魔(锁定) / FREE=自由选定(不锁定) */
     private PVPCustomModeManager.SpellMode resolveSpellMode(String playerName) {
         PVPCustomModeManager.CustomConfig cfg =
                 (customModeOwner != null) ? customCfg.get(customModeOwner) : customCfg.get(playerName);
         if (cfg == null) return PVPCustomModeManager.SpellMode.FREE;
-        // 强制装备=否 + 自定义房间 → 只有自由选定
-        if (!cfg.forceEquip && customModeOwner != null) return PVPCustomModeManager.SpellMode.FREE;
-        // 其余情况（强制装备=开 或 普通房间）→ 只有 ON/OFF，FREE 视为默认 ON
-        if (cfg.spellMode == PVPCustomModeManager.SpellMode.FREE) return PVPCustomModeManager.SpellMode.ON;
         return cfg.spellMode;
     }
 
@@ -3850,6 +3844,7 @@ public class PVPArenaManager implements Listener {
         if (!selEnchant.containsKey(name)) {
             if (spellMode == PVPCustomModeManager.SpellMode.ON) selEnchant.put(name, true);
             else if (spellMode == PVPCustomModeManager.SpellMode.OFF) selEnchant.put(name, false);
+            else if (spellMode == PVPCustomModeManager.SpellMode.FREE) selEnchant.put(name, false);  // FREE: 默认不附魔，玩家自己开
             else selEnchant.put(name, lockedEnchant != null ? lockedEnchant : false);
         }
         if (!selShield.containsKey(name)) selShield.put(name, shieldMode != PVPCustomModeManager.ShieldMode.OFF);
@@ -3867,7 +3862,7 @@ public class PVPArenaManager implements Listener {
         boolean weaponLocked = !isOwnerPlayer && forceEquip && (lockedWeaponOwner != null);
         boolean armorLocked = !isOwnerPlayer && forceEquip && (lockedArmorOwner != null);
         boolean enchantLocked = (spellMode == PVPCustomModeManager.SpellMode.ON || spellMode == PVPCustomModeManager.SpellMode.OFF)
-                || (!isOwnerPlayer && forceEquip && (lockedEnchantOwner != null));
+                || (!isOwnerPlayer && forceEquip && (lockedEnchantOwner != null) && spellMode != PVPCustomModeManager.SpellMode.FREE);
 
         // ★ 队伍模式：非队长不可选装武器/护甲/附魔——仅队长可选，队员仅能预览+调食物/盾/弓弩
         RoomInfo rRoom = roomForPlayer(player);
@@ -4562,7 +4557,8 @@ public class PVPArenaManager implements Listener {
         boolean clickForceEquip = (clickCfg != null) ? clickCfg.forceEquip : true;
         boolean enchantLocked = (clickSpellMode == PVPCustomModeManager.SpellMode.ON
                 || clickSpellMode == PVPCustomModeManager.SpellMode.OFF)
-                || (!clickOwner && clickForceEquip && lockedEnchantOwner != null);
+                || (!clickOwner && clickForceEquip && lockedEnchantOwner != null
+                    && clickSpellMode != PVPCustomModeManager.SpellMode.FREE);
 
         // ★ 队伍模式：非队长不可选装武器/护甲/附魔
         RoomInfo clickRoom = roomForPlayer(player);
@@ -4722,7 +4718,7 @@ public class PVPArenaManager implements Listener {
         } else if (spellMode == PVPCustomModeManager.SpellMode.OFF) {
             enchant = false;  // 统一不附魔
         } else if (forceEquip && lockedEnchantOwner != null
-                && !lockedEnchantOwner.equals(name)) {
+                && !lockedEnchantOwner.equals(name) && spellMode != PVPCustomModeManager.SpellMode.FREE) {
             enchant = (lockedEnchant != null) ? lockedEnchant : false;
         } else {
             enchant = selEnchant.getOrDefault(name, false);
