@@ -8757,6 +8757,446 @@ public class WebManager {
         giteeAuthSessions.remove(playerName);
     }
 
+    // ==================== Discord OAuth 第三方登录 ====================
+    // 调用 PHP 端 discord_oauth.php；凭证在 img.json 的 oauth.discord 段。
+    // 回调地址：https://caoyuan.ypshidifu.cn/api/discord_oauth.php?action=callback
+
+    private final ConcurrentHashMap<String, String[]> discordAuthSessions = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, BukkitRunnable> discordAuthPollers = new ConcurrentHashMap<>();
+
+    public boolean isDiscordAuthPending(String playerName) {
+        return discordAuthSessions.containsKey(playerName);
+    }
+
+    public void startDiscordAuth(Player player) {
+        if (!enabled) {
+            plugin.getLogger().info("[Discord登录-拦截] enabled=false（Web通信未就绪）player=" + player.getName() + " → 提示稍后重试");
+            player.sendMessage("§cWeb 通信初始化中，请稍后再试（约 1-2 秒后自动就绪）");
+            return;
+        }
+        String playerName = player.getName();
+        String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
+        String dcOauth = java.net.URLEncoder.encode(
+                OauthFallback.buildOauthCiphertext(OauthFallback.DISCORD, secretKey), StandardCharsets.UTF_8);
+        discordAuthSessions.put(playerName, new String[]{"", String.valueOf(System.currentTimeMillis())});
+        plugin.getLogger().info("[Discord登录-探针] startDiscordAuth 进入 player=" + playerName + " enabled=" + enabled);
+        player.sendMessage("§e正在连接 Web 后端，生成 Discord 授权链接…（若网络慢请稍候数秒）");
+        webExecutor.submit(() -> {
+            try {
+                String url = webBaseUrl + "/api/discord_oauth.php?action=create_session&player="
+                        + java.net.URLEncoder.encode(playerName, StandardCharsets.UTF_8)
+                        + "&secret=" + secret
+                        + "&oauth=" + dcOauth;
+                String response = doGet(url);
+                if (response == null) {
+                    plugin.getLogger().warning("[Discord登录] doGet 返回 null player=" + playerName);
+                    player.sendMessage("§c无法连接 Web 后端（网络超时或 Web 通信未启用），请重试");
+                    discordAuthSessions.remove(playerName);
+                    return;
+                }
+                com.google.gson.JsonObject json;
+                try {
+                    json = com.google.gson.JsonParser.parseString(response).getAsJsonObject();
+                } catch (Exception parseEx) {
+                    String preview = response.length() > 150 ? response.substring(0, 150) + "..." : response;
+                    player.sendMessage("§c后端返回异常: " + preview);
+                    plugin.getLogger().warning("[Discord登录] PHP返回非JSON: " + preview);
+                    discordAuthSessions.remove(playerName);
+                    return;
+                }
+                if (!json.get("success").getAsBoolean()) {
+                    String error = json.has("error") ? json.get("error").getAsString() : "未知错误";
+                    player.sendMessage("§c验证失败: " + error);
+                    discordAuthSessions.remove(playerName);
+                    return;
+                }
+                com.google.gson.JsonObject data = json.getAsJsonObject("data");
+                String sessionId = data.get("session_id").getAsString();
+                String authUrl = data.get("auth_url").getAsString();
+                discordAuthSessions.put(playerName, new String[]{sessionId, String.valueOf(System.currentTimeMillis())});
+                final String finalAuthUrl = authUrl;
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (player.isOnline()) {
+                        player.sendMessage("§6§l===== Discord 登录 =====");
+                        player.sendMessage("§7点击下方链接打开 Discord 授权页");
+                        player.sendMessage("§7授权后会自动登录并还原装备");
+                        try {
+                            net.kyori.adventure.text.Component msg = net.kyori.adventure.text.Component.text()
+                                    .content("§7[§b点击打开 Discord 登录§7]")
+                                    .clickEvent(net.kyori.adventure.text.event.ClickEvent.openUrl(finalAuthUrl))
+                                    .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(net.kyori.adventure.text.Component.text("§e点击在浏览器中打开 Discord 授权")))
+                                    .build();
+                            player.sendMessage(msg);
+                        } catch (Exception ignored) {}
+                    }
+                });
+                startDiscordAuthPoller(playerName, sessionId, player);
+            } catch (Exception e) {
+                plugin.getLogger().warning("[Discord登录] 创建会话失败: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                e.printStackTrace();
+                player.sendMessage("§c生成 Discord 授权链接失败: " + e.getClass().getSimpleName() + "，请稍后重试");
+                discordAuthSessions.remove(playerName);
+            }
+        });
+    }
+
+    private void startDiscordAuthPoller(String playerName, String sessionId, Player player) {
+        BukkitRunnable existing = discordAuthPollers.remove(playerName);
+        if (existing != null) existing.cancel();
+        final String[] pollData = {sessionId};
+        final int[] invalidPolls = {0};
+        final long startTime = System.currentTimeMillis();
+        final long maxPollTime = 660000;
+        final boolean[] dead = {false};
+        BukkitRunnable poller = new BukkitRunnable() {
+            @Override
+            public void run() {
+                if (dead[0]) { cancelSafe(this); return; }
+                if (System.currentTimeMillis() - startTime > maxPollTime) {
+                    dead[0] = true;
+                    plugin.getLogger().info("[Discord登录] 轮询超时: " + playerName);
+                    discordAuthSessions.remove(playerName);
+                    discordAuthPollers.remove(playerName);
+                    if (player.isOnline()) player.sendMessage("§c验证超时，请重新发起验证");
+                    cancelSafe(this);
+                    return;
+                }
+                webExecutor.submit(() -> {
+                    try {
+                        String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
+                        String url = webBaseUrl + "/api/discord_oauth.php?action=check_session&session_id="
+                                + java.net.URLEncoder.encode(pollData[0], StandardCharsets.UTF_8)
+                                + "&secret=" + secret;
+                        String response = doGet(url);
+                        if (response == null) return;
+                        com.google.gson.JsonObject json;
+                        try {
+                            json = com.google.gson.JsonParser.parseString(response).getAsJsonObject();
+                        } catch (Exception parseEx) {
+                            invalidPolls[0]++;
+                            return;
+                        }
+                        if (!json.has("success") || !json.get("success").isJsonPrimitive()
+                                || !json.get("success").getAsBoolean()) {
+                            String err = (json.has("error") && json.get("error").isJsonPrimitive())
+                                    ? json.get("error").getAsString() : "未知错误";
+                            plugin.getLogger().warning("[Discord登录] PHP返回失败，终止轮询: " + err);
+                            dead[0] = true;
+                            discordAuthSessions.remove(playerName);
+                            discordAuthPollers.remove(playerName);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证失败: " + err);
+                            });
+                            cancelSafe(this);
+                            return;
+                        }
+                        if (!json.has("data") || !json.get("data").isJsonObject()) {
+                            invalidPolls[0]++;
+                            return;
+                        }
+                        com.google.gson.JsonObject data = json.getAsJsonObject("data");
+                        if (!data.has("status") || !data.get("status").isJsonPrimitive()) {
+                            invalidPolls[0]++;
+                            return;
+                        }
+                        String status = data.get("status").getAsString();
+                        invalidPolls[0] = 0;
+                        if ("failed".equals(status) || "expired".equals(status)) {
+                            plugin.getLogger().info("[Discord登录] 终态失败: " + status + " player=" + playerName);
+                            dead[0] = true;
+                            discordAuthSessions.remove(playerName);
+                            discordAuthPollers.remove(playerName);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证失败: 授权被拒绝或会话已过期，请重新发起");
+                            });
+                            cancelSafe(this);
+                            return;
+                        }
+                        if ("verified".equals(status)) {
+                            String ghAccount = data.has("gh_account") ? data.get("gh_account").getAsString() : "";
+                            String ghEmail = data.has("gh_email") ? data.get("gh_email").getAsString() : "";
+                            String sessionPlayer = data.has("player_name") ? data.get("player_name").getAsString() : "";
+                            if ((ghAccount.isEmpty() && ghEmail.isEmpty())
+                                    || (sessionPlayer != null && !sessionPlayer.isEmpty()
+                                    && !sessionPlayer.equalsIgnoreCase(playerName))) {
+                                plugin.getLogger().warning("[Discord登录] verified但校验不通过，拒绝放行");
+                                return;
+                            }
+                            plugin.getLogger().info("[Discord登录] 验证成功: " + playerName + " -> " + ghAccount + " (" + ghEmail + ")");
+                            dead[0] = true;
+                            if (ghAccount != null && !ghAccount.isEmpty()) {
+                                plugin.getDb().setDiscordAccount(playerName, ghAccount, ghEmail);
+                            }
+                            if (ghEmail != null && !ghEmail.isEmpty()) {
+                                try {
+                                    Object existingEmail = plugin.getDb().getField(playerName, "email");
+                                    if (existingEmail == null || String.valueOf(existingEmail).isEmpty()) {
+                                        plugin.getDb().setField(playerName, "email", ghEmail);
+                                        plugin.getLogger().info("[Discord登录] 已将 OAuth 邮箱 " + ghEmail + " 写入玩家 " + playerName + " 账号");
+                                    }
+                                } catch (Exception ignored) {}
+                            }
+                            final boolean _isRestore = plugin.isRestoreAwaitingOAuth(playerName);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) {
+                                    if (!plugin.getLoggedIn().contains(playerName) && !_isRestore) {
+                                        player.sendMessage("§a§lDiscord 登录成功！");
+                                        player.sendMessage("§7已绑定你的 Discord 账号 §f" + ghAccount + "§7，下次进服可直接 /gl discord 登录");
+                                        plugin.autoLogin(player, "discord");
+                                    } else {
+                                        player.sendMessage("§a§lDiscord 绑定成功！§f OAuth 账号: §b" + ghAccount);
+                                    }
+                                }
+                                plugin.finishRestoreOAuth(player);
+                            });
+                            discordAuthSessions.remove(playerName);
+                            discordAuthPollers.remove(playerName);
+                            cancelSafe(this);
+                        } else if ("failed".equals(status) || "expired".equals(status)) {
+                            plugin.getLogger().info("[Discord登录] 验证失败/过期: " + playerName + " -> " + status);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证" + ("expired".equals(status) ? "已过期" : "失败") + "，请重新发起验证");
+                            });
+                            discordAuthSessions.remove(playerName);
+                            discordAuthPollers.remove(playerName);
+                            cancelSafe(this);
+                        }
+                    } catch (Exception e) {
+                        plugin.getLogger().warning("[Discord登录] 轮询查询异常: " + e.getMessage());
+                    }
+                });
+            }
+        };
+        poller.runTaskTimerAsynchronously(plugin, 40L, 40L);
+        discordAuthPollers.put(playerName, poller);
+    }
+
+    public void stopDiscordAuthPoller(String playerName) {
+        BukkitRunnable poller = discordAuthPollers.remove(playerName);
+        if (poller != null) poller.cancel();
+        discordAuthSessions.remove(playerName);
+    }
+
+    // ==================== GitLab OAuth 第三方登录 ====================
+    // 调用 PHP 端 gitlab_oauth.php；凭证在 img.json 的 oauth.gitlab 段。
+    // 回调地址：https://caoyuan.ypshidifu.cn/api/gitlab_oauth.php?action=callback
+
+    private final ConcurrentHashMap<String, String[]> gitlabAuthSessions = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, BukkitRunnable> gitlabAuthPollers = new ConcurrentHashMap<>();
+
+    public boolean isGitlabAuthPending(String playerName) {
+        return gitlabAuthSessions.containsKey(playerName);
+    }
+
+    public void startGitlabAuth(Player player) {
+        if (!enabled) {
+            plugin.getLogger().info("[GitLab登录-拦截] enabled=false（Web通信未就绪）player=" + player.getName() + " → 提示稍后重试");
+            player.sendMessage("§cWeb 通信初始化中，请稍后再试（约 1-2 秒后自动就绪）");
+            return;
+        }
+        String playerName = player.getName();
+        String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
+        String glOauth = java.net.URLEncoder.encode(
+                OauthFallback.buildOauthCiphertext(OauthFallback.GITLAB, secretKey), StandardCharsets.UTF_8);
+        gitlabAuthSessions.put(playerName, new String[]{"", String.valueOf(System.currentTimeMillis())});
+        plugin.getLogger().info("[GitLab登录-探针] startGitlabAuth 进入 player=" + playerName + " enabled=" + enabled);
+        player.sendMessage("§e正在连接 Web 后端，生成 GitLab 授权链接…（若网络慢请稍候数秒）");
+        webExecutor.submit(() -> {
+            try {
+                String url = webBaseUrl + "/api/gitlab_oauth.php?action=create_session&player="
+                        + java.net.URLEncoder.encode(playerName, StandardCharsets.UTF_8)
+                        + "&secret=" + secret
+                        + "&oauth=" + glOauth;
+                String response = doGet(url);
+                if (response == null) {
+                    plugin.getLogger().warning("[GitLab登录] doGet 返回 null player=" + playerName);
+                    player.sendMessage("§c无法连接 Web 后端（网络超时或 Web 通信未启用），请重试");
+                    gitlabAuthSessions.remove(playerName);
+                    return;
+                }
+                com.google.gson.JsonObject json;
+                try {
+                    json = com.google.gson.JsonParser.parseString(response).getAsJsonObject();
+                } catch (Exception parseEx) {
+                    String preview = response.length() > 150 ? response.substring(0, 150) + "..." : response;
+                    player.sendMessage("§c后端返回异常: " + preview);
+                    plugin.getLogger().warning("[GitLab登录] PHP返回非JSON: " + preview);
+                    gitlabAuthSessions.remove(playerName);
+                    return;
+                }
+                if (!json.get("success").getAsBoolean()) {
+                    String error = json.has("error") ? json.get("error").getAsString() : "未知错误";
+                    player.sendMessage("§c验证失败: " + error);
+                    gitlabAuthSessions.remove(playerName);
+                    return;
+                }
+                com.google.gson.JsonObject data = json.getAsJsonObject("data");
+                String sessionId = data.get("session_id").getAsString();
+                String authUrl = data.get("auth_url").getAsString();
+                gitlabAuthSessions.put(playerName, new String[]{sessionId, String.valueOf(System.currentTimeMillis())});
+                final String finalAuthUrl = authUrl;
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (player.isOnline()) {
+                        player.sendMessage("§6§l===== GitLab 登录 =====");
+                        player.sendMessage("§7点击下方链接打开 GitLab 授权页");
+                        player.sendMessage("§7授权后会自动登录并还原装备");
+                        try {
+                            net.kyori.adventure.text.Component msg = net.kyori.adventure.text.Component.text()
+                                    .content("§7[§b点击打开 GitLab 登录§7]")
+                                    .clickEvent(net.kyori.adventure.text.event.ClickEvent.openUrl(finalAuthUrl))
+                                    .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(net.kyori.adventure.text.Component.text("§e点击在浏览器中打开 GitLab 授权")))
+                                    .build();
+                            player.sendMessage(msg);
+                        } catch (Exception ignored) {}
+                    }
+                });
+                startGitlabAuthPoller(playerName, sessionId, player);
+            } catch (Exception e) {
+                plugin.getLogger().warning("[GitLab登录] 创建会话失败: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                e.printStackTrace();
+                player.sendMessage("§c生成 GitLab 授权链接失败: " + e.getClass().getSimpleName() + "，请稍后重试");
+                gitlabAuthSessions.remove(playerName);
+            }
+        });
+    }
+
+    private void startGitlabAuthPoller(String playerName, String sessionId, Player player) {
+        BukkitRunnable existing = gitlabAuthPollers.remove(playerName);
+        if (existing != null) existing.cancel();
+        final String[] pollData = {sessionId};
+        final int[] invalidPolls = {0};
+        final long startTime = System.currentTimeMillis();
+        final long maxPollTime = 660000;
+        final boolean[] dead = {false};
+        BukkitRunnable poller = new BukkitRunnable() {
+            @Override
+            public void run() {
+                if (dead[0]) { cancelSafe(this); return; }
+                if (System.currentTimeMillis() - startTime > maxPollTime) {
+                    dead[0] = true;
+                    plugin.getLogger().info("[GitLab登录] 轮询超时: " + playerName);
+                    gitlabAuthSessions.remove(playerName);
+                    gitlabAuthPollers.remove(playerName);
+                    if (player.isOnline()) player.sendMessage("§c验证超时，请重新发起验证");
+                    cancelSafe(this);
+                    return;
+                }
+                webExecutor.submit(() -> {
+                    try {
+                        String secret = java.net.URLEncoder.encode(secretKey, StandardCharsets.UTF_8);
+                        String url = webBaseUrl + "/api/gitlab_oauth.php?action=check_session&session_id="
+                                + java.net.URLEncoder.encode(pollData[0], StandardCharsets.UTF_8)
+                                + "&secret=" + secret;
+                        String response = doGet(url);
+                        if (response == null) return;
+                        com.google.gson.JsonObject json;
+                        try {
+                            json = com.google.gson.JsonParser.parseString(response).getAsJsonObject();
+                        } catch (Exception parseEx) {
+                            invalidPolls[0]++;
+                            return;
+                        }
+                        if (!json.has("success") || !json.get("success").isJsonPrimitive()
+                                || !json.get("success").getAsBoolean()) {
+                            String err = (json.has("error") && json.get("error").isJsonPrimitive())
+                                    ? json.get("error").getAsString() : "未知错误";
+                            plugin.getLogger().warning("[GitLab登录] PHP返回失败，终止轮询: " + err);
+                            dead[0] = true;
+                            gitlabAuthSessions.remove(playerName);
+                            gitlabAuthPollers.remove(playerName);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证失败: " + err);
+                            });
+                            cancelSafe(this);
+                            return;
+                        }
+                        if (!json.has("data") || !json.get("data").isJsonObject()) {
+                            invalidPolls[0]++;
+                            return;
+                        }
+                        com.google.gson.JsonObject data = json.getAsJsonObject("data");
+                        if (!data.has("status") || !data.get("status").isJsonPrimitive()) {
+                            invalidPolls[0]++;
+                            return;
+                        }
+                        String status = data.get("status").getAsString();
+                        invalidPolls[0] = 0;
+                        if ("failed".equals(status) || "expired".equals(status)) {
+                            plugin.getLogger().info("[GitLab登录] 终态失败: " + status + " player=" + playerName);
+                            dead[0] = true;
+                            gitlabAuthSessions.remove(playerName);
+                            gitlabAuthPollers.remove(playerName);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证失败: 授权被拒绝或会话已过期，请重新发起");
+                            });
+                            cancelSafe(this);
+                            return;
+                        }
+                        if ("verified".equals(status)) {
+                            String ghAccount = data.has("gh_account") ? data.get("gh_account").getAsString() : "";
+                            String ghEmail = data.has("gh_email") ? data.get("gh_email").getAsString() : "";
+                            String sessionPlayer = data.has("player_name") ? data.get("player_name").getAsString() : "";
+                            if ((ghAccount.isEmpty() && ghEmail.isEmpty())
+                                    || (sessionPlayer != null && !sessionPlayer.isEmpty()
+                                    && !sessionPlayer.equalsIgnoreCase(playerName))) {
+                                plugin.getLogger().warning("[GitLab登录] verified但校验不通过，拒绝放行");
+                                return;
+                            }
+                            plugin.getLogger().info("[GitLab登录] 验证成功: " + playerName + " -> " + ghAccount + " (" + ghEmail + ")");
+                            dead[0] = true;
+                            if (ghAccount != null && !ghAccount.isEmpty()) {
+                                plugin.getDb().setGitlabAccount(playerName, ghAccount, ghEmail);
+                            }
+                            if (ghEmail != null && !ghEmail.isEmpty()) {
+                                try {
+                                    Object existingEmail = plugin.getDb().getField(playerName, "email");
+                                    if (existingEmail == null || String.valueOf(existingEmail).isEmpty()) {
+                                        plugin.getDb().setField(playerName, "email", ghEmail);
+                                        plugin.getLogger().info("[GitLab登录] 已将 OAuth 邮箱 " + ghEmail + " 写入玩家 " + playerName + " 账号");
+                                    }
+                                } catch (Exception ignored) {}
+                            }
+                            final boolean _isRestore = plugin.isRestoreAwaitingOAuth(playerName);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) {
+                                    if (!plugin.getLoggedIn().contains(playerName) && !_isRestore) {
+                                        player.sendMessage("§a§lGitLab 登录成功！");
+                                        player.sendMessage("§7已绑定你的 GitLab 账号 §f" + ghAccount + "§7，下次进服可直接 /gl gitlab 登录");
+                                        plugin.autoLogin(player, "gitlab");
+                                    } else {
+                                        player.sendMessage("§a§lGitLab 绑定成功！§f OAuth 账号: §b" + ghAccount);
+                                    }
+                                }
+                                plugin.finishRestoreOAuth(player);
+                            });
+                            gitlabAuthSessions.remove(playerName);
+                            gitlabAuthPollers.remove(playerName);
+                            cancelSafe(this);
+                        } else if ("failed".equals(status) || "expired".equals(status)) {
+                            plugin.getLogger().info("[GitLab登录] 验证失败/过期: " + playerName + " -> " + status);
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) player.sendMessage("§c验证" + ("expired".equals(status) ? "已过期" : "失败") + "，请重新发起验证");
+                            });
+                            gitlabAuthSessions.remove(playerName);
+                            gitlabAuthPollers.remove(playerName);
+                            cancelSafe(this);
+                        }
+                    } catch (Exception e) {
+                        plugin.getLogger().warning("[GitLab登录] 轮询查询异常: " + e.getMessage());
+                    }
+                });
+            }
+        };
+        poller.runTaskTimerAsynchronously(plugin, 40L, 40L);
+        gitlabAuthPollers.put(playerName, poller);
+    }
+
+    public void stopGitlabAuthPoller(String playerName) {
+        BukkitRunnable poller = gitlabAuthPollers.remove(playerName);
+        if (poller != null) poller.cancel();
+        gitlabAuthSessions.remove(playerName);
+    }
+
     // ==================== Steam OpenID 第三方登录（2026-12-03 新增） ====================
     // 调用 PHP 端 steam_oauth.php；Steam OpenID 2.0 无需 client_id/secret（免费）。
     // 流程：create_session（assoc 握手拿 auth_url）→ 玩家 Steam 登录 → callback 二次验证

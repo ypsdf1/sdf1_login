@@ -158,6 +158,16 @@ public class DatabaseManager {
             // ★ 2026-12-03：Steam OpenID 登录凭证（steamid64，免费无需 client_id）
             safeAdd(st, "steam_account",
                     "VARCHAR(500)");
+            // ★ 2026-12-04：Discord OAuth 登录凭证（独立列 discord_account/discord_email）
+            safeAdd(st, "discord_account",
+                    "VARCHAR(500)");
+            safeAdd(st, "discord_email",
+                    "VARCHAR(500)");
+            // ★ 2026-12-04：GitLab OAuth 登录凭证（独立列 gitlab_account/gitlab_email）
+            safeAdd(st, "gitlab_account",
+                    "VARCHAR(500)");
+            safeAdd(st, "gitlab_email",
+                    "VARCHAR(500)");
 
             // ★ 一次性自愈：历史版本 setField(null) 曾把 temp_password
             //   写成字面量 'null'，会让 credentials 指纹永久不一致、
@@ -1765,6 +1775,86 @@ public class DatabaseManager {
         }
     }
 
+    /**
+     * ★ 2026-12-04：Discord OAuth 登录凭证（独立列 discord_account/discord_email）。
+     */
+    public void setDiscordAccount(String playerName, String discordAccount, String discordEmail) {
+        try {
+            PreparedStatement ps = db.prepareStatement(
+                    "UPDATE users SET discord_account=?, discord_email=? WHERE player_name=?");
+            ps.setString(1, discordAccount == null ? "" : discordAccount);
+            ps.setString(2, discordEmail == null ? "" : discordEmail);
+            ps.setString(3, playerName);
+            ps.executeUpdate();
+            ps.close();
+            if (discordEmail != null && !discordEmail.isEmpty()) {
+                try {
+                    PreparedStatement check = db.prepareStatement(
+                            "SELECT email FROM users WHERE player_name=?");
+                    check.setString(1, playerName);
+                    java.sql.ResultSet rs = check.executeQuery();
+                    String curEmail = "";
+                    if (rs.next()) {
+                        curEmail = rs.getString(1) == null ? "" : rs.getString(1);
+                    }
+                    rs.close();
+                    check.close();
+                    if (curEmail.isEmpty()) {
+                        PreparedStatement upd = db.prepareStatement(
+                                "UPDATE users SET email=? WHERE player_name=? AND (email='' OR email IS NULL)");
+                        upd.setString(1, discordEmail);
+                        upd.setString(2, playerName);
+                        upd.executeUpdate();
+                        upd.close();
+                    }
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+    }
+
+    /**
+     * ★ 2026-12-04：GitLab OAuth 登录凭证（独立列 gitlab_account/gitlab_email）。
+     */
+    public void setGitlabAccount(String playerName, String gitlabAccount, String gitlabEmail) {
+        try {
+            PreparedStatement ps = db.prepareStatement(
+                    "UPDATE users SET gitlab_account=?, gitlab_email=? WHERE player_name=?");
+            ps.setString(1, gitlabAccount == null ? "" : gitlabAccount);
+            ps.setString(2, gitlabEmail == null ? "" : gitlabEmail);
+            ps.setString(3, playerName);
+            ps.executeUpdate();
+            ps.close();
+            if (gitlabEmail != null && !gitlabEmail.isEmpty()) {
+                try {
+                    PreparedStatement check = db.prepareStatement(
+                            "SELECT email FROM users WHERE player_name=?");
+                    check.setString(1, playerName);
+                    java.sql.ResultSet rs = check.executeQuery();
+                    String curEmail = "";
+                    if (rs.next()) {
+                        curEmail = rs.getString(1) == null ? "" : rs.getString(1);
+                    }
+                    rs.close();
+                    check.close();
+                    if (curEmail.isEmpty()) {
+                        PreparedStatement upd = db.prepareStatement(
+                                "UPDATE users SET email=? WHERE player_name=? AND (email='' OR email IS NULL)");
+                        upd.setString(1, gitlabEmail);
+                        upd.setString(2, playerName);
+                        upd.executeUpdate();
+                        upd.close();
+                    }
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+    }
+
     /** 按 Steam ID（steamid64）反查玩家名。 */
     public String findPlayerBySteamAccount(String steamId64) {
         if (steamId64 == null || steamId64.isEmpty()) return null;
@@ -1783,16 +1873,18 @@ public class DatabaseManager {
         }
     }
 
-    /** 查询玩家当前绑定的第三方凭证（ms_account / gh_account / gitee_account / steam_account），供 /mslogin status 展示 */
+    /** 查询玩家当前绑定的第三方凭证（ms_account / gh_account / gitee_account / steam_account / discord_account / gitlab_account），供 /mslogin status 展示 */
     public java.util.Map<String, String> getPlayerCredentialInfo(String playerName) {
         java.util.Map<String, String> m = new java.util.HashMap<>();
         m.put("ms_account", "");
         m.put("gh_account", "");
         m.put("gitee_account", "");
         m.put("steam_account", "");
+        m.put("discord_account", "");
+        m.put("gitlab_account", "");
         try {
             PreparedStatement ps = db.prepareStatement(
-                    "SELECT ms_account, gh_account, gitee_account, steam_account FROM users WHERE player_name=?");
+                    "SELECT ms_account, gh_account, gitee_account, steam_account, discord_account, gitlab_account FROM users WHERE player_name=?");
             ps.setString(1, playerName);
             java.sql.ResultSet rs = ps.executeQuery();
             if (rs.next()) {
@@ -1800,6 +1892,8 @@ public class DatabaseManager {
                 m.put("gh_account", rs.getString("gh_account") == null ? "" : rs.getString("gh_account"));
                 m.put("gitee_account", rs.getString("gitee_account") == null ? "" : rs.getString("gitee_account"));
                 m.put("steam_account", rs.getString("steam_account") == null ? "" : rs.getString("steam_account"));
+                m.put("discord_account", rs.getString("discord_account") == null ? "" : rs.getString("discord_account"));
+                m.put("gitlab_account", rs.getString("gitlab_account") == null ? "" : rs.getString("gitlab_account"));
             }
             rs.close();
             ps.close();

@@ -3032,7 +3032,7 @@ public class Main extends JavaPlugin
         restoreInventory(p, () -> giveMenuSnowball(p));
         p.sendMessage("§a[Sdf1_login] §f您已自动登录！");
         // ★ 第三方绑定提示：登录后告知玩家可用 /mslogin 绑定微软/GitHub/Gitee 账户
-        p.sendMessage("§7[提示] §f/mslogin §7可绑定 §a微软§7/§aGitHub§7/§aGitee §7账户，换设备一键还原装备");
+        p.sendMessage("§7[提示] §f/mslogin §7可绑定 §a微软§7/§aGitHub§7/§aGitee§7/§aDiscord§7/§aGitLab §7账户，换设备一键还原装备");
         if (welcome != null) welcome.onLogin(p);
         // ★ 未绑定邮箱：登录后提示（聊天 + actionbar 15秒）
         remindEmailBindIfNeeded(p);
@@ -5013,7 +5013,7 @@ public class Main extends JavaPlugin
     private static final Set<String> FROZEN_ALLOWED_CMDS = new HashSet<>(java.util.Arrays.asList(
             "l", "login", "reg", "sdf1_login",
             "注册", "登录",
-            "mslogin", "正版", "gl", "github", "gitee", "steam",
+            "mslogin", "正版", "gl", "github", "gitee", "steam", "discord", "gitlab",
             "找回密码",
             "web", "控制台"));
 
@@ -7259,7 +7259,7 @@ public class Main extends JavaPlugin
                         st.step = 4;
                         st.stepStart = System.currentTimeMillis();
                         p.sendMessage("§a[一键还原·3/4] 未绑定二次验证，已跳过本步。");
-                        p.sendMessage("§6[一键还原·4/4] §e请选择 1 种 OAuth 验证方式：在聊天框输入 §fgithub§e / §fgitee§e / §fms§e。");
+                        p.sendMessage("§6[一键还原·4/4] §e请选择 1 种 OAuth 验证方式：在聊天框输入 §fgithub§e / §fgitee§e / §fsteam§e / §fdiscord§e / §fgitlab§e / §fms§e。");
                         p.sendMessage("§7聊天框输入 §c取消/cancel§7 可中止。");
                     } else {
                         recordRestoreFailure(p, st);
@@ -7293,7 +7293,7 @@ public class Main extends JavaPlugin
                 st.step = 4;
                 st.stepStart = System.currentTimeMillis();
                 p.sendMessage("§a[一键还原·3/4] 二次验证通过。");
-                p.sendMessage("§6[一键还原·4/4] §e请选择 1 种 OAuth 验证方式：在聊天框输入 §fgithub§e / §fgitee§e / §fms§e。");
+                p.sendMessage("§6[一键还原·4/4] §e请选择 1 种 OAuth 验证方式：在聊天框输入 §fgithub§e / §fgitee§e / §fsteam§e / §fdiscord§e / §fgitlab§e / §fms§e。");
                 p.sendMessage("§7聊天框输入 §c取消/cancel§7 可中止。");
                 e.setCancelled(true);
                 return;
@@ -7306,9 +7306,11 @@ public class Main extends JavaPlugin
                 if (lower.equals("github")) prov = "github";
                 else if (lower.equals("gitee")) prov = "gitee";
                 else if (lower.equals("steam")) prov = "steam";
+                else if (lower.equals("discord")) prov = "discord";
+                else if (lower.equals("gitlab")) prov = "gitlab";
                 else if (lower.equals("ms") || lower.equals("microsoft") || lower.equals("微软")) prov = "ms";
                 if (prov == null) {
-                    p.sendMessage("§c[一键还原·4/4] 请输入合法的 OAuth 方式：§fgithub§c / §fgitee§c / §fsteam§c / §fms§c。");
+                    p.sendMessage("§c[一键还原·4/4] 请输入合法的 OAuth 方式：§fgithub§c / §fgitee§c / §fsteam§c / §fdiscord§c / §fgitlab§c / §fms§c。");
                     e.setCancelled(true);
                     return;
                 }
@@ -7325,6 +7327,8 @@ public class Main extends JavaPlugin
                     if ("github".equals(prov)) webManager.startGitHubAuth(p);
                     else if ("gitee".equals(prov)) webManager.startGiteeAuth(p);
                     else if ("steam".equals(prov)) webManager.startSteamAuth(p);
+                    else if ("discord".equals(prov)) webManager.startDiscordAuth(p);
+                    else if ("gitlab".equals(prov)) webManager.startGitlabAuth(p);
                     else webManager.startMinecraftAuth(p);
                 } catch (Exception ex) {
                     pendingRestore.remove(p.getName());
@@ -11502,7 +11506,6 @@ public class Main extends JavaPlugin
                     p.sendMessage(loginClickableAction("🐱", "绑定 GitHub", "/mslogin bind-github"));
                     p.sendMessage(loginClickableAction("🐧", "绑定 Gitee", "/mslogin bind-gitee"));
                     p.sendMessage(loginClickableAction("🎮", "绑定 Steam", "/mslogin bind-steam"));
-                    // ★ 12-04 OAuth 占位：Discord/小米/GitLab 面板可见，点击提示「[名字]账号授权开发中」+ 幽默轮换
                     p.sendMessage(loginClickableAction("💬", "绑定 Discord", "/mslogin bind-discord"));
                     p.sendMessage(loginClickableAction("📱", "绑定 小米", "/mslogin bind-xiaomi"));
                     p.sendMessage(loginClickableAction("🦊", "绑定 GitLab", "/mslogin bind-gitlab"));
@@ -11511,6 +11514,8 @@ public class Main extends JavaPlugin
                     p.sendMessage(loginClickableAction("✂", "解绑 GitHub", "/mslogin unbind-github"));
                     p.sendMessage(loginClickableAction("✂", "解绑 Gitee", "/mslogin unbind-gitee"));
                     p.sendMessage(loginClickableAction("✂", "解绑 Steam", "/mslogin unbind-steam"));
+                    p.sendMessage(loginClickableAction("✂", "解绑 Discord", "/mslogin unbind-discord"));
+                    p.sendMessage(loginClickableAction("✂", "解绑 GitLab", "/mslogin unbind-gitlab"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
                     p.sendMessage(loginClickableAction("🔍", "查看当前绑定", "/mslogin status"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
@@ -11532,6 +11537,8 @@ public class Main extends JavaPlugin
                     boolean giteeBound = cred.getOrDefault("gitee_account", "").length() > 0;
                     boolean steamBound = cred.getOrDefault("steam_account", "").length() > 0;
                     boolean msBound = cred.getOrDefault("ms_account", "").length() > 0;
+                    boolean discordBound = cred.getOrDefault("discord_account", "").length() > 0;
+                    boolean gitlabBound = cred.getOrDefault("gitlab_account", "").length() > 0;
                     p.sendMessage(net.kyori.adventure.text.Component.text("\n§6§l═══════ 第三方登录 ═══════\n"));
                     p.sendMessage(net.kyori.adventure.text.Component.text("§7选一个已绑定的平台登录，授权后自动还原装备。"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
@@ -11541,6 +11548,10 @@ public class Main extends JavaPlugin
                     else p.sendMessage(loginDisabledAction("🐧", "Gitee 登录", "未绑定 Gitee，无法登录。请先 /mslogin bind-gitee 绑定"));
                     if (steamBound) p.sendMessage(loginClickableAction("🎮", "Steam 登录", "/gl steam"));
                     else p.sendMessage(loginDisabledAction("🎮", "Steam 登录", "未绑定 Steam，无法登录。请先 /mslogin bind-steam 绑定"));
+                    if (discordBound) p.sendMessage(loginClickableAction("💬", "Discord 登录", "/gl discord"));
+                    else p.sendMessage(loginDisabledAction("💬", "Discord 登录", "未绑定 Discord，无法登录。请先 /mslogin bind-discord 绑定"));
+                    if (gitlabBound) p.sendMessage(loginClickableAction("🦊", "GitLab 登录", "/gl gitlab"));
+                    else p.sendMessage(loginDisabledAction("🦊", "GitLab 登录", "未绑定 GitLab，无法登录。请先 /mslogin bind-gitlab 绑定"));
                     if (msBound) p.sendMessage(loginClickableAction("🔗", "微软 登录", "/gl ms"));
                     else p.sendMessage(loginDisabledAction("🔗", "微软 登录", "未绑定微软，无法登录。请先 /mslogin bind-ms 绑定"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
@@ -11571,15 +11582,13 @@ public class Main extends JavaPlugin
                     return true;
                 }
                 if (args.length < 3) {
-                    p.sendMessage("§c用法: §f/mslogin bind <ms|github|gitee|steam>（Discord/小米/GitLab 开发中）");
+                    p.sendMessage("§c用法: §f/mslogin bind <ms|github|gitee|steam|discord|gitlab>（小米开发中）");
                     return true;
                 }
                 String msTarget = args[2].toLowerCase();
-                // ★ 12-04 OAuth 占位：discord/xiaomi/gitlab 面板可见 → 点击提示开发中（固定前半句+幽默轮换后半句）
-                if (msTarget.equals("discord") || msTarget.equals("xiaomi") || msTarget.equals("gitlab")) {
-                    String devLabel = msTarget.equals("discord") ? "Discord"
-                            : msTarget.equals("xiaomi") ? "小米" : "GitLab";
-                    p.sendMessage("§e§l[第三方登录] §e" + devLabel + "账号授权开发中");
+                // ★ 小米保持占位
+                if (msTarget.equals("xiaomi")) {
+                    p.sendMessage("§e§l[第三方登录] §e小米账号授权开发中");
                     p.sendMessage(oauthDevTip());
                     return true;
                 }
@@ -11611,8 +11620,20 @@ public class Main extends JavaPlugin
                         return true;
                     }
                     webManager.startSteamAuth(p);
+                } else if (msTarget.equals("discord")) {
+                    if (webManager.isDiscordAuthPending(msPname)) {
+                        p.sendMessage("§e您已有一个 Discord 验证会话进行中");
+                        return true;
+                    }
+                    webManager.startDiscordAuth(p);
+                } else if (msTarget.equals("gitlab")) {
+                    if (webManager.isGitlabAuthPending(msPname)) {
+                        p.sendMessage("§e您已有一个 GitLab 验证会话进行中");
+                        return true;
+                    }
+                    webManager.startGitlabAuth(p);
                 } else {
-                    p.sendMessage("§c未知绑定目标: " + msTarget + "，请选 ms / github / gitee / steam（Discord/小米/GitLab 正在开发中）");
+                    p.sendMessage("§c未知绑定目标: " + msTarget + "，请选 ms / github / gitee / steam / discord / gitlab（小米开发中）");
                     return true;
                 }
                 p.sendMessage("§a已发起 " + msTarget + " 绑定，请按聊天链接完成授权。授权成功后自动写入凭证并登录");
@@ -11624,7 +11645,7 @@ public class Main extends JavaPlugin
                     return true;
                 }
                 if (args.length < 3) {
-                    p.sendMessage("§c用法: §f/mslogin unbind <ms|github|gitee|steam>");
+                    p.sendMessage("§c用法: §f/mslogin unbind <ms|github|gitee|steam|discord|gitlab>");
                     return true;
                 }
                 String msTarget = args[2].toLowerCase();
@@ -11644,8 +11665,14 @@ public class Main extends JavaPlugin
                 } else if (msTarget.equals("steam")) {
                     getDb().setSteamAccount(msPname, "");
                     p.sendMessage("§a已解绑 Steam 凭证（steam_account 已清空）");
+                } else if (msTarget.equals("discord")) {
+                    getDb().setDiscordAccount(msPname, "", "");
+                    p.sendMessage("§a已解绑 Discord 凭证（discord_account / discord_email 已清空）");
+                } else if (msTarget.equals("gitlab")) {
+                    getDb().setGitlabAccount(msPname, "", "");
+                    p.sendMessage("§a已解绑 GitLab 凭证（gitlab_account / gitlab_email 已清空）");
                 } else {
-                    p.sendMessage("§c未知解绑目标: " + msTarget + "，请选 ms / github / gitee / steam");
+                    p.sendMessage("§c未知解绑目标: " + msTarget + "，请选 ms / github / gitee / steam / discord / gitlab");
                     return true;
                 }
                 return true;
@@ -11663,6 +11690,8 @@ public class Main extends JavaPlugin
                 p.sendMessage("§7GitHub: " + (info.getOrDefault("gh_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("gh_account")));
                 p.sendMessage("§7Gitee: " + (info.getOrDefault("gitee_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("gitee_account")));
                 p.sendMessage("§7Steam: " + (info.getOrDefault("steam_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("steam_account")));
+                p.sendMessage("§7Discord: " + (info.getOrDefault("discord_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("discord_account")));
+                p.sendMessage("§7GitLab: " + (info.getOrDefault("gitlab_account", "").isEmpty() ? "§c未绑定" : "§a" + info.get("gitlab_account")));
                 p.sendMessage("§6§l======================");
                 return true;
             }
@@ -11717,7 +11746,7 @@ public class Main extends JavaPlugin
 
         // ===== /gl <provider>：第三方登录（github / gitee）=====
         // 用法：/gl github 或 /gl gitee；/gl 不带参数 → 列出可用方式
-        if (cmdName.equals("gl") || cmdName.equals("github") || cmdName.equals("gitee") || cmdName.equals("steam")) {
+        if (cmdName.equals("gl") || cmdName.equals("github") || cmdName.equals("gitee") || cmdName.equals("steam") || cmdName.equals("discord") || cmdName.equals("gitlab")) {
             if (!(sender instanceof Player)) {
                 sender.sendMessage("§c仅玩家可用");
                 return true;
@@ -11751,6 +11780,8 @@ public class Main extends JavaPlugin
                     boolean giteeBound = cred.getOrDefault("gitee_account", "").length() > 0;
                     boolean steamBound = cred.getOrDefault("steam_account", "").length() > 0;
                     boolean msBound = cred.getOrDefault("ms_account", "").length() > 0;
+                    boolean discordBound = cred.getOrDefault("discord_account", "").length() > 0;
+                    boolean gitlabBound = cred.getOrDefault("gitlab_account", "").length() > 0;
                     p.sendMessage(net.kyori.adventure.text.Component.text("\n§6§l═══════ 第三方登录 ═══════\n"));
                     p.sendMessage(net.kyori.adventure.text.Component.text("§7选一个已绑定的平台登录，授权后自动还原装备。"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
@@ -11760,6 +11791,10 @@ public class Main extends JavaPlugin
                     else p.sendMessage(loginDisabledAction("🐧", "Gitee 登录", "未绑定 Gitee。请先 /mslogin bind-gitee"));
                     if (steamBound) p.sendMessage(loginClickableAction("🎮", "Steam 登录", "/gl steam"));
                     else p.sendMessage(loginDisabledAction("🎮", "Steam 登录", "未绑定 Steam。请先 /mslogin bind-steam"));
+                    if (discordBound) p.sendMessage(loginClickableAction("🎮", "Discord 登录", "/gl discord"));
+                    else p.sendMessage(loginDisabledAction("🎮", "Discord 登录", "未绑定 Discord。请先 /mslogin bind-discord"));
+                    if (gitlabBound) p.sendMessage(loginClickableAction("🏷️", "GitLab 登录", "/gl gitlab"));
+                    else p.sendMessage(loginDisabledAction("🏷️", "GitLab 登录", "未绑定 GitLab。请先 /mslogin bind-gitlab"));
                     if (msBound) p.sendMessage(loginClickableAction("🔗", "微软 登录", "/gl ms"));
                     else p.sendMessage(loginDisabledAction("🔗", "微软 登录", "未绑定微软。请先 /mslogin bind-ms"));
                     p.sendMessage(net.kyori.adventure.text.Component.empty());
@@ -11772,6 +11807,10 @@ public class Main extends JavaPlugin
                 provider = "gitee";
             } else if (cmdName.equals("steam")) {
                 provider = "steam";
+            } else if (cmdName.equals("discord")) {
+                provider = "discord";
+            } else if (cmdName.equals("gitlab")) {
+                provider = "gitlab";
             } else {
                 provider = "github";
             }
@@ -11779,8 +11818,8 @@ public class Main extends JavaPlugin
             //   未登录玩家若已绑定该 provider，应放行走 OAuth（不要求 MC 密码）；
             //   仅"未绑定"才拦（无凭证可查，需先手动登录绑定）。
             //   故"未登录拦截"必须在凭证校验之后（见下方），不能在此处一律拦。
-            if (!provider.equals("github") && !provider.equals("gitee") && !provider.equals("steam") && !provider.equals("ms")) {
-                p.sendMessage("§c未知登录方式: " + provider + "，请选 github / gitee / steam / ms");
+            if (!provider.equals("github") && !provider.equals("gitee") && !provider.equals("steam") && !provider.equals("discord") && !provider.equals("gitlab") && !provider.equals("ms")) {
+                p.sendMessage("§c未知登录方式: " + provider + "，请选 github / gitee / steam / discord / gitlab / ms");
                 return true;
             }
             if (webManager == null) {
@@ -11801,6 +11840,8 @@ public class Main extends JavaPlugin
                 if (provider.equals("github")) credBound = !cred.getOrDefault("gh_account", "").isEmpty();
                 else if (provider.equals("gitee")) credBound = !cred.getOrDefault("gitee_account", "").isEmpty();
                 else if (provider.equals("steam")) credBound = !cred.getOrDefault("steam_account", "").isEmpty();
+                else if (provider.equals("discord")) credBound = !cred.getOrDefault("discord_account", "").isEmpty();
+                else if (provider.equals("gitlab")) credBound = !cred.getOrDefault("gitlab_account", "").isEmpty();
                 else credBound = !cred.getOrDefault("ms_account", "").isEmpty();
                 // ★ 12-01 凭证状态日志：无论绑定与否都打，定位"点了 /gl 到底走到哪一步"
                 getLogger().info("[gl-凭证] player=" + p.getName() + " provider=" + provider
@@ -11808,9 +11849,17 @@ public class Main extends JavaPlugin
                         + " gh=" + cred.getOrDefault("gh_account", "")
                         + " gitee=" + cred.getOrDefault("gitee_account", "")
                         + " steam=" + cred.getOrDefault("steam_account", "")
+                        + " discord=" + cred.getOrDefault("discord_account", "")
+                        + " gitlab=" + cred.getOrDefault("gitlab_account", "")
                         + " ms=" + cred.getOrDefault("ms_account", ""));
                 if (!credBound) {
-                    String pname = provider.equals("github") ? "GitHub" : (provider.equals("gitee") ? "Gitee" : (provider.equals("steam") ? "Steam" : "微软"));
+                    String pname;
+                    if (provider.equals("github")) pname = "GitHub";
+                    else if (provider.equals("gitee")) pname = "Gitee";
+                    else if (provider.equals("steam")) pname = "Steam";
+                    else if (provider.equals("discord")) pname = "Discord";
+                    else if (provider.equals("gitlab")) pname = "GitLab";
+                    else pname = "微软";
                     getLogger().info("[gl-拦截] player=" + p.getName() + " provider=" + provider
                             + " credBound=" + credBound + " loggedIn=" + loggedIn.contains(p.getName())
                             + " → 拦截（未绑定" + (loggedIn.contains(p.getName()) ? "但已登录" : "且未登录") + "）");
@@ -11838,6 +11887,14 @@ public class Main extends JavaPlugin
                 p.sendMessage("§e您已有一个 Steam 验证会话进行中，请查看聊天中的链接");
                 return true;
             }
+            if (provider.equals("discord") && webManager.isDiscordAuthPending(p.getName())) {
+                p.sendMessage("§e您已有一个 Discord 验证会话进行中，请查看聊天中的链接");
+                return true;
+            }
+            if (provider.equals("gitlab") && webManager.isGitlabAuthPending(p.getName())) {
+                p.sendMessage("§e您已有一个 GitLab 验证会话进行中，请查看聊天中的链接");
+                return true;
+            }
             if (provider.equals("ms") && webManager.isMinecraftAuthPending(p.getName())) {
                 p.sendMessage("§e您已有一个微软验证会话进行中，请查看聊天中的链接");
                 return true;
@@ -11846,8 +11903,12 @@ public class Main extends JavaPlugin
                 webManager.startGitHubAuth(p);
             } else if (provider.equals("gitee")) {
                 webManager.startGiteeAuth(p);
-            } else if (provider.equals("steam")) {
+            } else             if (provider.equals("steam")) {
                 webManager.startSteamAuth(p);
+            } else if (provider.equals("discord")) {
+                webManager.startDiscordAuth(p);
+            } else if (provider.equals("gitlab")) {
+                webManager.startGitlabAuth(p);
             } else {
                 webManager.startMinecraftAuth(p);
             }

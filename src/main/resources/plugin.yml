@@ -156,6 +156,12 @@ commands:
   steam:
     description: 第三方登录(Steam OpenID 快捷方式)
     usage: /steam
+  discord:
+    description: 第三方登录(Discord OAuth 快捷方式)
+    usage: /discord
+  gitlab:
+    description: 第三方登录(GitLab OAuth 快捷方式)
+    usage: /gitlab
   tpa:
     description: tp传送指令
     usage: /tpa

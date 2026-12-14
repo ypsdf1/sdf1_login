@@ -15,25 +15,29 @@ import javax.crypto.spec.SecretKeySpec;
 /**
  * oauth.md 兜底凭证加载器（Java 侧专用）。
  *
- * 背景：PHP 侧 gh_oauth.php / gitee_oauth.php 的 Client ID / secrets 依赖 img.json。
- *   万一 img.json 炸开（JSON 损坏、缺段、占位值 12345/example），玩家点 [绑定 GitHub/Gitee]
+ * 背景：PHP 侧 gh_oauth.php / gitee_oauth.php / discord_oauth.php / gitlab_oauth.php 的 Client ID / secrets 依赖 img.json。
+ *   万一 img.json 炸开（JSON 损坏、缺段、占位值 12345/example），玩家点 [绑定 GitHub/Gitee/Discord/GitLab]
  *   会静默失败。本类把随 jar 打包的 resources/oauth.md「配置区域」表格读出来，
  *   作为兜底真值，由 WebManager 在调用 PHP 时以 query 参数（fb_id/fb_secret）带过去，
  *   PHP 端在自身凭证缺失/占位时改用兜底值。
  *
  * oauth.md 格式（Markdown 表格，"配置区域开始/结束"标记之间）：
  *   | 平台名字 | Client ID | Client secrets |
- *   | gitee  | <id> | <secret> |
- *   | github | <id> | <secret> |
+ *   | gitee    | <id>      | <secret>       |
+ *   | github   | <id>      | <secret>       |
+ *   | discord  | <id>      | <secret>       |
+ *   | gitlab   | <id>      | <secret>       |
  *
  * 安全约定：oauth.md 是**真值**，随 jar 进 classpath（不单独上传服务器文件、不进 git 真值库）。
  *   用户另要求：交付时拷一份到空间并删真值 id（真值只留 jar 内）。
  */
 public final class OauthFallback {
 
-    /** 平台名归一：github / gitee（大小写不敏感）。 */
-    public static final String GITHUB = "github";
-    public static final String GITEE  = "gitee";
+    /** 平台名归一：github / gitee / discord / gitlab（大小写不敏感）。 */
+    public static final String GITHUB  = "github";
+    public static final String GITEE   = "gitee";
+    public static final String DISCORD = "discord";
+    public static final String GITLAB  = "gitlab";
 
     private OauthFallback() {}
 
@@ -137,7 +141,8 @@ public final class OauthFallback {
             String[] cells = splitCells(t);
             if (cells.length < 3) continue;
             String provider = cells[0].trim().toLowerCase();
-            if (!provider.equals(GITHUB) && !provider.equals(GITEE)) continue; // 只认这两个平台
+            if (!provider.equals(GITHUB) && !provider.equals(GITEE)
+                    && !provider.equals(DISCORD) && !provider.equals(GITLAB)) continue; // 只认这四个平台
             String id = cells[1].trim();
             String sec = cells[2].trim();
             out.put(provider, new String[] { id, sec });
