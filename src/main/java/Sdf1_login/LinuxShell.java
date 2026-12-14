@@ -1,6 +1,5 @@
 package Sdf1_login;
 
-import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
@@ -18,14 +17,12 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -55,7 +52,8 @@ public class LinuxShell {
     static {
         Set<String> s = new HashSet<>(Arrays.asList(
                 "ls", "pwd", "cd", "mkdir", "rmdir", "touch", "rm", "mv", "cp",
-                "cat", "tail", "echo", "nslookup", "sha256", "sha512", "md5", "sha1",
+                "cat", "tail", "echo", "nslookup", "ping",
+                "sha256", "sha512", "md5", "sha1",
                 "curl", "wget", "kill", "pkill", "killall"));
         SHELL_COMMANDS = Collections.unmodifiableSet(s);
     }
@@ -129,7 +127,7 @@ public class LinuxShell {
         String sessionKey = (sender instanceof Player p) ? p.getName() : "console";
         File cwd = cwdSessions.computeIfAbsent(sessionKey, k -> pluginsRoot);
         // 单条原生命令：不再支持复合（&& / ; 仅在 /shell 复合入口可用）
-        String msg = runOne(cwd, sessionKey, cmdName + " " + String.join(" ", args));
+        String msg = runOne(cwd, sessionKey, cmdName + " " + String.join(" ", args), sender);
         if (msg != null && !msg.isEmpty()) sender.sendMessage(msg);
         return true;
     }
@@ -152,7 +150,7 @@ public class LinuxShell {
         StringBuilder out = new StringBuilder();
         for (String seg : segments) {
             if (seg.isEmpty()) continue;
-            String msg = runOne(cwd, sessionKey, seg);
+            String msg = runOne(cwd, sessionKey, seg, sender);
             if (msg != null && !msg.isEmpty()) out.append(msg).append('\n');
         }
         if (out.length() > 0) sender.sendMessage(out.toString().trim());
@@ -227,7 +225,7 @@ public class LinuxShell {
 
     // ==================== 单条指令执行 ====================
 
-    private String runOne(File cwd, String sessionKey, String seg) {
+    private String runOne(File cwd, String sessionKey, String seg, CommandSender sender) {
         List<String> t = tokenize(seg);
         if (t.isEmpty()) return null;
         String cmd = t.get(0);
@@ -247,6 +245,7 @@ public class LinuxShell {
                 case "tail":  return cmdTail(cwd, rest);
                 case "echo":  return cmdEcho(rest);
                 case "nslookup": return cmdNslookup(rest);
+                case "ping":  return cmdPing(sender, rest);
                 case "sha256":
                 case "sha512":
                 case "md5":
@@ -732,6 +731,81 @@ public class LinuxShell {
         } catch (UnknownHostException e) {
             return "§c无法解析: " + host;
         }
+    }
+
+    /**
+     * ping — Windows 风格：默认发 4 包，真实 ICMP 探测（InetAddress.isReachable）。
+     * -t 长ping（风险操作）不支持；次数可用 -n 或 -c 指定，上限 100。
+     * 异步执行，避免阻塞主线程（超时 2s × 4 包最坏 8s）。
+     */
+    private String cmdPing(CommandSender sender, List<String> args) {
+        if (args.contains("-t") || args.contains("-i")) {
+            return "§c不支持 -t 长ping（风险操作）";
+        }
+        String host = null;
+        int count = 4;
+        for (int i = 0; i < args.size(); i++) {
+            String a = args.get(i);
+            if (a.equals("-n") || a.equals("-c")) {
+                if (i + 1 < args.size()) {
+                    try {
+                        count = Math.max(1, Math.min(100, Integer.parseInt(args.get(++i))));
+                    } catch (NumberFormatException e) {
+                        return "§c无效次数: " + args.get(i);
+                    }
+                }
+                continue;
+            }
+            if (a.startsWith("-")) continue;
+            if (host == null) host = a;
+        }
+        if (host == null) return "§c用法: ping [-n 或 -c 次数] <主机>";
+        final String fHost = host;
+        final int fCount = count;
+        new Thread(() -> {
+            try {
+                sender.sendMessage(doPing(fHost, fCount));
+            } catch (Exception e) {
+                sender.sendMessage("§cping 出错: " + e.getMessage());
+            }
+        }).start();
+        return null;  // 异步，结果稍后送达
+    }
+
+    private String doPing(String host, int count) throws UnknownHostException, IOException {
+        InetAddress addr = InetAddress.getByName(host);
+        String ip = addr.getHostAddress();
+        StringBuilder sb = new StringBuilder();
+        sb.append("§f正在 Ping ").append(host).append(" [").append(ip).append("] 具有 32 字节的数据:\n");
+        int sent = 0, recv = 0;
+        List<Long> times = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            sent++;
+            long t0 = System.nanoTime();
+            boolean ok = addr.isReachable(2000);
+            long ms = (System.nanoTime() - t0) / 1_000_000L;
+            if (ok) {
+                recv++;
+                times.add(ms);
+                sb.append("§a来自 ").append(ip).append(" 的回复: 字节=32 时间=").append(ms).append("ms\n");
+            } else {
+                sb.append("§c请求超时。\n");
+            }
+        }
+        sb.append(ip).append(" 的 Ping 统计:\n");
+        int lost = sent - recv;
+        sb.append("    数据包: 已发送 = ").append(sent).append("，已接收 = ").append(recv)
+                .append("，丢失 = ").append(lost).append(" (")
+                .append(sent == 0 ? 0 : lost * 100 / sent).append("% 丢失)，\n");
+        if (!times.isEmpty()) {
+            long min = Collections.min(times), max = Collections.max(times);
+            long avg = 0;
+            for (long t : times) avg += t;
+            avg /= times.size();
+            sb.append("往返行程的估计时间(以毫秒为单位):\n");
+            sb.append("    最短 = ").append(min).append("ms，最长 = ").append(max).append("ms，平均 = ").append(avg).append("ms");
+        }
+        return sb.toString();
     }
 
     private String cmdEcho(List<String> args) {

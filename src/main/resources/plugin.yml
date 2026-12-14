@@ -300,5 +300,5 @@ commands:
     description: （已禁用）远程下载一律拒绝
     usage: /wget
   ping:
-    description: （已拦截）回插件帮助菜单
-    usage: /ping
+    description: ICMP探测（Windows风格默认4包，-t不支持）
+    usage: /ping [-n 或 -c 次数] <主机>
