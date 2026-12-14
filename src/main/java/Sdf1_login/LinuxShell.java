@@ -6,6 +6,7 @@ import org.bukkit.entity.Player;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -16,9 +17,11 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -32,31 +35,106 @@ import java.util.concurrent.ThreadLocalRandom;
  *   3. rm 任何 .jar（rm xxx.jar / rm -f *.jar / rm *.jar）→ 拒（毁服操作）
  *   4. rm /plugins 本身 → 拒
  *   5. curl / wget → 一律丢弃（远程文件下载请求全部拒绝）
- *   6. kill 及相关 → 拒（不允许杀进程）
+ *   6. kill 及相关 → 拒（不允许杀进程，避免误伤服务器）
  *   7. 复合指令：&&（Linux）与 ;（PowerShell 习惯）都支持，双引号/单引号内不拆
+ *   8. bash/user.json（白名单配置）→ 拒绝一切读取
+ *
+ * 权限：控制台永远可用；玩家须在 dataFolder/bash/user.json 白名单内。
+ *   模板未填（默认）→ 锁死玩家，仅控制台可用。
  *
  * 会话：每个 sender（玩家或控制台）独立 cwd，初始 /plugins。
  */
 public class LinuxShell {
+
+    /** 可作为原生 bash 命令分发的指令名 */
+    public static final Set<String> SHELL_COMMANDS;
+    static {
+        Set<String> s = new HashSet<>(Arrays.asList(
+                "ls", "pwd", "cd", "mkdir", "rmdir", "touch", "rm", "mv", "cp",
+                "cat", "echo", "sha256", "sha512", "md5", "sha1",
+                "curl", "wget", "kill", "pkill", "killall"));
+        SHELL_COMMANDS = Collections.unmodifiableSet(s);
+    }
 
     private final Main plugin;
     /** shell 的根：服务器 plugins 目录。所有操作锁死在此子树内 */
     private final File pluginsRoot;
     /** 服务器根目录（仅用于解析绝对路径，随后 containment 校验拦截） */
     private final File serverRoot;
+    /** 白名单配置：dataFolder/bash/user.json 的副本（拒绝一切读取） */
+    private final File userJsonFile;
+    private final Set<String> whitelist = new HashSet<>();
     private final Map<String, File> cwdSessions = new ConcurrentHashMap<>();
 
     public LinuxShell(Main plugin) {
         this.plugin = plugin;
         this.pluginsRoot = plugin.getDataFolder().getParentFile();
         this.serverRoot = pluginsRoot.getParentFile();
+        this.userJsonFile = new File(new File(plugin.getDataFolder(), "bash"), "user.json");
+        loadUserJson();
     }
 
-    // ==================== 入口 ====================
+    // ==================== 白名单 ====================
 
+    private void loadUserJson() {
+        whitelist.clear();
+        // 首次启动：从 jar 内模板复制到数据目录（管理员编辑副本，不动 jar 内模板）
+        if (!userJsonFile.exists()) {
+            userJsonFile.getParentFile().mkdirs();
+            try (InputStream in = plugin.getResource("bash/user.json")) {
+                if (in != null) {
+                    Files.copy(in, userJsonFile.toPath());
+                }
+            } catch (IOException ignored) { }
+        }
+        if (!userJsonFile.exists()) return;
+        try {
+            String content = new String(Files.readAllBytes(userJsonFile.toPath()));
+            for (String line : content.split("\\r?\\n")) {
+                String name = line.trim();
+                if (name.isEmpty() || name.startsWith("\"") || name.startsWith("//")) continue;
+                // 跳过模板说明行（以中文标点或"此文件/不填"开头的说明）
+                if (name.contains("资格") || name.contains("授权用户") || name.contains("拒绝读取")
+                        || name.contains("不填") || name.contains("默认模板")) continue;
+                whitelist.add(name);
+            }
+        } catch (IOException ignored) { }
+        plugin.getLogger().info("[Bash] 白名单加载: " + whitelist.size() + " 人（控制台永远可用）");
+    }
+
+    public boolean reloadWhitelist() {
+        loadUserJson();
+        return true;
+    }
+
+    /** 权限：控制台永远可用；玩家须在白名单（最小化信息透露：无权限不提示原因，直接吞掉） */
+    private boolean isAllowed(CommandSender sender) {
+        if (!(sender instanceof Player)) return true;
+        if (whitelist.isEmpty()) return false;  // 模板未填 → 锁死玩家
+        return whitelist.contains(((Player) sender).getName());
+    }
+
+    // ==================== 原生命令入口（无 /shell 前缀） ====================
+
+    public boolean handleNative(CommandSender sender, String cmdName, String[] args) {
+        if (!isAllowed(sender)) {
+            // ★ 最小化信息透露：直接吞掉，返回插件自己的帮助菜单，不暴露权限存在
+            sendHelp(sender);
+            return true;
+        }
+        String sessionKey = (sender instanceof Player p) ? p.getName() : "console";
+        File cwd = cwdSessions.computeIfAbsent(sessionKey, k -> pluginsRoot);
+        // 单条原生命令：不再支持复合（&& / ; 仅在 /shell 复合入口可用）
+        String msg = runOne(cwd, sessionKey, cmdName + " " + String.join(" ", args));
+        if (msg != null && !msg.isEmpty()) sender.sendMessage(msg);
+        return true;
+    }
+
+    /** /shell 复合入口（仍保留，支持 && 与 ;） */
     public boolean handle(CommandSender sender, String[] args) {
-        if (sender instanceof Player p && !p.isOp()) {
-            sender.sendMessage("§c仅管理员可用");
+        if (!isAllowed(sender)) {
+            // ★ 最小化信息透露：直接吞掉，返回插件自己的帮助菜单
+            sendHelp(sender);
             return true;
         }
         String line = String.join(" ", args).trim();
@@ -197,6 +275,15 @@ public class LinuxShell {
         return f;
     }
 
+    /** user.json（白名单配置）保护：该文件拒绝一切读取与写操作 */
+    private static String denyUserJson() {
+        return "§c[安全] user.json 是白名单配置，拒绝一切读写";
+    }
+
+    private static boolean isUserJson(File f, File userJsonFile) {
+        return userJsonFile.equals(f);
+    }
+
     // ==================== 指令实现 ====================
 
     private String cmdPwd(String sessionKey) {
@@ -276,6 +363,7 @@ public class LinuxShell {
         for (String t : targets) {
             File f = resolve(cwd, t);
             if (f == null) { sb.append("§c路径越界: ").append(t).append('\n'); continue; }
+            if (isUserJson(f, userJsonFile)) { sb.append(denyUserJson()).append('\n'); continue; }
             if (parents) {
                 f.getParentFile().mkdirs();
             }
@@ -293,6 +381,7 @@ public class LinuxShell {
             if (a.startsWith("-")) continue;
             File f = resolve(cwd, a);
             if (f == null) { sb.append("§c路径越界: ").append(a).append('\n'); continue; }
+            if (isUserJson(f, userJsonFile)) { sb.append(denyUserJson()).append('\n'); continue; }
             if (!f.isDirectory()) { sb.append("§c不是目录: ").append(a).append('\n'); continue; }
             String[] kids = f.list();
             if (kids != null && kids.length > 0) { sb.append("§c目录非空: ").append(a).append('\n'); continue; }
@@ -309,6 +398,7 @@ public class LinuxShell {
             if (a.startsWith("-")) continue;
             File f = resolve(cwd, a);
             if (f == null) { sb.append("§c路径越界: ").append(a).append('\n'); continue; }
+            if (isUserJson(f, userJsonFile)) { sb.append(denyUserJson()).append('\n'); continue; }
             try {
                 if (!f.exists() && !f.createNewFile()) sb.append("§c创建失败: ").append(a);
                 else sb.append("§a已更新: ").append(a);
@@ -349,6 +439,7 @@ public class LinuxShell {
         for (String t : targets) {
             File f = resolve(cwd, t);
             if (f == null) { sb.append("§c路径越界: ").append(t).append('\n'); continue; }
+            if (isUserJson(f, userJsonFile)) { sb.append(denyUserJson()).append('\n'); continue; }
             if (f.equals(pluginsRoot)) { sb.append("§c[安全] 拒绝删除 /plugins 本身\n"); continue; }
             if (f.equals(serverRoot)) { sb.append("§c[安全] 拒绝删除服务器根目录\n"); continue; }
             if (!f.exists()) { sb.append("§e不存在: ").append(t).append('\n'); continue; }
@@ -393,6 +484,8 @@ public class LinuxShell {
         File dst = resolve(cwd, args.get(1));
         if (src == null) return "§c路径越界: " + args.get(0);
         if (dst == null) return "§c路径越界: " + args.get(1);
+        if (isUserJson(src, userJsonFile)) return denyUserJson();
+        if (isUserJson(dst, userJsonFile)) return denyUserJson();
         if (!src.exists()) return "§c源不存在: " + args.get(0);
         if (dst.isDirectory()) dst = new File(dst, src.getName());
         try {
@@ -410,6 +503,8 @@ public class LinuxShell {
         File dst = resolve(cwd, args.get(1));
         if (src == null) return "§c路径越界: " + args.get(0);
         if (dst == null) return "§c路径越界: " + args.get(1);
+        if (isUserJson(src, userJsonFile)) return denyUserJson();
+        if (isUserJson(dst, userJsonFile)) return denyUserJson();
         if (!src.exists()) return "§c源不存在: " + args.get(0);
         if (dst.isDirectory()) dst = new File(dst, src.getName());
         try {
@@ -441,6 +536,7 @@ public class LinuxShell {
         if (args.isEmpty()) return "§c用法: cat <文件>";
         File f = resolve(cwd, args.get(0));
         if (f == null) return "§c路径越界: " + args.get(0);
+        if (isUserJson(f, userJsonFile)) return denyUserJson();
         if (!f.exists()) return "§c不存在: " + args.get(0);
         if (f.length() > 64 * 1024) return "§c文件过大(>64KB)，拒绝输出";
         try {
@@ -485,6 +581,7 @@ public class LinuxShell {
         }
         File f = resolve(cwd, paths.get(0));
         if (f == null) return "§c路径越界: " + paths.get(0);
+        if (isUserJson(f, userJsonFile)) return denyUserJson();
         if (!f.exists()) return "§c不存在: " + paths.get(0);
         try {
             MessageDigest md = MessageDigest.getInstance(algo);

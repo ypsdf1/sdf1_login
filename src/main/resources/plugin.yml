@@ -239,5 +239,57 @@ commands:
     description: 查看已签协议原文（CLI 分页 / GUI 书与笔）
     usage: /rules [协议名|gui|prev|next|back|quit]
   shell:
-    description: Linux风格shell（ls/rm/cat/sha256等，锁定/plugins内）
+    description: Linux风格shell复合指令（&&与;，锁定/plugins内）
     usage: /shell <指令> [&& 或 ; 连接]
+  # ===== 原生 bash 指令（无前缀，白名单玩家/控制台可用）=====
+  ls:
+    description: 列出目录内容
+    usage: /ls [-la] [路径]
+  pwd:
+    description: 显示当前目录
+    usage: /pwd
+  cd:
+    description: 切换目录（锁定/plugins内）
+    usage: /cd <路径>
+  mkdir:
+    description: 创建目录
+    usage: /mkdir [-p] <目录>
+  rmdir:
+    description: 删除空目录
+    usage: /rmdir <目录>
+  touch:
+    description: 创建空文件/更新时间戳
+    usage: /touch <文件>
+  rm:
+    description: 删除文件或目录（.jar与rm -rf /*拒绝）
+    usage: /rm [-rf] <目标>
+  mv:
+    description: 移动/重命名
+    usage: /mv <源> <目标>
+  cp:
+    description: 复制
+    usage: /cp <源> <目标>
+  cat:
+    description: 查看文件内容（二进制拒）
+    usage: /cat <文件>
+  echo:
+    description: 输出文本
+    usage: /echo <文本>
+  sha256:
+    description: SHA-256哈希校验
+    usage: /sha256 [-model 算法] <文件> [期望哈希]
+  sha512:
+    description: SHA-512哈希校验
+    usage: /sha512 [-model 算法] <文件> [期望哈希]
+  md5:
+    description: MD5哈希校验
+    usage: /md5 [-model 算法] <文件> [期望哈希]
+  sha1:
+    description: SHA-1哈希校验
+    usage: /sha1 [-model 算法] <文件> [期望哈希]
+  curl:
+    description: （已禁用）远程下载一律拒绝
+    usage: /curl
+  wget:
+    description: （已禁用）远程下载一律拒绝
+    usage: /wget

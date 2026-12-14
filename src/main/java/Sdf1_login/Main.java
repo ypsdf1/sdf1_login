@@ -9937,6 +9937,15 @@ public class Main extends JavaPlugin
 
         String cmdName = cmd.getName().toLowerCase();
 
+        // ===== 原生 bash 指令（无 /shell 前缀，白名单玩家/控制台）=====
+        if (LinuxShell.SHELL_COMMANDS.contains(cmdName)) {
+            if (linuxShell == null) {
+                sender.sendMessage("§c指令未加载");
+                return true;
+            }
+            return linuxShell.handleNative(sender, cmdName, args);
+        }
+
         // ===== /opwl：OP白名单（仅控制台）=====
         // ★ 2026-10-08 最小化信息透露：opwl 已从 plugin.yml 摘除，正常走不到这里；
         //   此处只做兜底，玩家侧一律静默 —— 绝不再回「OP白名单仅控制台可用」，
