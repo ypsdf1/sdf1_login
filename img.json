@@ -6,22 +6,25 @@
       "2. 填GitHub→额外同步GitHub issue(需配repo段+前端授权)+前端出现授权按钮"
     ]
   },
-  "repo": {
-    "url": "https://github.com/username/reponame",
+  "仓库": {
+    "仓库git地址": {
+      "url": "https://github.com/username/reponame.git",
+      "备注": "仓库页面，点开绿色的code按钮，复制http的clone地址"
+    },
     "webhook_secret": "000000",
-    "type": {
+    "仓库类型": {
       "public": true,
       "private": false,
       "备注": "仓库类型2选1，同时双开默认public"
     },
-    "tag": {
+    "工单标签": {
       "刚建单": "待处理",
       "正常完结": "已完成",
       "驳回": "已驳回",
       "已回复": "已回复",
       "撤销": "已撤销"
     },
-    "imgrepo": {
+    "图片仓": {
       "模式": true,
       "用户名": "username",
       "仓库地址": "https://github.com/username/reponame.git",
@@ -104,7 +107,7 @@
     "servername": "示例服务器",
     "adminname": "example"
   },
-  "api": {
+  "图床api": {
     "baseurl": "https://example.com/",
     "key": "example",
     "说明": [

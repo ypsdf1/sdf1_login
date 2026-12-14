@@ -73,6 +73,13 @@ function loadImgJson() {
         //   gitee 的 client 凭证（gitee_oauth.php 用）
         'gi_client_id' => '',
         'gi_client_secret' => '',
+        // ★ oauth 顶层键（用户 2026-12-04 定调：所有 oauth 凭证移入顶层 oauth 键）
+        //   discord 的 client 凭证（discord_oauth.php 用）
+        'disc_client_id' => '',
+        'disc_client_secret' => '',
+        //   gitlab 的 client 凭证（gitlab_oauth.php 用）
+        'gl_client_id' => '',
+        'gl_client_secret' => '',
         // 15m44s: GitHub issue label（tag）映射，动作→label 名（可在 img.json repo.tag 配置）
         'gh_label_map' => [
             '正常关单' => '已完成',
@@ -156,8 +163,37 @@ function loadImgJson() {
         $repoPath = preg_replace('#^github\.com/#i', '', $repoPath);
         $repoPath = trim($repoPath, '/');
         $cfg['gh_repo'] = ($repoPath !== '' && strpos($repoPath, '/') !== false) ? $repoPath : '';
-        $cfg['gh_client_id'] = isset($j['repo']['Client ID']) ? trim((string)$j['repo']['Client ID']) : '';
-        $cfg['gh_client_secret'] = isset($j['repo']['Client secrets']) ? trim((string)$j['repo']['Client secrets']) : '';
+        // ★ 2026-12-04：GitHub OAuth 凭证优先读顶层 oauth.github（新格式），兜底 repo.Client ID（旧格式兼容）
+        $oauthGh = isset($j['oauth']['github']) && is_array($j['oauth']['github']) ? $j['oauth']['github'] : null;
+        if ($oauthGh !== null) {
+            $cfg['gh_client_id'] = isset($oauthGh['Client ID']) ? trim((string)$oauthGh['Client ID']) : '';
+            $cfg['gh_client_secret'] = isset($oauthGh['Client secrets']) ? trim((string)$oauthGh['Client secrets']) : '';
+        } else {
+            $cfg['gh_client_id'] = isset($j['repo']['Client ID']) ? trim((string)$j['repo']['Client ID']) : '';
+            $cfg['gh_client_secret'] = isset($j['repo']['Client secrets']) ? trim((string)$j['repo']['Client secrets']) : '';
+        }
+        // ★ 2026-12-04：从顶层 oauth 键读取 gitee/discord/gitlab 凭证（新格式统一入口）
+        $oauthTop = isset($j['oauth']) && is_array($j['oauth']) ? $j['oauth'] : null;
+        if ($oauthTop !== null) {
+            // gitee
+            $oauthGitee = isset($oauthTop['gitee']) && is_array($oauthTop['gitee']) ? $oauthTop['gitee'] : null;
+            if ($oauthGitee !== null) {
+                $cfg['gi_client_id'] = isset($oauthGitee['Client ID']) ? trim((string)$oauthGitee['Client ID']) : '';
+                $cfg['gi_client_secret'] = isset($oauthGitee['Client Secret']) ? trim((string)$oauthGitee['Client Secret']) : '';
+            }
+            // discord
+            $oauthDisc = isset($oauthTop['discord']) && is_array($oauthTop['discord']) ? $oauthTop['discord'] : null;
+            if ($oauthDisc !== null) {
+                $cfg['disc_client_id'] = isset($oauthDisc['客户端ID']) ? trim((string)$oauthDisc['客户端ID']) : '';
+                $cfg['disc_client_secret'] = isset($oauthDisc['客户端密钥']) ? trim((string)$oauthDisc['客户端密钥']) : '';
+            }
+            // gitlab
+            $oauthGl = isset($oauthTop['gitlab']) && is_array($oauthTop['gitlab']) ? $oauthTop['gitlab'] : null;
+            if ($oauthGl !== null) {
+                $cfg['gl_client_id'] = isset($oauthGl['应用id']) ? trim((string)$oauthGl['应用id']) : '';
+                $cfg['gl_client_secret'] = isset($oauthGl['应用密码']) ? trim((string)$oauthGl['应用密码']) : '';
+            }
+        }
         if (isset($j['repo']['webhook_secret'])) {
             $cfg['gh_webhook_secret'] = trim((string)$j['repo']['webhook_secret']);
         }

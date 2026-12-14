@@ -2709,6 +2709,10 @@ function startAdminTicketPoll(id) {
             if (sig === adminTicketPollLastSig && st === adminTicketPollLastStatus) return;
             adminTicketPollLastSig = sig;
             adminTicketPollLastStatus = st;
+            // ★ 2026-12-04 修复：管理员正在 textarea 输入时跳过 DOM 更新，防止轮询干扰打字
+            //   （sig/status 已更新，下一轮不在输入态时会自动拉取到最新数据）
+            const _ta = document.getElementById('admTicketReply');
+            if (_ta && document.activeElement === _ta) return;
             // ★ 渲染隔离：adminTicketRepliesHtml 若因某条 reply 异常抛错，不能静默吞（旧 bug：
             //   整轮 catch 吞掉 → DOM 停在旧条数 → 「冷启动歇菜必须刷新」）。
             //   现把渲染单独 try，失败时退化为逐条纯文本渲染，保证新回复一定刷进来。
@@ -2813,7 +2817,13 @@ async function adminReplyTicket(id) {
                 const hint = document.getElementById('admGhHint');
                 if (hint) { hint.textContent = '⚠️ ' + data.message; hint.style.color = 'var(--yellow)'; }
             }
-            viewAdminTicket(id);
+            // ★ 2026-12-04 修复页面跳转：不再调 viewAdminTicket(id)（整页重渲染会销毁 textarea），
+            //   改为只刷新回复列表 + 清空 textarea + 重置轮询签名，让下一轮轮询自然拉取新回复。
+            const replyTa = document.getElementById('admTicketReply');
+            if (replyTa) replyTa.value = '';
+            adminTicketPollLastSig = '';   // 强制下一轮轮询刷新回复列表
+            adminTicketPollLastStatus = '';
+            // 按钮延迟恢复（防连点）
         } else { errEl.textContent = data.message; }
     } catch (e) { errEl.textContent = '发送失败: ' + e.message; }
     if (ok) {

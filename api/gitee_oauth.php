@@ -8,7 +8,7 @@
  * 3. callback 处理 code → 换 token → 拉取 user 信息 → 存 mc_auth_sessions(status=verified)
  * 4. Java 轮询 check_session → 命中 verified 后写入玩家 gh_account/gh_email
  *
- * 凭证来源：Web/img.json 的 "gitee oauth" 段（占位符进 git，真值由运维
+ * 凭证来源：Web/img.json 的 oauth.gitee 段（占位符进 git，真值由运维
  * 单独 FTP 上传到 /plugin/img.json，不经 git）。account.json 里的
  * "gitee oauth" 段是参考真值，部署时由运维同步到 img.json。
  *
@@ -86,8 +86,8 @@ function loadGiteeCreds() {
         if ($raw === false) continue;
         $j = @json_decode($raw, true);
         if (!is_array($j)) continue;
-        // img.json 用 "gitee oauth" 段（顶层），account.json 也用 "gitee oauth" 段
-        $sec = $j['gitee oauth'] ?? null;
+        // ★ 2026-12-04：优先读顶层 oauth.gitee（新格式），兜底读 "gitee oauth"（旧格式兼容）
+        $sec = $j['oauth']['gitee'] ?? ($j['gitee oauth'] ?? null);
         if (is_array($sec) && !empty($sec['Client ID']) && !empty($sec['Client Secret'])) {
             return [
                 'client_id' => $sec['Client ID'],
@@ -249,7 +249,7 @@ if ($creds === null && $action !== 'callback') {
     if ($fbId !== '' && $fbSec !== '') {
         $creds = ['client_id' => $fbId, 'client_secret' => $fbSec];
         $fbUsed = true;   // ★ 2026-12-03：标记兜底生效（create_session 落库供回调取回）
-        @error_log('[gitee_oauth.php] Gitee 凭证用 oauth.md 加签兜底（img.json 缺 gitee oauth 段）');
+        @error_log('[gitee_oauth.php] Gitee 凭证用 oauth.md 加签兜底（img.json 缺 oauth.gitee 段）');
     }
 }
 // ★ 2026-12-03 三次修复：旧门控「非 callback 且 creds 空 → 500」把 check_session
@@ -257,7 +257,7 @@ if ($creds === null && $action !== 'callback') {
 //   回调明明已写库 verified，Java 却永远拿不到。callback 的 creds 已从会话行取回、
 //   check_session 根本不需要 creds——只有 create_session（拼 auth_url）才必须非空。
 if ($action === 'create_session' && $creds === null) {
-    error('Gitee OAuth 未配置（img.json 缺 gitee oauth 段）', 500);
+    error('Gitee OAuth 未配置（img.json 缺 oauth.gitee 段）', 500);
 }
 
 $db = getDb();
