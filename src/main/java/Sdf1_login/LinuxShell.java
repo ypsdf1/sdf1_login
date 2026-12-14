@@ -7,6 +7,8 @@ import org.bukkit.entity.Player;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -24,6 +26,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Linux 风格 Shell（面板服无 shell 时的临时替代品）
@@ -51,7 +55,7 @@ public class LinuxShell {
     static {
         Set<String> s = new HashSet<>(Arrays.asList(
                 "ls", "pwd", "cd", "mkdir", "rmdir", "touch", "rm", "mv", "cp",
-                "cat", "echo", "sha256", "sha512", "md5", "sha1",
+                "cat", "tail", "echo", "nslookup", "sha256", "sha512", "md5", "sha1",
                 "curl", "wget", "kill", "pkill", "killall"));
         SHELL_COMMANDS = Collections.unmodifiableSet(s);
     }
@@ -155,12 +159,16 @@ public class LinuxShell {
         return true;
     }
 
-    private void sendHelp(CommandSender sender) {
-        sender.sendMessage("§eLinux Shell — 操作锁定在 /plugins 内，支持 && 和 ; 复合指令");
-        sender.sendMessage("§e可用: ls [-la] [路径] | pwd | cd <路径> | mkdir [-p] <目录> | rmdir <目录>");
-        sender.sendMessage("§e       touch <文件> | rm <选项> <目标> | mv <源> <目标> | cp <源> <目标>");
-        sender.sendMessage("§e       cat <文件> | echo <文本> | sha256|sha512|md5|sha1 [-model 算法] <文件>");
-        sender.sendMessage("§e禁用: rm -rf /*、rm *.jar、curl、wget、kill（安全规则）");
+    public void sendHelp(CommandSender sender) {
+        sender.sendMessage(shellHelpText());
+    }
+
+    private String shellHelpText() {
+        return "§e可用指令（操作锁定在 /plugins 内）: "
+                + "ls [-la] [路径] | pwd | cd <路径> | mkdir [-p] <目录> | rmdir <目录> | "
+                + "touch <文件> | rm [-rf] <目标> | mv <源> <目标> | cp <源> <目标> | "
+                + "cat <文件> | tail [-n 行数] <文件> | echo <文本> | nslookup <域名> | "
+                + "sha256|sha512|md5|sha1 [-model 算法] <文件> [期望哈希]";
     }
 
     // ==================== 复合指令拆分（&& 与 ;，引号内不拆） ====================
@@ -236,7 +244,9 @@ public class LinuxShell {
                 case "mv":    return cmdMv(cwd, rest);
                 case "cp":    return cmdCp(cwd, rest);
                 case "cat":   return cmdCat(cwd, rest);
+                case "tail":  return cmdTail(cwd, rest);
                 case "echo":  return cmdEcho(rest);
+                case "nslookup": return cmdNslookup(rest);
                 case "sha256":
                 case "sha512":
                 case "md5":
@@ -246,11 +256,12 @@ public class LinuxShell {
                     return null;
                 case "curl":
                 case "wget":
-                    return "§c[安全] curl/wget 一律丢弃：不允许远程文件下载";
+                    // ★ 最小化信息透露：不说明拒绝原因，统一回帮助菜单
+                    return shellHelpText();
                 case "kill":
                 case "pkill":
                 case "killall":
-                    return "§c[安全] 不允许杀进程";
+                    return shellHelpText();
                 default:
                     return "§c未识别指令: " + cmd + "（输入 /shell 查看可用指令）";
             }
@@ -263,21 +274,88 @@ public class LinuxShell {
 
     /** 解析路径：绝对路径(以/开头)基于服务器根，相对路径基于 cwd；返回 null 表示越界拒绝 */
     private File resolve(File base, String p) {
-        File f = p.startsWith("/") ? new File(serverRoot, p.substring(1)) : new File(base, p);
+        File raw = p.startsWith("/") ? new File(serverRoot, p.substring(1)) : new File(base, p);
+        File f;
         try {
-            f = f.getCanonicalFile();
+            f = raw.getCanonicalFile();
         } catch (IOException e) {
             return null;
         }
         String root = pluginsRoot.getAbsolutePath();
         String self = f.getAbsolutePath();
         if (!self.equals(root) && !self.startsWith(root + File.separator)) return null;
+        // ★ 大小写不敏感回退：用户输入 sdf1_login 而实际目录是 Sdf1_login 时自动匹配
+        if (!f.exists() && !hasWildcard(p)) {
+            File ci = matchCaseInsensitive(f);
+            if (ci != null) f = ci;
+        }
         return f;
     }
 
-    /** user.json（白名单配置）保护：该文件拒绝一切读取与写操作 */
+    private static boolean hasWildcard(String s) {
+        return s.indexOf('*') >= 0 || s.indexOf('?') >= 0;
+    }
+
+    /** 在父目录内大小写不敏感匹配名字（f 必须尚不存在） */
+    private File matchCaseInsensitive(File f) {
+        File parent = f.getParentFile();
+        if (parent == null || !parent.isDirectory()) return null;
+        String want = f.getName();
+        File[] kids = parent.listFiles();
+        if (kids == null) return null;
+        for (File k : kids) {
+            if (k.getName().equalsIgnoreCase(want)) {
+                try {
+                    return k.getCanonicalFile();
+                } catch (IOException e) {
+                    return k;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** glob 展开：* → .* ? → .（其余字符转义），matches 于目录内全部条目 */
+    private static List<File> expandGlob(File dir, String pattern) {
+        List<File> out = new ArrayList<>();
+        File[] kids = dir.listFiles();
+        if (kids == null || pattern.isEmpty()) return out;
+        StringBuilder rx = new StringBuilder();
+        for (char c : pattern.toCharArray()) {
+            if (c == '*') rx.append(".*");
+            else if (c == '?') rx.append('.');
+            else rx.append(Pattern.quote(String.valueOf(c)));
+        }
+        Matcher m = Pattern.compile(rx.toString()).matcher("");
+        for (File k : kids) {
+            if (m.reset(k.getName()).matches()) out.add(k);
+        }
+        out.sort(Comparator.comparing(File::getName));
+        return out;
+    }
+
+    /** 解析目标（可能含 glob）→ 文件列表；越界返回 null */
+    private List<File> resolveFiles(File cwd, String target) {
+        List<File> out = new ArrayList<>();
+        if (hasWildcard(target)) {
+            int idx = target.lastIndexOf('/');
+            String parentPart = idx > 0 ? target.substring(0, idx) : ".";
+            String pattern = idx > 0 ? target.substring(idx + 1) : target;
+            File parent = (parentPart.equals(".") || parentPart.isEmpty())
+                    ? cwd : resolve(cwd, parentPart);
+            if (parent == null) return null;
+            out.addAll(expandGlob(parent, pattern));
+            return out;
+        }
+        File f = resolve(cwd, target);
+        if (f == null) return null;
+        out.add(f);
+        return out;
+    }
+
+    /** user.json（白名单配置）保护：最小化信息透露——统一回"文件不存在"，不透露该文件存在 */
     private static String denyUserJson() {
-        return "§c[安全] user.json 是白名单配置，拒绝一切读写";
+        return "§c文件不存在";
     }
 
     private static boolean isUserJson(File f, File userJsonFile) {
@@ -307,9 +385,41 @@ public class LinuxShell {
             target = a;
             break;
         }
-        File dir = (target == null) ? cwd : resolve(cwd, target);
-        if (dir == null) return "§c路径越界：仅允许 /plugins 内操作";
-        if (!dir.isDirectory()) return "§c不是目录: " + toShellPath(dir);
+        // ★ ls / → 列出 /plugins 下所有内容（不再报越界）
+        File dir;
+        if (target == null) {
+            dir = cwd;
+        } else if (target.equals("/") || target.equals("/plugins") || target.equals(".")) {
+            dir = pluginsRoot;
+        } else {
+            List<File> resolved = resolveFiles(cwd, target);
+            if (resolved == null) return "§c路径越界：仅允许 /plugins 内操作";
+            if (!resolved.isEmpty()) {
+                // glob 命中：逐个输出（目录加 / 后缀或着色）
+                StringBuilder sb = new StringBuilder();
+                for (File f : resolved) {
+                    if (longFmt) {
+                        String perm = f.isDirectory() ? "drwxr-xr-x" : "-rw-r--r--";
+                        sb.append(perm).append(' ')
+                                .append(String.format("%8d", f.length())).append(' ')
+                                .append(fmtTime(f.lastModified())).append(' ')
+                                .append(f.getName()).append('\n');
+                    } else {
+                        sb.append(f.isDirectory() ? "§e" : "§f").append(f.getName())
+                                .append(f.isDirectory() ? "/" : "").append("  ");
+                    }
+                }
+                if (!longFmt && sb.length() > 0) sb.setLength(sb.length() - 2);
+                return sb.toString().trim();
+            }
+            // 无命中且不是目录 → 尝试当目录用（如 ls sdf1_login）
+            File f = resolve(cwd, target);
+            if (f == null) return "§c路径越界：仅允许 /plugins 内操作";
+            if (!f.isDirectory()) return "§c不是目录: " + target;
+            dir = f;
+        }
+        // ★ bash 目录（含白名单配置）→ 静默，不透露内容存在
+        if (isBashDir(dir)) return null;
         File[] files = dir.listFiles();
         if (files == null) return "§c无法读取目录";
         List<File> dirs = new ArrayList<>(), plain = new ArrayList<>();
@@ -322,33 +432,43 @@ public class LinuxShell {
         List<File> all = new ArrayList<>(dirs);
         all.addAll(plain);
         if (all.isEmpty()) return null;
-        SimpleDateFormat fmt = new SimpleDateFormat("MMM dd HH:mm", Locale.ENGLISH);
         StringBuilder sb = new StringBuilder();
         for (File f : all) {
             if (longFmt) {
                 String perm = f.isDirectory() ? "drwxr-xr-x" : "-rw-r--r--";
                 sb.append(perm).append(' ')
                         .append(String.format("%8d", f.length())).append(' ')
-                        .append(fmt.format(new Date(f.lastModified()))).append(' ')
+                        .append(fmtTime(f.lastModified())).append(' ')
                         .append(f.getName()).append('\n');
             } else {
-                sb.append(f.isDirectory() ? "§e" : "§f").append(f.getName()).append("  ");
+                sb.append(f.isDirectory() ? "§e" : "§f").append(f.getName())
+                        .append(f.isDirectory() ? "/" : "").append("  ");
             }
         }
         if (!longFmt && sb.length() > 0) sb.setLength(sb.length() - 2);
         return sb.toString().trim();
     }
 
+    private static String fmtTime(long millis) {
+        return new SimpleDateFormat("MMM dd HH:mm", Locale.ENGLISH).format(new Date(millis));
+    }
+
+    /** 是否 bash 目录（白名单配置所在）→ 列目录行为静默 */
+    private boolean isBashDir(File dir) {
+        return dir.equals(userJsonFile.getParentFile());
+    }
+
     private String cmdCd(File cwd, String sessionKey, List<String> args) {
         if (args.isEmpty()) {
             cwdSessions.put(sessionKey, pluginsRoot);
-            return null;
+            return "§f" + toShellPath(pluginsRoot);
         }
         File target = resolve(cwd, args.get(0));
         if (target == null) return "§c[安全] cd 被锁定在 /plugins 内，拒绝越界";
         if (!target.isDirectory()) return "§c不是目录: " + args.get(0);
         cwdSessions.put(sessionKey, target);
-        return null;
+        // ★ 原生 cd 成功也要回显新目录（不静默）
+        return "§f" + toShellPath(target);
     }
 
     private String cmdMkdir(File cwd, List<String> args) {
@@ -534,21 +654,83 @@ public class LinuxShell {
 
     private String cmdCat(File cwd, List<String> args) {
         if (args.isEmpty()) return "§c用法: cat <文件>";
-        File f = resolve(cwd, args.get(0));
-        if (f == null) return "§c路径越界: " + args.get(0);
-        if (isUserJson(f, userJsonFile)) return denyUserJson();
-        if (!f.exists()) return "§c不存在: " + args.get(0);
-        if (f.length() > 64 * 1024) return "§c文件过大(>64KB)，拒绝输出";
-        try {
-            byte[] data = Files.readAllBytes(f.toPath());
-            boolean binary = false;
-            for (byte b : data) {
-                if (b < 9 || (b > 13 && b < 32 && b != 27)) { binary = true; break; }
+        List<File> files = resolveFiles(cwd, args.get(0));
+        if (files == null) return "§c路径越界: " + args.get(0);
+        if (files.isEmpty()) return "§c文件不存在: " + args.get(0);
+        StringBuilder sb = new StringBuilder();
+        for (File f : files) {
+            // ★ user.json 保护：最小化信息透露——统一回"文件不存在"，不透露该文件存在
+            if (isUserJson(f, userJsonFile)) {
+                sb.append("§c文件不存在: ").append(args.get(0)).append('\n');
+                continue;
             }
-            if (binary) return "§c二进制文件，拒绝输出内容（可用 sha256 校验哈希）";
-            return new String(data);
-        } catch (IOException e) {
-            return "§c读取失败: " + e.getMessage();
+            if (!f.exists()) { sb.append("§c文件不存在: ").append(args.get(0)).append('\n'); continue; }
+            if (f.length() > 64 * 1024) { sb.append("§c文件过大(>64KB)，拒绝输出: ").append(f.getName()).append('\n'); continue; }
+            try {
+                byte[] data = Files.readAllBytes(f.toPath());
+                boolean binary = false;
+                for (byte b : data) {
+                    if (b < 9 || (b > 13 && b < 32 && b != 27)) { binary = true; break; }
+                }
+                if (binary) { sb.append("§c二进制文件，拒绝输出内容（可用 sha256 校验哈希）: ").append(f.getName()).append('\n'); continue; }
+                sb.append(new String(data));
+                sb.append('\n');
+            } catch (IOException e) {
+                sb.append("§c读取失败: ").append(f.getName()).append(' ').append(e.getMessage()).append('\n');
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    /** tail [-n 行数] <文件>：输出末尾 N 行（默认10），支持 glob */
+    private String cmdTail(File cwd, List<String> args) {
+        int n = 10;
+        List<String> paths = new ArrayList<>();
+        for (int i = 0; i < args.size(); i++) {
+            if (args.get(i).equals("-n") && i + 1 < args.size()) {
+                try {
+                    n = Integer.parseInt(args.get(++i));
+                } catch (NumberFormatException e) {
+                    return "§c无效行数: " + args.get(i);
+                }
+                continue;
+            }
+            if (args.get(i).startsWith("-")) continue;
+            paths.add(args.get(i));
+        }
+        if (paths.isEmpty()) return "§c用法: tail [-n 行数] <文件>";
+        List<File> files = resolveFiles(cwd, paths.get(0));
+        if (files == null) return "§c路径越界: " + paths.get(0);
+        if (files.isEmpty()) return "§c文件不存在: " + paths.get(0);
+        if (n < 0) n = 0;
+        StringBuilder sb = new StringBuilder();
+        for (File f : files) {
+            if (isUserJson(f, userJsonFile)) { sb.append("§c文件不存在: ").append(paths.get(0)).append('\n'); continue; }
+            try {
+                List<String> lines = Files.readAllLines(f.toPath());
+                int from = Math.max(0, lines.size() - n);
+                for (int i = from; i < lines.size(); i++) sb.append(lines.get(i)).append('\n');
+            } catch (IOException e) {
+                sb.append("§c读取失败: ").append(f.getName()).append('\n');
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    /** nslookup <域名>：DNS 解析 + 反向解析 */
+    private String cmdNslookup(List<String> args) {
+        if (args.isEmpty()) return "§c用法: nslookup <域名>";
+        String host = args.get(0);
+        try {
+            InetAddress addr = InetAddress.getByName(host);
+            String reverse = addr.getCanonicalHostName();
+            String line = "§f" + host + " → " + addr.getHostAddress();
+            if (!reverse.equals(host) && !reverse.equals(addr.getHostAddress())) {
+                line += "  §e反向解析: " + reverse;
+            }
+            return line;
+        } catch (UnknownHostException e) {
+            return "§c无法解析: " + host;
         }
     }
 

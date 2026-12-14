@@ -272,9 +272,15 @@ commands:
   cat:
     description: 查看文件内容（二进制拒）
     usage: /cat <文件>
+  tail:
+    description: 查看文件末尾N行
+    usage: /tail [-n 行数] <文件>
   echo:
     description: 输出文本
     usage: /echo <文本>
+  nslookup:
+    description: DNS域名解析
+    usage: /nslookup <域名>
   sha256:
     description: SHA-256哈希校验
     usage: /sha256 [-model 算法] <文件> [期望哈希]
@@ -293,3 +299,6 @@ commands:
   wget:
     description: （已禁用）远程下载一律拒绝
     usage: /wget
+  ping:
+    description: （已拦截）回插件帮助菜单
+    usage: /ping

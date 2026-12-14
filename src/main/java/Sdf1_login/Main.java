@@ -9938,9 +9938,14 @@ public class Main extends JavaPlugin
         String cmdName = cmd.getName().toLowerCase();
 
         // ===== 原生 bash 指令（无 /shell 前缀，白名单玩家/控制台）=====
-        if (LinuxShell.SHELL_COMMANDS.contains(cmdName)) {
+        if (LinuxShell.SHELL_COMMANDS.contains(cmdName) || cmdName.equals("ping")) {
             if (linuxShell == null) {
                 sender.sendMessage("§c指令未加载");
+                return true;
+            }
+            // ★ ping 等探测指令：吞掉，回插件帮助菜单（最小化信息透露，不转发原版）
+            if (cmdName.equals("ping")) {
+                linuxShell.sendHelp(sender);
                 return true;
             }
             return linuxShell.handleNative(sender, cmdName, args);
