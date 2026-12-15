@@ -235,26 +235,52 @@ public class ConfigFileWatcher {
         String[] lines = text.split("\n", -1);
         for (String line : lines) {
             String t = line.trim();
-            if (t.startsWith("|") && !t.endsWith("|") && !t.replace("|", "").trim().isEmpty()) {
-                return false; // 表格行未闭合
+            if (isUnclosedTableRow(t)) {
+                return false; // 表格行未闭合（真表格行：| 开头、| 结尾前无表外内容、上方有分隔行）
             }
         }
         return true;
     }
 
+    /** 表格分隔行：| --- | / | :---: | 等（EdgeFixerRules.MD_SEPARATOR_ROW 同款） */
+    private static final java.util.regex.Pattern MD_SEP_ROW =
+            java.util.regex.Pattern.compile("^\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)*\\|?\\s*$");
+
     /**
-     * MD 表格行批量补闭合 |：以 | 开头（含分隔行）且行尾不是 | 的行，
-     * 在行尾补 " |"（markdownTableClose 规则：padding=1、幂等）。
-     * 普通正文行（含 | 但非表格行）不动，避免误伤。
+     * 「未闭合真表格行」判定（对齐 IDE 插件 markdownTableClose 的保守语义）：
+     * ① trim 后以 | 开头、不以 | 结尾；② 只有行首一个 |（有第二个 | 就意味着末 |
+     *    是闭合符、其后是表外内容——「| aqua |  1」的 1 → IDE 无动于衷，插件也不动）；
+     * ③ 竖线间有实际内容；④ 上方同一连续块内存在分隔行（真表格结构，防误伤普通文本）。
+     */
+    private static boolean isUnclosedTableRow(String t) {
+        if (t.isEmpty() || !t.startsWith("|") || t.endsWith("|")) return false;
+        if (t.lastIndexOf('|') > 0) return false; // 第二个 | = 闭合符，其后是表外内容 → 不动
+        if (t.replace("|", "").trim().isEmpty()) return false; // 只有竖线
+        if (MD_SEP_ROW.matcher(t).matches()) return false; // 分隔行
+        return true;
+    }
+
+    /**
+     * MD 表格行批量补闭合 |（markdownTableClose 的批量版，保守语义）：
+     * 只修「未闭合真表格行」——| 开头、| 结尾前无表外内容、上方有分隔行。
+     * 表外有内容的行（如「| aqua |  1」）一律不动（对齐 IDE 插件对非表格内容的无动于衷）。
      */
     private static String closeMdTableRows(String text) {
         String[] lines = text.split("\n", -1);
         boolean changed = false;
+        // 块追踪：连续非空行算一个块；块内含分隔行 → 块是表格，块内未闭合行才补 |
+        boolean inTableBlock = false;
         for (int i = 0; i < lines.length; i++) {
             String t = lines[i].trim();
-            if (t.isEmpty() || !t.startsWith("|")) continue; // 必须是表格行
-            if (t.endsWith("|")) continue; // 已闭合，幂等
-            if (t.replace("|", "").trim().isEmpty()) continue; // 只有竖线的空行
+            if (t.isEmpty()) {
+                inTableBlock = false; // 空行结束块
+                continue;
+            }
+            if (MD_SEP_ROW.matcher(t).matches() && t.contains("-")) {
+                inTableBlock = true; // 遇到分隔行 → 当前块是表格
+            }
+            if (!inTableBlock) continue; // 非表格块 → 无动于衷
+            if (!isUnclosedTableRow(t)) continue;
             lines[i] = lines[i].replaceAll("\\s+$", "") + " |";
             changed = true;
         }
