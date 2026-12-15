@@ -67,6 +67,8 @@ public class LinuxShell {
     private final File userJsonFile;
     private final Set<String> whitelist = new HashSet<>();
     private final Map<String, File> cwdSessions = new ConcurrentHashMap<>();
+    /** 上个目录（cd - 用，原生 bash OLDPWD 行为） */
+    private final Map<String, File> prevDirSessions = new ConcurrentHashMap<>();
 
     public LinuxShell(Main plugin) {
         this.plugin = plugin;
@@ -274,6 +276,12 @@ public class LinuxShell {
 
     /** 解析路径：绝对路径(以/开头)基于服务器根，相对路径基于 cwd；返回 null 表示越界拒绝 */
     private File resolve(File base, String p) {
+        // ★ ~ 展开（回家 = shell 根 /plugins）
+        if (p.equals("~")) {
+            p = "/plugins";
+        } else if (p.startsWith("~/")) {
+            p = "/plugins/" + p.substring(2);
+        }
         File raw = p.startsWith("/") ? new File(serverRoot, p.substring(1)) : new File(base, p);
         File f;
         try {
@@ -450,9 +458,13 @@ public class LinuxShell {
             List<File> resolved = resolveFiles(cwd, target);
             if (resolved == null) return "§c路径越界：仅允许 /plugins 内操作";
             if (!resolved.isEmpty()) {
-                // glob 命中：逐个输出（目录加 / 后缀或着色）
+                // glob 命中：逐个输出（目录加 / 后缀或着色）；user.json 隐藏，不存在的不输出
                 StringBuilder sb = new StringBuilder();
+                boolean any = false;
                 for (File f : resolved) {
+                    if (isUserJson(f)) continue;  // ★ user.json 永不列出
+                    if (!f.exists()) continue;   // ★ 不存在的不输出
+                    any = true;
                     if (longFmt) {
                         String perm = f.isDirectory() ? "drwxr-xr-x" : "-rw-r--r--";
                         sb.append(perm).append(' ')
@@ -464,6 +476,7 @@ public class LinuxShell {
                                 .append(f.isDirectory() ? "/" : "").append("  ");
                     }
                 }
+                if (!any) return "§e不存在: " + target;
                 if (!longFmt && sb.length() > 0) sb.setLength(sb.length() - 2);
                 return sb.toString().trim();
             }
@@ -515,15 +528,31 @@ public class LinuxShell {
 
     private String cmdCd(File cwd, String sessionKey, List<String> args) {
         if (args.isEmpty()) {
-            cwdSessions.put(sessionKey, pluginsRoot);
-            return "§f" + toShellPath(pluginsRoot);
+            return "§f" + toShellPath(cdTo(sessionKey, pluginsRoot));
         }
-        File target = resolve(cwd, args.get(0));
+        String arg0 = args.get(0);
+        // ★ cd ~ / cd / → 回家（shell 根 /plugins）；cd - → 上个目录（原生 bash 行为）
+        if (arg0.equals("~") || arg0.equals("/") || arg0.equals("~/") || arg0.equals("~/*")) {
+            return "§f" + toShellPath(cdTo(sessionKey, pluginsRoot));
+        }
+        if (arg0.equals("-")) {
+            File prev = prevDirSessions.get(sessionKey);
+            if (prev == null) return "§cOLDPWD 未设置: 没有上个目录";
+            return "§f" + toShellPath(cdTo(sessionKey, prev));
+        }
+        File target = resolve(cwd, arg0);
         if (target == null) return "§c[安全] cd 被锁定在 /plugins 内，拒绝越界";
-        if (!target.isDirectory()) return "§c不是目录: " + args.get(0);
-        cwdSessions.put(sessionKey, target);
-        // ★ 原生 cd 成功也要回显新目录（不静默）
-        return "§f" + toShellPath(target);
+        if (!target.isDirectory()) return "§c不是目录: " + arg0;
+        return "§f" + toShellPath(cdTo(sessionKey, target));
+    }
+
+    /** 切换 cwd 并记录上个目录（cd - 用） */
+    private File cdTo(String sessionKey, File target) {
+        File old = cwdSessions.get(sessionKey);
+        if (old != null) prevDirSessions.put(sessionKey, old);
+        File t = target;
+        cwdSessions.put(sessionKey, t);
+        return t;
     }
 
     private String cmdMkdir(File cwd, List<String> args) {
@@ -663,9 +692,24 @@ public class LinuxShell {
         if (isUserJson(dst)) return denyUserJson();
         if (!src.exists()) return "§c源不存在: " + args.get(0);
         if (dst.isDirectory()) dst = new File(dst, src.getName());
+        if (src.equals(dst)) return "§e源与目标相同，无操作";
         try {
-            Files.move(src.toPath(), dst.toPath(),
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.move(src.toPath(), dst.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                // 跨设备/跨文件系统 → 回退 copy + delete
+                Files.copy(src.toPath(), dst.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                if (!src.delete()) {
+                    return "§a已复制到: " + args.get(1) + " §e（源删除失败，请手动删除: " + args.get(0) + "）";
+                }
+            }
+            // ★ 移动后验证：源必须消失，否则视为失败
+            if (src.exists()) {
+                Files.deleteIfExists(dst.toPath());
+                return "§c移动失败: 源文件仍存在";
+            }
             return "§a已移动: " + args.get(0) + " → " + args.get(1);
         } catch (IOException e) {
             return "§c移动失败: " + e.getMessage();
