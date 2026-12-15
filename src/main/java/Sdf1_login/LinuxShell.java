@@ -122,7 +122,7 @@ public class LinuxShell {
 
     public boolean handleNative(CommandSender sender, String cmdName, String[] args) {
         if (!isAllowed(sender)) {
-            // ★ 最小化信息透露：直接吞掉，返回插件自己的帮助菜单，不暴露权限存在
+            // ★ 最小化信息透露：回插件自己的帮助菜单（原版 unknown command 被插件压制直接接入）
             sendHelp(sender);
             return true;
         }
@@ -146,7 +146,7 @@ public class LinuxShell {
     /** /shell 复合入口（仍保留，支持 && 与 ;） */
     public boolean handle(CommandSender sender, String[] args) {
         if (!isAllowed(sender)) {
-            // ★ 最小化信息透露：直接吞掉，返回插件自己的帮助菜单
+            // ★ 最小化信息透露：回插件自己的帮助菜单，不泄露权限存在
             sendHelp(sender);
             return true;
         }
@@ -175,7 +175,7 @@ public class LinuxShell {
     }
 
     private String shellHelpText() {
-        return "§e可用指令（操作锁定在 /plugins 内）: "
+        return "§e可用指令: "
                 + "ls [-la] [路径] | pwd | cd <路径> | mkdir [-p] <目录> | rmdir <目录> | "
                 + "touch <文件> | rm [-rf] <目标> | mv <源> <目标> | cp <源> <目标> | "
                 + "cat <文件> | tail [-n 行数] <文件> | echo <文本> | nslookup <域名> | grep [-i] [-n] [-v] [-c] [-r] <模式> <文件> | "
