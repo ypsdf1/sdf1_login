@@ -35,7 +35,7 @@ import java.util.regex.Pattern;
  *   2. rm -rf /* → 无条件直接拒
  *   3. rm 任何 .jar（rm xxx.jar / rm -f *.jar / rm *.jar）→ 拒（毁服操作）
  *   4. rm /plugins 本身 → 拒
- *   5. curl / wget → 一律丢弃（远程文件下载请求全部拒绝）
+ *   5. curl → 正常发 http/https 请求返回响应；拒绝写入服务器文件（-o/-O/-T/--data-binary）；wget 拒（远程文件下载）
  *   6. kill 及相关 → 拒（不允许杀进程，避免误伤服务器）
  *   7. 复合指令：&&（Linux）与 ;（PowerShell 习惯）都支持，双引号/单引号内不拆
  *   8. bash/user.json（白名单配置）→ 拒绝一切读取
@@ -359,6 +359,73 @@ public class LinuxShell {
         return writeRedirect(cwd, redirectTarget, appendMode, result);
     }
 
+    /** curl：发 HTTP 请求到 URL 返回响应；拒绝写入服务器文件（-o/-O/-T/--data-binary） */
+    private String cmdCurl(File cwd, List<String> args, String pipedInput) {
+        String url = null;
+        boolean headOnly = false, silent = false, post = false;
+        String postData = null;
+        for (int i = 0; i < args.size(); i++) {
+            String a = args.get(i);
+            if (a.equals("-I") || a.equals("--head")) { headOnly = true; continue; }
+            if (a.equals("-s") || a.equals("--silent")) { silent = true; continue; }
+            if (a.equals("-X")) { post = true; continue; }
+            if (a.equals("-d") || a.equals("--data") || a.equals("--data-ascii") || a.equals("--data-raw")) {
+                post = true;
+                if (i + 1 < args.size()) postData = args.get(++i);
+                continue;
+            }
+            if (a.equals("-H") || a.equals("--header")) { if (i + 1 < args.size()) i++; continue; }
+            // ★ 拒绝写入服务器文件的选项（远程下载/上传）
+            if (a.equals("-o") || a.equals("--output") || a.equals("-O") || a.equals("--remote-name")
+                    || a.equals("-T") || a.equals("--upload-file") || a.equals("--data-binary")
+                    || a.equals("-w") || a.equals("--write-out")) {
+                return "§c[安全] curl 拒绝写入服务器文件（远程下载/上传）";
+            }
+            if (url == null && !a.startsWith("-")) { url = a; continue; }
+        }
+        if (url == null) return "§c用法: curl [-I] [-s] <URL>";
+        try {
+            java.net.URL u = new java.net.URL(url);
+            String proto = u.getProtocol().toLowerCase(Locale.ENGLISH);
+            if (!proto.equals("http") && !proto.equals("https")) {
+                return "§c[安全] curl 仅支持 http/https（拒绝 file/ftp 等协议）";
+            }
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) u.openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(15000);
+            conn.setRequestProperty("User-Agent", "Sdf1_login-bash/1.0");
+            if (post) {
+                conn.setRequestMethod("POST");
+                if (postData != null) {
+                    conn.setDoOutput(true);
+                    byte[] body = postData.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    conn.setFixedLengthStreamingMode(body.length);
+                    try (java.io.OutputStream os = conn.getOutputStream()) {
+                        os.write(body);
+                    }
+                }
+            } else if (!headOnly) {
+                conn.setRequestMethod("GET");
+            }
+            int code = conn.getResponseCode();
+            java.io.InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            StringBuilder body = new StringBuilder();
+            if (is != null && !headOnly) {
+                try (java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(is, java.nio.charset.StandardCharsets.UTF_8))) {
+                    String l;
+                    while ((l = br.readLine()) != null) body.append(l).append('\n');
+                }
+            }
+            if (!silent) {
+                return "§f" + code + " " + conn.getResponseMessage() + "\n" + body.toString().trim();
+            }
+            return body.toString().trim();
+        } catch (Exception e) {
+            return "§ccurl 失败: " + e.getMessage();
+        }
+    }
+
     /** 重定向写入：> 覆盖 / >> 追加；越界拒绝；二进制输出拒绝 */
     private String writeRedirect(File cwd, String target, boolean appendMode, String content) {
         List<File> files = resolveFiles(cwd, target);
@@ -410,9 +477,9 @@ public class LinuxShell {
                     cwdSessions.remove(sessionKey);
                     return null;
                 case "curl":
+                    return cmdCurl(cwd, rest, pipedInput);
                 case "wget":
-                    // ★ 最小化信息透露：不说明拒绝原因，统一回帮助菜单
-                    return shellHelpText();
+                    return "§c[安全] wget 拒绝（远程文件下载）";
                 case "kill":
                 case "pkill":
                 case "killall":
