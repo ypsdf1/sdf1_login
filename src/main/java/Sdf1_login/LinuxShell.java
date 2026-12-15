@@ -128,9 +128,16 @@ public class LinuxShell {
         }
         String sessionKey = (sender instanceof Player p) ? p.getName() : "console";
         File cwd = cwdSessions.computeIfAbsent(sessionKey, k -> pluginsRoot);
-        // 单条原生命令：不再支持复合（&& / ; 仅在 /shell 复合入口可用）
-        String msg = runOne(cwd, sessionKey, cmdName + " " + String.join(" ", args), sender);
-        if (msg != null && !msg.isEmpty()) sender.sendMessage(msg);
+        // ★ 复合指令同样支持（&& 与 ;）——把 args 拼回整行再拆
+        String line = cmdName + " " + String.join(" ", args);
+        List<String> segments = splitCompound(line);
+        StringBuilder out = new StringBuilder();
+        for (String seg : segments) {
+            if (seg.isEmpty()) continue;
+            String msg = runOne(cwd, sessionKey, seg, sender);
+            if (msg != null && !msg.isEmpty()) out.append(msg).append('\n');
+        }
+        if (out.length() > 0) sender.sendMessage(out.toString().trim());
         return true;
     }
 
@@ -229,6 +236,50 @@ public class LinuxShell {
 
     private String runOne(File cwd, String sessionKey, String seg, CommandSender sender) {
         List<String> t = tokenize(seg);
+        if (t.isEmpty()) return null;
+        // ★ 重定向解析：cmd > file（覆盖）/ cmd >> file（追加）
+        String redirectTarget = null;
+        boolean appendMode = false;
+        List<String> cleaned = new ArrayList<>();
+        for (int i = 0; i < t.size(); i++) {
+            String a = t.get(i);
+            if (a.equals(">") || a.equals(">>")) {
+                appendMode = a.equals(">>");
+                if (i + 1 < t.size()) redirectTarget = t.get(++i);
+                break;
+            }
+            cleaned.add(a);
+        }
+        if (cleaned.isEmpty()) return null;
+        String result = executeOne(cwd, sessionKey, cleaned, sender);
+        if (redirectTarget == null) return result;
+        // ★ 把命令输出写入目标文件
+        return writeRedirect(cwd, redirectTarget, appendMode, result);
+    }
+
+    /** 重定向写入：> 覆盖 / >> 追加；越界拒绝；二进制输出拒绝 */
+    private String writeRedirect(File cwd, String target, boolean appendMode, String content) {
+        List<File> files = resolveFiles(cwd, target);
+        if (files == null) return "§c路径越界: " + target;
+        if (files.isEmpty()) return "§c文件不存在: " + target;
+        File f = files.get(0);
+        if (isUserJson(f)) return denyUserJson();
+        try {
+            java.nio.file.Path path = f.toPath();
+            if (appendMode) {
+                java.nio.file.Files.write(path, (content == null ? "" : content).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            } else {
+                java.nio.file.Files.write(path, (content == null ? "" : content).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
+            }
+            return "§a已写入: " + target + (appendMode ? "（追加）" : "");
+        } catch (IOException e) {
+            return "§c写入失败: " + e.getMessage();
+        }
+    }
+
+    private String executeOne(File cwd, String sessionKey, List<String> t, CommandSender sender) {
         if (t.isEmpty()) return null;
         String cmd = t.get(0);
         List<String> rest = t.subList(1, t.size());
@@ -522,8 +573,16 @@ public class LinuxShell {
     }
 
     /** 是否 bash 目录（白名单配置所在）→ 列目录行为静默 */
+    /** bash 目录判定（结构匹配，防 Docker 路径归一化失配——同 isUserJson 三重逻辑） */
     private boolean isBashDir(File dir) {
-        return dir.equals(userJsonFile.getParentFile());
+        if (userJsonFile.getParentFile() != null && userJsonFile.getParentFile().equals(dir)) return true;
+        try {
+            if (userJsonFile.getParentFile().getCanonicalFile().equals(dir.getCanonicalFile())) return true;
+        } catch (IOException ignored) { }
+        File parent = dir.getParentFile();
+        return parent != null
+                && dir.getName().equals("bash")
+                && parent.equals(plugin.getDataFolder());
     }
 
     private String cmdCd(File cwd, String sessionKey, List<String> args) {
@@ -641,20 +700,24 @@ public class LinuxShell {
         }
         StringBuilder sb = new StringBuilder();
         for (String t : targets) {
-            File f = resolve(cwd, t);
-            if (f == null) { sb.append("§c路径越界: ").append(t).append('\n'); continue; }
-            if (isUserJson(f)) { sb.append(denyUserJson()).append('\n'); continue; }
-            if (f.equals(pluginsRoot)) { sb.append("§c[安全] 拒绝删除 /plugins 本身\n"); continue; }
-            if (f.equals(serverRoot)) { sb.append("§c[安全] 拒绝删除服务器根目录\n"); continue; }
-            if (!f.exists()) { sb.append("§e不存在: ").append(t).append('\n'); continue; }
-            if (f.isDirectory() && !hasR) { sb.append("§c目录需 -r: ").append(t).append('\n'); continue; }
-            // 递归删目录时，若目录内含 .jar 同样拒绝（毁服）
-            if (f.isDirectory() && hasR && containsJar(f)) {
-                sb.append("§c[安全] 目录内含 .jar 文件，拒绝递归删除: ").append(t).append('\n');
-                continue;
+            // ★ 通配符展开：rm *.txt → 删除全部匹配文件（不再只删字面量）
+            List<File> matched = resolveFiles(cwd, t);
+            if (matched == null) { sb.append("§c路径越界: ").append(t).append('\n'); continue; }
+            if (matched.isEmpty()) { sb.append("§e不存在: ").append(t).append('\n'); continue; }
+            for (File f : matched) {
+                if (isUserJson(f)) { sb.append(denyUserJson()).append('\n'); continue; }
+                if (f.equals(pluginsRoot)) { sb.append("§c[安全] 拒绝删除 /plugins 本身\n"); continue; }
+                if (f.equals(serverRoot)) { sb.append("§c[安全] 拒绝删除服务器根目录\n"); continue; }
+                if (!f.exists()) { sb.append("§e不存在: ").append(t).append('\n'); continue; }
+                if (f.isDirectory() && !hasR) { sb.append("§c目录需 -r: ").append(t).append('\n'); continue; }
+                // 递归删目录时，若目录内含 .jar 同样拒绝（毁服）
+                if (f.isDirectory() && hasR && containsJar(f)) {
+                    sb.append("§c[安全] 目录内含 .jar 文件，拒绝递归删除: ").append(t).append('\n');
+                    continue;
+                }
+                if (!deleteRecursive(f, hasR)) sb.append("§c删除失败: ").append(t).append('\n');
+                else sb.append("§a已删除: ").append(t).append('\n');
             }
-            if (!deleteRecursive(f, hasR)) sb.append("§c删除失败: ").append(t).append('\n');
-            else sb.append("§a已删除: ").append(t).append('\n');
         }
         return sb.toString().trim();
     }
@@ -697,21 +760,21 @@ public class LinuxShell {
             try {
                 Files.move(src.toPath(), dst.toPath(),
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
-                // 跨设备/跨文件系统 → 回退 copy + delete
+            } catch (Exception moveEx) {
+                // ★ 任何移动异常（跨设备/文件系统限制等）→ 回退 copy + delete
                 Files.copy(src.toPath(), dst.toPath(),
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 if (!src.delete()) {
                     return "§a已复制到: " + args.get(1) + " §e（源删除失败，请手动删除: " + args.get(0) + "）";
                 }
             }
-            // ★ 移动后验证：源必须消失，否则视为失败
+            // ★ 移动后验证：源必须消失，否则视为失败（删掉副本避免残留）
             if (src.exists()) {
                 Files.deleteIfExists(dst.toPath());
-                return "§c移动失败: 源文件仍存在";
+                return "§c移动失败: 源文件仍存在（已清理副本: " + args.get(1) + "）";
             }
             return "§a已移动: " + args.get(0) + " → " + args.get(1);
-        } catch (IOException e) {
+        } catch (Exception e) {
             return "§c移动失败: " + e.getMessage();
         }
     }
