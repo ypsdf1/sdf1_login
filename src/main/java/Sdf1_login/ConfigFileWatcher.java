@@ -109,35 +109,59 @@ public class ConfigFileWatcher {
                 .replace('\\', '/');
     }
 
-    /** 校验并修复单个文件：如实上报，绝不虚假「已修复」、绝不刷屏 */
+    /** 校验并修复单个文件：修语法 → 套格式 → 双 OK 才写回；如实上报，绝不虚假、绝不刷屏 */
     private void repairFile(File f, String rel, byte[] bytes) {
         String text = new String(bytes, StandardCharsets.UTF_8);
         boolean isJson = rel.toLowerCase().endsWith(".json");
+        // 第一步：修语法（括号配平/补逗号/删多余符号/清空行）
         String fixed;
         if (isJson) {
-            // JSON 配置：整篇视为一个区域，修到不动点
             fixed = EdgeFixerRules.convergeSaveText(text, true, false, true,
                     true, true, true, true, true, false, 2);
         } else {
-            // MD：只修内联 JSON 区域（fenced + 裸块），保留正文排版
             fixed = EdgeFixerRules.convergeSaveText(text, false, true, true,
                     true, true, true, true, true, false, 2);
-            // MD 表格行缺闭合 | 补上（markdownTableClose 的批量版）
             fixed = closeMdTableRows(fixed);
         }
 
         if (fixed.equals(text)) {
-            // 规则零编辑：文件要么本来就合法，要么是规则修不动的形态
+            // 规则零编辑：文件语法本来就合法（或规则修不动的形态）
             if (contentValid(fixed, isJson)) {
-                reportedUnfixable.remove(rel); // 已恢复正常，清除去重标记
-                return; // 合法 → 静默（不刷屏）
+                // ★ 合法也要套格式（用户定调：保存瞬间套一次格式+语法，双 OK 就过）
+                String formatted = applyPrettyPrint(fixed, isJson);
+                if (!formatted.equals(fixed) && contentValid(formatted, isJson)) {
+                    try {
+                        Files.write(f.toPath(), formatted.getBytes(StandardCharsets.UTF_8));
+                        fingerprints.put(rel, sha256(formatted.getBytes(StandardCharsets.UTF_8)));
+                        plugin.getLogger().info("ﾧa[配置格式] " + rel + " 已自动排版（语法合法，格式矫正）");
+                    } catch (Exception e) {
+                        plugin.getLogger().warning("ﾧa[配置格式] 写回失败 " + rel + ": " + e.getMessage());
+                    }
+                } else {
+                    reportedUnfixable.remove(rel); // 格式已齐或无法美化 → 静默
+                }
+                return;
             }
             reportUnfixable(rel, fpOf(fixed)); // 如实报：规则修不动（IDE 插件同规则同局限）
             return;
         }
 
-        // 规则产出了编辑：必须过真解析才算修好
+        // 第二步：语法修好了 → 套格式矫正（prettyPrintJson，IDE 插件同款）
         if (contentValid(fixed, isJson)) {
+            String formatted = applyPrettyPrint(fixed, isJson);
+            if (formatted != null && !formatted.equals(fixed) && contentValid(formatted, isJson)) {
+                // 格式矫正产出且仍合法 → 写回
+                try {
+                    Files.write(f.toPath(), formatted.getBytes(StandardCharsets.UTF_8));
+                    fingerprints.put(rel, sha256(formatted.getBytes(StandardCharsets.UTF_8)));
+                    reportedUnfixable.remove(rel);
+                    plugin.getLogger().info("ﾧa[配置自修复] " + rel + " 已自动修复并写回（语法+格式双校验通过）");
+                } catch (Exception e) {
+                    plugin.getLogger().warning("ﾧa[配置自修复] 写回失败 " + rel + ": " + e.getMessage());
+                }
+                return;
+            }
+            // 格式矫正跳过（原文档格式已齐或无法美化）→ 直接写回语法修复版
             try {
                 Files.write(f.toPath(), fixed.getBytes(StandardCharsets.UTF_8));
                 fingerprints.put(rel, sha256(fixed.getBytes(StandardCharsets.UTF_8)));
@@ -151,6 +175,22 @@ public class ConfigFileWatcher {
 
         // 编辑了但仍不合法：部分修复。不写回（保住原文），如实上报一次
         reportUnfixable(rel + "（部分修复仍未通过校验，未写回）", fpOf(fixed));
+    }
+
+    /**
+     * 格式矫正（IDE 插件 prettyPrintJson 同款）：JSON 整篇美化；
+     * MD 只美化内联 JSON 区域，正文排版不动。
+     * @return 美化后的文本；无法美化（无注释/垃圾括号/结构歧义整块跳过）返回原文本
+     */
+    private static String applyPrettyPrint(String text, boolean isJson) {
+        try {
+            List<EdgeFixerRules.JsonRegion> regions = isJson ? null : EdgeFixerRules.findJsonRegions(text, true);
+            List<EdgeFixerRules.TextEdit> edits = EdgeFixerRules.prettyPrintJson(text, regions, 2);
+            if (edits.isEmpty()) return text;
+            return EdgeFixerRules.applyTextEdits(text, edits);
+        } catch (Exception e) {
+            return text; // 美化失败不影响已修好的语法版
+        }
     }
 
     /** 无法修复/部分修复上报：按指纹去重，同形态只报一次，形态变化才再报 */

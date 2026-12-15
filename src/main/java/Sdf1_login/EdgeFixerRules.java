@@ -1086,7 +1086,8 @@ public final class EdgeFixerRules {
      * 仅在 removeExtra 开启时由 repairRegion 调用。
      */
     private static void normalizeChinesePunctuation(String text, Tok tok,
-                                                    List<TextEdit> edits) {
+                                                    List<TextEdit> edits,
+                                                    List<Tok> tokens, int idx) {
         // v1.8.0：中文闭方括号 】 直接替换符号；开方括号 【 需要区分是数组 [
         // 还是对象 { 的误写（v1.7.6），由 [ handler 按后续是否键值对决定
         if (tok.kind == ']' && tok.start < text.length()
@@ -1095,7 +1096,10 @@ public final class EdgeFixerRules {
         }
         if (tok.kind == ':' && tok.start < text.length()
                 && text.charAt(tok.start) == '：') {
-            edits.add(new TextEdit(tok.start, tok.end, ":"));
+            // v1.9.9：前面已有英文冒号（"键":：值）时中文冒号多余 → 删，避免 "::"
+            Tok prev = idx > 0 ? tokens.get(idx - 1) : null;
+            boolean dup = prev != null && prev.kind == ':';
+            edits.add(new TextEdit(tok.start, tok.end, dup ? "" : ":"));
         }
         if (tok.kind == 'v' && tok.start < text.length()
                 && text.charAt(tok.start) == '“') {
@@ -1123,15 +1127,57 @@ public final class EdgeFixerRules {
 
     /**
      * v1.8.5：对象里键值对后面的裸参数（"k": "v",1` 里的 1`）不是合法键。
-     * 带引号的值永不删；裸文本后面有冒号则是 JSON5 裸键，也不删。
+     * v1.10.1：带引号的字符串也可能是多余参数（"k": "v","3"）——
+     * 孤立地夹在逗号后（前后跳过逗号都找不到别的引号值）→ 悬空参数，删。
+     * 同质的引号串（"a","b"）不删——那是删了括号的数组元素，归 v1.7.4 (b) 分支还原。
      */
     private static boolean isBareJunkValue(String text, List<Tok> tokens, Tok tok, int idx) {
+        if (tok.kind != 'v') return false;
+        // 后面紧跟冒号 → 是下一个键（合法），不删
+        if (idx + 1 < tokens.size() && tokens.get(idx + 1).kind == ':') return false;
+        // 被 junk 括号包住的值（（1））由「删括号保留值」规则处理，不能删
+        if (idx > 0 && idx + 1 < tokens.size()
+                && tokens.get(idx - 1).kind == 'j' && tokens.get(idx + 1).kind == 'j') return false;
+        boolean quoted = tok.start < text.length()
+                && (text.charAt(tok.start) == '"' || text.charAt(tok.start) == '“');
+        if (!quoted) {
+            // 裸值：非引号开头的都是多余参数（JSON5 裸键后面有冒号，上面已排除）
+            return true;
+        }
+        // 引号值：必须夹在逗号后
+        if (!(idx > 0 && tokens.get(idx - 1).kind == ',')) return false;
+        // 向前跳过逗号找最近的 value
+        int back = idx - 2;
+        while (back >= 0 && tokens.get(back).kind == ',') back--;
+        if (back >= 0 && isQuotedValue(text, tokens.get(back))) return false;
+        // 向后跳过逗号找最近的 value；若是引号值但后面紧跟冒号 → 它是下一个键
+        int fwd = idx + 2;
+        while (fwd < tokens.size() && tokens.get(fwd).kind == ',') fwd++;
+        if (fwd < tokens.size() && isQuotedValue(text, tokens.get(fwd))
+                && !(fwd + 1 < tokens.size() && tokens.get(fwd + 1).kind == ':')) return false;
+        return true;
+    }
+
+    /** v1.10.1：token 是否是带引号的字符串值。 */
+    private static boolean isQuotedValue(String text, Tok tok) {
         return tok.kind == 'v' && tok.start < text.length()
-                && text.charAt(tok.start) != '"' && text.charAt(tok.start) != '“'
-                && !(idx + 1 < tokens.size() && tokens.get(idx + 1).kind == ':')
-                // 被 junk 括号包住的值（（1））由「删括号保留值」规则处理，不能删
-                && !(idx > 0 && idx + 1 < tokens.size()
-                    && tokens.get(idx - 1).kind == 'j' && tokens.get(idx + 1).kind == 'j');
+                && (text.charAt(tok.start) == '"' || text.charAt(tok.start) == '“');
+    }
+
+    /**
+     * v1.10.2：值位置的裸值不是合法 JSON 字面量（现场 "开关": true+123）→
+     * 修剪成合法形式。有合法前缀（true/false/null/数字）就保留前缀、删掉后面的
+     * 垃圾字符；连前缀都不合法（如 abc123）就按裸文本加英文双引号（不丢数据）。
+     * @return 修剪后的文本；无需修剪返回 null
+     */
+    private static String trimJunkLiteral(String raw) {
+        if (raw.matches("-?\\d+(\\.\\d+)?([eE][+-]?\\d+)?|true|false|null")) return null;
+        java.util.regex.Matcher kw = java.util.regex.Pattern.compile("^(true|false|null)").matcher(raw);
+        if (kw.find()) return kw.group(1);
+        java.util.regex.Matcher num = java.util.regex.Pattern
+                .compile("^-?\\d+(\\.\\d+)?([eE][+-]?\\d+)?").matcher(raw);
+        if (num.find() && num.group().length() < raw.length()) return num.group();
+        return "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
     /**
@@ -1230,7 +1276,7 @@ public final class EdgeFixerRules {
      * 序列里出现冒号（键值对）、或两个值紧挨着没逗号 → 都不是数组。
      * @return int[]{firstIdx, lastIdx, lastEnd, count, closeIdx}；判定失败返回 null
      */
-    private static int[] findBareValueSequence(List<Tok> tokens, int idx) {
+    private static int[] findBareValueSequence(String text, List<Tok> tokens, int idx) {
         int k = idx;
         while (k < tokens.size()
                 && (tokens.get(k).kind == ',' || tokens.get(k).kind == 'j')) k++;
@@ -1238,12 +1284,17 @@ public final class EdgeFixerRules {
         int lastIdx = k;
         int lastEnd = -1;
         int count = 0;
+        int quotedCount = 0;
         boolean expectValue = true;
         for (; k < tokens.size(); k++) {
             Tok t = tokens.get(k);
             if (t.kind == 'v') {
                 if (!expectValue) return null;
                 count++;
+                // v1.10.1：引号值与裸值混合（如 true,"2"）→ 是「合法键值 + 多余参数」，
+                // 不是删了括号的数组 → 不做数组还原。
+                if (t.start < text.length()
+                        && (text.charAt(t.start) == '"' || text.charAt(t.start) == '“')) quotedCount++;
                 lastIdx = k;
                 lastEnd = t.end;
                 expectValue = false;
@@ -1254,6 +1305,8 @@ public final class EdgeFixerRules {
             break;
         }
         if (count < 2) return null;
+        // v1.10.1：引号值与裸值混合 → 不是数组元素序列
+        if (quotedCount > 0 && quotedCount < count) return null;
         int closeIdx = -1;
         if (lastIdx + 1 < tokens.size() && tokens.get(lastIdx + 1).kind == ']') {
             closeIdx = lastIdx + 1;
@@ -1278,6 +1331,13 @@ public final class EdgeFixerRules {
      */
     private static int[] recoverBareQuotedArray(String text, List<Tok> tokens, int idx,
                                                 int from, int to) {
+        // v1.9.10：括号和逗号全删干净、元素挤在一行（"a" "b" "c"）→
+        // collectBareArrayTokens 遇紧挨 value 会 break（返回只含 1 个值），
+        // 用相邻引号收集兜底（要求序列后是「键+冒号」或闭合符）。
+        int[] adj = collectAdjacentQuotedValues(text, tokens, idx);
+        if (adj != null) {
+            return new int[]{adj[0], adj[1], adj[2], adj[3], -1, 1}; // hasTail=1 → 范围替换
+        }
         if (idx + 1 >= tokens.size() || tokens.get(idx + 1).kind != ',') return null;
         int[] cand = collectBareArrayTokens(tokens, idx, false);
         if (cand == null) return null;
@@ -1324,6 +1384,45 @@ public final class EdgeFixerRules {
         return seq != null && seq.length > 5 && seq[5] == 1;
     }
 
+    /** v1.9.9：当前冒号前一个 token 也是冒号（"键"::值）→ 多余，应删。 */
+    private static boolean isDuplicateColon(List<Tok> tokens, int idx) {
+        return idx > 0 && tokens.get(idx - 1).kind == ':';
+    }
+
+    /**
+     * v1.9.10：从 idx 起收集「相邻带引号字符串」——允许有逗号或无逗号分隔，
+     * 用于括号和逗号全删干净、元素挤在一行的现场（"a" "b" "c"）。
+     * @return int[]{firstIdx, lastIdx, lastEnd, count}；否则 null
+     */
+    private static int[] collectAdjacentQuotedValues(String text, List<Tok> tokens, int start) {
+        List<Integer> idxs = new ArrayList<>();
+        boolean sawComma = false;
+        int k = start;
+        for (; k < tokens.size(); k++) {
+            Tok t = tokens.get(k);
+            if (t.kind == ',') { sawComma = true; continue; } // 有逗号 → v1.9.7/1.9.8 走原路径
+            if (t.kind == 'v') {
+                if (t.end - t.start > 2 && t.start < text.length()
+                        && (text.charAt(t.start) == '"' || text.charAt(t.start) == '“')) {
+                    idxs.add(k);
+                } else {
+                    break;
+                }
+                continue;
+            }
+            // 冒号前刚收的 value 其实是「下一个键」，剔除它（"a" "b" "c" "x": 1）
+            if (t.kind == ':' && !idxs.isEmpty()) {
+                idxs.remove(idxs.size() - 1);
+            }
+            break;
+        }
+        if (sawComma) return null; // 有逗号 → 交给 collectBareArrayTokens（保留尾部裸值处理）
+        if (idxs.size() < 2) return null;
+        int lastIdx = idxs.get(idxs.size() - 1);
+        int firstIdx = idxs.get(0);
+        return new int[]{firstIdx, lastIdx, tokens.get(lastIdx).end, idxs.size()};
+    }
+
     /** 扫描一个 JSON 区域，只补不删；无法确定的位置一律不动。 */
     private static void repairRegion(String text, int from, int to, boolean commas,
                                      boolean brackets, boolean removeExtra,
@@ -1346,7 +1445,7 @@ public final class EdgeFixerRules {
 
         for (int idx = 0; idx < tokens.size(); idx++) {
             Tok tok = tokens.get(idx);
-            if (removeExtra) normalizeChinesePunctuation(text, tok, edits);
+            if (removeExtra) normalizeChinesePunctuation(text, tok, edits, tokens, idx);
             // 结构位置的非法括号：默认删除；但「值位置上、包裹逗号分隔多元素的 junk 括号对」
             // 是用户把数组 [] 误换成其它括号，应还原成 []（v1.7.2）。
             // 字符串内的同名字符由 tokenizer 的字符串分支吞掉，不受影响。
@@ -1598,7 +1697,7 @@ public final class EdgeFixerRules {
                     Tok closeTok = idx + 1 < tokens.size() ? tokens.get(idx + 1) : null;
                     boolean isEmpty = closeTok != null && closeTok.kind == '}';
                     int seqStart = isEmpty ? idx + 2 : idx + 1;
-                    int[] seq = findBareValueSequence(tokens, seqStart);
+                    int[] seq = findBareValueSequence(text, tokens, seqStart);
                     if (seq != null) {
                         int end = isEmpty ? closeTok.end : tok.end;
                         Tok after = seqStart < tokens.size() ? tokens.get(seqStart) : null;
@@ -1618,7 +1717,7 @@ public final class EdgeFixerRules {
 
                 // (b) 值位置直接是裸值串（开括号被删）：首值前补 [，末尾补 ]（已有 ] 则复用）
                 if (inValue && tok.kind == 'v') {
-                    int[] seq = findBareValueSequence(tokens, idx);
+                    int[] seq = findBareValueSequence(text, tokens, idx);
                     // v1.9.7：两边括号都被删干净时，序列末尾是「下一个键 + :」，
                     // findBareValueSequence 遇冒号无条件否 → 用具名兜底还原。
                     if (seq == null) {
@@ -1665,7 +1764,24 @@ public final class EdgeFixerRules {
                     // (c) v1.7.6：值位置直接是「键 + 冒号」→ 说明对象 { 被删了。
                     //     在键前补 { 并 push 对象帧；不 continue，当前 value 继续按
                     //     新帧的 keyOrEnd 被当成键消费。
+                    // v1.10.2：冒号后面是裸值（不是带引号的键）→ 是悬空冒号，
+                    //     用户多打了一段（"k": "v" :xxx），不补 { 、删掉冒号和参数。
                     if (idx + 1 < tokens.size() && tokens.get(idx + 1).kind == ':') {
+                        Tok afterColon = idx + 2 < tokens.size() ? tokens.get(idx + 2) : null;
+                        boolean colonIsDangling = afterColon != null && afterColon.kind == 'v'
+                                && text.charAt(afterColon.start) != '"'
+                                && text.charAt(afterColon.start) != '“'
+                                && !(idx + 3 < tokens.size() && tokens.get(idx + 3).kind == ':');
+                        if (colonIsDangling) {
+                            edits.add(new TextEdit(tokens.get(idx + 1).start, afterColon.end, ""));
+                            idx = idx + 2;
+                            parent.state = "commaOrEnd";
+                            parent.lastValueEnd = tok.end;
+                            parent.hadRealValue = true;
+                            lastTokEnd = tok.end;
+                            lastTokKind = '}';
+                            continue;
+                        }
                         insertEdit(edits, tok.start, "{", from, to);
                         Frame f = new Frame('{');
                         f.state = "keyOrEnd";
@@ -1705,6 +1821,28 @@ public final class EdgeFixerRules {
                 continue;
             }
             if (tok.kind == ':') {
+                // v1.9.9：连续冒号（"键"::值）→ 删掉多余的（用户写 "键":：值 被旧版替换成 ::）
+                if (removeExtra && isDuplicateColon(tokens, idx)) {
+                    edits.add(new TextEdit(tok.start, tok.end, ""));
+                    continue;
+                }
+                // v1.10.2：悬空冒号——冒号前面不是键（是逗号 / 开括号），
+                // 冒号后面是裸参数（"k": "v", :xxx）→ 冒号和参数一起删。
+                if (removeExtra) {
+                    Tok after = idx + 1 < tokens.size() ? tokens.get(idx + 1) : null;
+                    Tok prev = idx > 0 ? tokens.get(idx - 1) : null;
+                    boolean prevIsKey = prev != null && prev.kind == 'v';
+                    boolean paramIsBare = after != null && after.kind == 'v'
+                            && text.charAt(after.start) != '"' && text.charAt(after.start) != '“'
+                            && !(idx + 2 < tokens.size() && tokens.get(idx + 2).kind == ':');
+                    if (!prevIsKey && paramIsBare) {
+                        edits.add(new TextEdit(tok.start, after.end, ""));
+                        idx = idx + 1;
+                        Frame top0 = stack.isEmpty() ? null : stack.get(stack.size() - 1);
+                        if (top0 != null && top0.type == '{') top0.state = "commaOrEnd";
+                        continue;
+                    }
+                }
                 Frame top = stack.isEmpty() ? null : stack.get(stack.size() - 1);
                 if (top != null && top.type == '{') top.state = "value";
                 continue;
@@ -1778,6 +1916,17 @@ public final class EdgeFixerRules {
                     top.state = "colon";
                     top.keyStart = tok.start;
                 } else if ("value".equals(top.state)) {
+                    // v1.10.2：值位置的裸值带垃圾字符（"开关": true+123）→ 修剪成合法字面量
+                    if (removeExtra && tok.kind == 'v' && text.charAt(tok.start) != '"'
+                            && text.charAt(tok.start) != '“') {
+                        String raw = text.substring(tok.start, tok.end);
+                        String trimmed = trimJunkLiteral(raw);
+                        if (trimmed != null && !trimmed.equals(raw)) {
+                            edits.add(new TextEdit(tok.start, tok.end, trimmed));
+                            top.lastValueEnd = tok.start + trimmed.length();
+                            continue;
+                        }
+                    }
                     // "key": "" 是合法 JSON 值 → 保留（v1.7.0 收窄）
                     top.state = "commaOrEnd";
                     top.lastValueEnd = tok.end;
