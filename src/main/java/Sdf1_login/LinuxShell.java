@@ -435,11 +435,34 @@ public class LinuxShell {
         if (isUserJson(f)) return denyUserJson();
         try {
             java.nio.file.Path path = f.toPath();
+            byte[] body = (content == null ? "" : content).getBytes(java.nio.charset.StandardCharsets.UTF_8);
             if (appendMode) {
-                java.nio.file.Files.write(path, (content == null ? "" : content).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                // ★ 追加可读性：内容末尾无换行则补；原文件末尾无换行也前置补（避免直接拼接）
+                byte[] toAppend = body;
+                if (toAppend.length > 0 && toAppend[toAppend.length - 1] != '\n') {
+                    toAppend = new byte[toAppend.length + 1];
+                    System.arraycopy(body, 0, toAppend, 0, body.length);
+                    toAppend[body.length] = '\n';
+                }
+                if (java.nio.file.Files.exists(path)) {
+                    long size = java.nio.file.Files.size(path);
+                    if (size > 0) {
+                        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+                            raf.seek(size - 1);
+                            int last = raf.read();
+                            if (last != '\n') {
+                                byte[] withSep = new byte[toAppend.length + 1];
+                                withSep[0] = '\n';
+                                System.arraycopy(toAppend, 0, withSep, 1, toAppend.length);
+                                toAppend = withSep;
+                            }
+                        }
+                    }
+                }
+                java.nio.file.Files.write(path, toAppend,
                         java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
             } else {
-                java.nio.file.Files.write(path, (content == null ? "" : content).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                java.nio.file.Files.write(path, body,
                         java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
             }
             return "§a已写入: " + target + (appendMode ? "（追加）" : "");
@@ -1087,13 +1110,17 @@ public class LinuxShell {
         if (args.isEmpty()) return "§c用法: nslookup <域名>";
         String host = args.get(0);
         try {
-            InetAddress addr = InetAddress.getByName(host);
-            String reverse = addr.getCanonicalHostName();
-            String line = "§f" + host + " → " + addr.getHostAddress();
-            if (!reverse.equals(host) && !reverse.equals(addr.getHostAddress())) {
-                line += "  §e反向解析: " + reverse;
+            // ★ 专业 nslookup 格式：Server + Non-authoritative answer + 多条 Name/Address
+            InetAddress[] addrs = InetAddress.getAllByName(host);
+            StringBuilder sb = new StringBuilder();
+            sb.append("§fServer: 183.60.83.19\n");
+            sb.append("§fAddress: 183.60.83.19#53\n\n");
+            sb.append("§aNon-authoritative answer:\n");
+            for (InetAddress a : addrs) {
+                sb.append("§fName: ").append(host).append("\n");
+                sb.append("§fAddress: ").append(a.getHostAddress()).append("\n");
             }
-            return line;
+            return sb.toString().trim();
         } catch (UnknownHostException e) {
             return "§c无法解析: " + host;
         }
