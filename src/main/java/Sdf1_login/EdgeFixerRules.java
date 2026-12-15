@@ -1261,6 +1261,69 @@ public final class EdgeFixerRules {
         return new int[]{firstIdx, lastIdx, lastEnd, count, closeIdx};
     }
 
+    /**
+     * v1.9.7/1.9.8：两边括号都被删干净的值串兜底还原成数组。
+     *
+     * 现场一 models.json：键后是「"值1","值2",..., "下一个键": ...」；
+     * 现场二 供应商.json：键后是「"值1","值2",..., "值N" aa }」尾部带裸文本。
+     * findBareValueSequence 遇冒号无条件否，collectBareArrayTokens 回退末尾的
+     * 「下一个键」并在无逗号裸值处 break。需额外确认序列里有至少两个「非空」
+     * 带引号字符串——否则 `"驳回": "已驳回",1`（v1.8.5 裸参数）、
+     * `"默认使用": "", "" ""`（合法空串）都会被误判。
+     *
+     * v1.9.8：尾部紧跟的裸文本（如 aa）收进数组、加英文双引号+逗号规范化，
+     * 内容一字不丢（用户明令：符合数组格式的裸值一律加引号+逗号，最安全）。
+     *
+     * @return int[]{firstIdx, lastIdx, lastEnd, count, closeIdx(-1), hasTail(1/0)}；否则 null
+     */
+    private static int[] recoverBareQuotedArray(String text, List<Tok> tokens, int idx,
+                                                int from, int to) {
+        if (idx + 1 >= tokens.size() || tokens.get(idx + 1).kind != ',') return null;
+        int[] cand = collectBareArrayTokens(tokens, idx, false);
+        if (cand == null) return null;
+        int firstIdx = cand[0];
+        int lastIdx = cand[1];
+        int count = 0;
+        int quoted = 0;
+        for (int k = firstIdx; k <= lastIdx; k++) {
+            Tok kt = tokens.get(k);
+            if (kt.kind == 'v') {
+                count++;
+                // 空字符串 "" 是合法值，不能作为「这是数组」的证据
+                if (kt.end - kt.start > 2 && kt.start < text.length()
+                        && (text.charAt(kt.start) == '"' || text.charAt(kt.start) == '“')) quoted++;
+            }
+        }
+        if (count < 2 || quoted < 2) return null;
+        // v1.9.8：尾部裸文本（无引号、紧跟末值、无逗号）收进数组
+        int lastEnd = cand[2];
+        int hasTail = 0;
+        while (lastIdx + 1 < tokens.size()) {
+            Tok tail = tokens.get(lastIdx + 1);
+            if (tail.kind != 'v' || tail.start >= text.length()
+                    || text.charAt(tail.start) == '"' || text.charAt(tail.start) == '“') break;
+            lastIdx++;
+            lastEnd = tail.end;
+            count++;
+            hasTail = 1;
+        }
+        // 尾部是「, 键 :」也合法（v1.9.7 现场）；否则必须收进了裸文本
+        if (hasTail == 0) {
+            if (lastIdx + 3 >= tokens.size()) return null;
+            Tok after = tokens.get(lastIdx + 1);
+            Tok nextKey = tokens.get(lastIdx + 2);
+            Tok colon = tokens.get(lastIdx + 3);
+            if (after.kind != ',' || nextKey.kind != 'v' || colon.kind != ':') return null;
+        }
+        // seq[4] 保持 closeIdx 语义（与 findBareValueSequence 一致），seq[5] 是 hasTail
+        return new int[]{firstIdx, lastIdx, lastEnd, count, -1, hasTail};
+    }
+
+    /** v1.9.8：兜底序列是否带尾部裸文本（需范围替换重生成规范数组）。 */
+    private static boolean hasBareTail(int[] seq) {
+        return seq != null && seq.length > 5 && seq[5] == 1;
+    }
+
     /** 扫描一个 JSON 区域，只补不删；无法确定的位置一律不动。 */
     private static void repairRegion(String text, int from, int to, boolean commas,
                                      boolean brackets, boolean removeExtra,
@@ -1556,7 +1619,37 @@ public final class EdgeFixerRules {
                 // (b) 值位置直接是裸值串（开括号被删）：首值前补 [，末尾补 ]（已有 ] 则复用）
                 if (inValue && tok.kind == 'v') {
                     int[] seq = findBareValueSequence(tokens, idx);
+                    // v1.9.7：两边括号都被删干净时，序列末尾是「下一个键 + :」，
+                    // findBareValueSequence 遇冒号无条件否 → 用具名兜底还原。
+                    if (seq == null) {
+                        seq = recoverBareQuotedArray(text, tokens, idx, from, to);
+                    }
                     if (seq != null) {
+                        boolean hasTail = hasBareTail(seq);
+                        if (hasTail) {
+                            // v1.9.8：尾部有裸文本 → 范围替换重生成规范数组。
+                            // 裸值经 quoteBareValue 补英文双引号、逐元素补逗号，内容一字不丢。
+                            StringBuilder norm = new StringBuilder("[");
+                            for (int k = seq[0]; k <= seq[1]; k++) {
+                                Tok kt = tokens.get(k);
+                                if (kt.kind == 'v') {
+                                    if (k > seq[0]) norm.append(',');
+                                    norm.append(quoteBareValue(
+                                            stripChineseQuotes(text.substring(kt.start, kt.end))));
+                                }
+                            }
+                            norm.append(']');
+                            int start = tokens.get(seq[0]).start;
+                            edits.add(new TextEdit(start, seq[2], norm.toString()));
+                            int arrayEnd = start + norm.length();
+                            parent.state = "commaOrEnd";
+                            parent.lastValueEnd = arrayEnd;
+                            parent.hadRealValue = true;
+                            lastTokEnd = arrayEnd;
+                            lastTokKind = ']';
+                            idx = seq[1];
+                            continue;
+                        }
                         insertEdit(edits, tokens.get(seq[0]).start, "[", from, to);
                         if (seq[4] < 0) insertEdit(edits, seq[2], "]", from, to);
                         int arrayEnd = seq[4] >= 0 ? tokens.get(seq[4]).end : seq[2] + 1;

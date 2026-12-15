@@ -350,63 +350,72 @@ public class LinuxShell {
         stages.add(cur);
         String pipedInput = null;
         String result = null;
-        for (List<String> stage : stages) {
+        boolean asyncRedirectHandled = false; // curl 异步模式自行写文件，runOne 不再写
+        for (int si = 0; si < stages.size(); si++) {
+            List<String> stage = stages.get(si);
             List<String> st = stage;
             while (!st.isEmpty() && st.get(0).isEmpty()) st = st.subList(1, st.size());
             if (st.isEmpty()) continue;
-            result = executeOne(cwd, sessionKey, st, sender, pipedInput, redirectTarget);
+            // ★ 管道链中（输出要喂给后一 stage）或接收管道输入 → 必须同步；其余 curl 走异步不卡主线程
+            boolean chained = pipedInput != null || si < stages.size() - 1;
+            result = executeOne(cwd, sessionKey, st, sender, pipedInput, redirectTarget, chained, appendMode);
+            if (result == null && st.get(0).equals("curl") && !chained && redirectTarget != null) {
+                asyncRedirectHandled = true; // 异步 curl 已自行处理重定向写文件
+            }
             if (result == null) result = "";
             pipedInput = result;
         }
-        if (redirectTarget == null) return result;
+        if (redirectTarget == null || asyncRedirectHandled) return result;
         // ★ 把命令输出写入目标文件
         return writeRedirect(cwd, redirectTarget, appendMode, result);
     }
 
-    /** curl：发 HTTP 请求到 URL 返回文本响应；二进制/可执行内容直接拒绝（插件 curl 不写文件、无版本号） */
-    private String cmdCurl(File cwd, List<String> args, String pipedInput) {
-        String url = null;
-        boolean headOnly = false, silent = false, showError = false, include = false;
-        boolean followRedirects = false, failSilent = false, insecure = false, asGet = false;
-        boolean compressed = false, retrySet = false;
-        String postData = null, user = null, userAgent = null, referer = null, cookie = null;
-        String requestMethod = null, range = null, writeOut = null, connectTimeout = null;
-        List<String> headers = new ArrayList<>();
-        int maxTime = 0, retry = 0;
+    /** curl 参数上下文（异步任务捕获用） */
+    private static final class CurlCtx {
+        String url; String postData, user, userAgent, referer, cookie, requestMethod, range, writeOut, connectTimeout;
+        boolean headOnly, silent, include, followRedirects, failSilent, insecure, asGet, compressed, retrySet;
+        int maxTime, retry;
+        final List<String> headers = new ArrayList<>();
+    }
+
+    /** curl：发 HTTP 请求；非管道场景走异步（绝不卡主线程）；二进制内容直接拒绝（插件 curl 不写文件、无版本号） */
+    private String cmdCurl(File cwd, String sessionKey, List<String> args, CommandSender sender,
+                           String pipedInput, String redirectTarget, boolean appendMode, boolean chained) {
+        CurlCtx ctx = new CurlCtx();
         for (int i = 0; i < args.size(); i++) {
             String a = args.get(i);
-            if (a.equals("-I") || a.equals("--head")) { headOnly = true; continue; }
-            if (a.equals("-s") || a.equals("--silent")) { silent = true; continue; }
-            if (a.equals("-S") || a.equals("--show-error")) { showError = true; continue; }
-            if (a.equals("-i") || a.equals("--include")) { include = true; continue; }
-            if (a.equals("-L") || a.equals("--location")) { followRedirects = true; continue; }
-            if (a.equals("-f") || a.equals("--fail")) { failSilent = true; continue; }
-            if (a.equals("-k") || a.equals("--insecure")) { insecure = true; continue; }
-            if (a.equals("-G") || a.equals("--get")) { asGet = true; continue; }
-            if (a.equals("--compressed")) { compressed = true; continue; }
+            if (a.equals("-I") || a.equals("--head")) { ctx.headOnly = true; continue; }
+            if (a.equals("-s") || a.equals("--silent")) { ctx.silent = true; continue; }
+            if (a.equals("-S") || a.equals("--show-error")) { continue; }
+            if (a.equals("-i") || a.equals("--include")) { ctx.include = true; continue; }
+            if (a.equals("-L") || a.equals("--location")) { ctx.followRedirects = true; continue; }
+            if (a.equals("-f") || a.equals("--fail")) { ctx.failSilent = true; continue; }
+            if (a.equals("-k") || a.equals("--insecure")) { ctx.insecure = true; continue; }
+            if (a.equals("-G") || a.equals("--get")) { ctx.asGet = true; continue; }
+            if (a.equals("--compressed")) { ctx.compressed = true; continue; }
             if (a.equals("-X")) {
-                if (i + 1 < args.size()) requestMethod = args.get(++i);
+                if (i + 1 < args.size()) ctx.requestMethod = args.get(++i);
                 continue;
             }
             if (a.equals("-A") || a.equals("--user-agent")) {
-                if (i + 1 < args.size()) userAgent = args.get(++i);
+                if (i + 1 < args.size()) ctx.userAgent = args.get(++i);
                 continue;
             }
             if (a.equals("-u") || a.equals("--user")) {
-                if (i + 1 < args.size()) user = args.get(++i);
+                if (i + 1 < args.size()) ctx.user = args.get(++i);
                 continue;
             }
             if (a.equals("-e") || a.equals("--referer")) {
-                if (i + 1 < args.size()) referer = args.get(++i);
+                if (i + 1 < args.size()) ctx.referer = args.get(++i);
                 continue;
             }
             if (a.equals("-b") || a.equals("--cookie")) {
-                if (i + 1 < args.size()) cookie = args.get(++i);
+                if (i + 1 < args.size()) ctx.cookie = args.get(++i);
                 continue;
             }
             if (a.equals("-d") || a.equals("--data") || a.equals("--data-ascii")
                     || a.equals("--data-raw") || a.equals("--data-binary")) {
-                if (i + 1 < args.size()) postData = args.get(++i);
+                if (i + 1 < args.size()) ctx.postData = args.get(++i);
                 continue;
             }
             if (a.equals("--data-urlencode")) {
@@ -416,41 +425,41 @@ public class LinuxShell {
                     int eq = v.indexOf('=');
                     String name = eq > 0 ? v.substring(0, eq + 1) : "";
                     String content = eq > 0 ? v.substring(eq + 1) : v;
-                    postData = (postData == null ? "" : postData + "&")
+                    ctx.postData = (ctx.postData == null ? "" : ctx.postData + "&")
                             + name + java.net.URLEncoder.encode(content, java.nio.charset.StandardCharsets.UTF_8);
                 }
                 continue;
             }
             if (a.equals("-F") || a.equals("--form")) {
                 // multipart 表单：累积，最后合成 multipart body
-                if (i + 1 < args.size()) postData = (postData == null ? "" : postData + "&")
+                if (i + 1 < args.size()) ctx.postData = (ctx.postData == null ? "" : ctx.postData + "&")
                         + "@@multipart@@" + args.get(++i);
                 continue;
             }
             if (a.equals("-m") || a.equals("--max-time")) {
-                if (i + 1 < args.size()) maxTime = parseIntSafe(args.get(++i));
+                if (i + 1 < args.size()) ctx.maxTime = parseIntSafe(args.get(++i));
                 continue;
             }
             if (a.equals("--connect-timeout")) {
-                if (i + 1 < args.size()) connectTimeout = args.get(++i);
+                if (i + 1 < args.size()) ctx.connectTimeout = args.get(++i);
                 continue;
             }
             if (a.equals("--retry")) {
-                if (i + 1 < args.size()) retry = parseIntSafe(args.get(++i));
-                retrySet = true;
+                if (i + 1 < args.size()) ctx.retry = parseIntSafe(args.get(++i));
+                ctx.retrySet = true;
                 continue;
             }
             if (a.equals("-r") || a.equals("--range")) {
-                if (i + 1 < args.size()) range = args.get(++i);
+                if (i + 1 < args.size()) ctx.range = args.get(++i);
                 continue;
             }
             if (a.equals("-w") || a.equals("--write-out")) {
                 // 写 stdout（不落盘，安全）
-                if (i + 1 < args.size()) writeOut = args.get(++i);
+                if (i + 1 < args.size()) ctx.writeOut = args.get(++i);
                 continue;
             }
             if (a.equals("-H") || a.equals("--header")) {
-                if (i + 1 < args.size()) headers.add(args.get(++i));
+                if (i + 1 < args.size()) ctx.headers.add(args.get(++i));
                 continue;
             }
             if (a.equals("-4") || a.equals("-6") || a.equals("-0") || a.equals("--http1.0")
@@ -469,9 +478,43 @@ public class LinuxShell {
             if (a.equals("-v") || a.equals("--verbose") || a.equals("-V") || a.equals("--version")) {
                 return "§c[安全] 插件 curl 无版本号/调试输出：-v/-V 均不可用";
             }
-            if (url == null && !a.startsWith("-")) { url = a; continue; }
+            if (ctx.url == null && !a.startsWith("-")) { ctx.url = a; continue; }
         }
-        if (url == null) return "§c用法: curl [-I] [-s] [-i] [-L] [-f] [-k] [-u 用户] [-H 头] [-d 数据] [-X 方法] <URL>";
+        if (ctx.url == null) return "§c用法: curl [-I] [-s] [-i] [-L] [-f] [-k] [-u 用户] [-H 头] [-d 数据] [-X 方法] <URL>";
+        // ★ 异步：输出直接给 sender 或写文件（不回管道）→ 后台线程执行 HTTP，绝不阻塞主线程
+        if (!chained && pipedInput == null) {
+            final File fCwd = cwd;
+            final String fRedirect = redirectTarget;
+            final boolean fAppend = appendMode;
+            plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+                try {
+                    String r = doCurlRequest(ctx);
+                    if (fRedirect != null) {
+                        String w = writeRedirect(fCwd, fRedirect, fAppend, r);
+                        if (w != null) sender.sendMessage(w);
+                    } else if (r != null && !r.trim().isEmpty()) {
+                        sender.sendMessage(r);
+                    }
+                } catch (Exception e) {
+                    sender.sendMessage("§ccurl 失败: " + e.getMessage());
+                }
+            });
+            return null;
+        }
+        return doCurlRequest(ctx);
+    }
+
+    /** curl HTTP 执行体（同步/异步共用）：返回要展示给用户的文本 */
+    private String doCurlRequest(CurlCtx c) {
+        String url = c.url;
+        List<String> headers = c.headers;
+        String postData = c.postData, user = c.user, userAgent = c.userAgent, referer = c.referer, cookie = c.cookie;
+        String requestMethod = c.requestMethod, range = c.range, writeOut = c.writeOut, connectTimeout = c.connectTimeout;
+        boolean headOnly = c.headOnly, silent = c.silent, include = c.include;
+        boolean followRedirects = c.followRedirects, failSilent = c.failSilent, insecure = c.insecure;
+        boolean asGet = c.asGet, compressed = c.compressed;
+        int maxTime = c.maxTime, retry = c.retry;
+        boolean retrySet = c.retrySet;
         try {
             java.net.URL u = new java.net.URL(url);
             String proto = u.getProtocol().toLowerCase(Locale.ENGLISH);
@@ -500,8 +543,8 @@ public class LinuxShell {
             for (int attempt = 0; attempt < attempts; attempt++) {
                 try {
                     java.net.HttpURLConnection conn = openCurlConnection(u, insecure);
-                    conn.setConnectTimeout(connectTimeout != null ? parseIntSafe(connectTimeout) * 1000 : 8000);
-                    conn.setReadTimeout(maxTime > 0 ? maxTime * 1000 : 15000);
+                    conn.setConnectTimeout(connectTimeout != null ? parseIntSafe(connectTimeout) * 1000 : 5000);
+                    conn.setReadTimeout(maxTime > 0 ? maxTime * 1000 : 10000);
                     conn.setInstanceFollowRedirects(false); // -L 手动跟随
                     conn.setRequestProperty("User-Agent", userAgent != null ? userAgent : "Sdf1_login-bash/1.0");
                     for (String h : headers) {
@@ -775,7 +818,8 @@ public class LinuxShell {
         }
     }
 
-    private String executeOne(File cwd, String sessionKey, List<String> t, CommandSender sender, String pipedInput, String redirectTarget) {
+    private String executeOne(File cwd, String sessionKey, List<String> t, CommandSender sender,
+                              String pipedInput, String redirectTarget, boolean chained, boolean appendMode) {
         if (t.isEmpty()) return null;
         String cmd = t.get(0);
         List<String> rest = t.subList(1, t.size());
@@ -804,7 +848,7 @@ public class LinuxShell {
                     cwdSessions.remove(sessionKey);
                     return null;
                 case "curl":
-                    return cmdCurl(cwd, rest, pipedInput);
+                    return cmdCurl(cwd, sessionKey, rest, sender, pipedInput, redirectTarget, appendMode, chained);
                 case "wget":
                     return "§c[安全] wget 拒绝（远程文件下载）";
                 case "kill":

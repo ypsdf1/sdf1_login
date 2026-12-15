@@ -1,6 +1,6 @@
 package Sdf1_login;
 
-import org.bukkit.Server;
+import com.google.gson.JsonParser;
 import org.bukkit.scheduler.BukkitRunnable;
 
 import java.io.File;
@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -25,6 +26,8 @@ public class ConfigFileWatcher {
     private final Main plugin;
     /** 相对 dataFolder 的路径 → 内容指纹 */
     private final Map<String, String> fingerprints = new HashMap<>();
+    /** 无法修复/部分修复按指纹去重：rel → 上次上报时的指纹（形态变化才再报） */
+    private final Map<String, String> reportedUnfixable = new HashMap<>();
     private boolean armed = false;
 
     public ConfigFileWatcher(Main plugin) {
@@ -91,6 +94,7 @@ public class ConfigFileWatcher {
             if (prev == null) {
                 // 新文件：只记录
                 fingerprints.put(rel, fp);
+                reportedUnfixable.remove(rel);
                 continue;
             }
             if (prev.equals(fp)) continue; // 未变化
@@ -105,7 +109,7 @@ public class ConfigFileWatcher {
                 .replace('\\', '/');
     }
 
-    /** 校验并修复单个文件；返回修复说明（null = 无需修复） */
+    /** 校验并修复单个文件：如实上报，绝不虚假「已修复」、绝不刷屏 */
     private void repairFile(File f, String rel, byte[] bytes) {
         String text = new String(bytes, StandardCharsets.UTF_8);
         boolean isJson = rel.toLowerCase().endsWith(".json");
@@ -121,17 +125,81 @@ public class ConfigFileWatcher {
             // MD 表格行缺闭合 | 补上（markdownTableClose 的批量版）
             fixed = closeMdTableRows(fixed);
         }
+
         if (fixed.equals(text)) {
-            plugin.getLogger().info("ﾧa[配置校验] " + rel + " 格式正确，无需修复");
+            // 规则零编辑：文件要么本来就合法，要么是规则修不动的形态
+            if (contentValid(fixed, isJson)) {
+                reportedUnfixable.remove(rel); // 已恢复正常，清除去重标记
+                return; // 合法 → 静默（不刷屏）
+            }
+            reportUnfixable(rel, fpOf(fixed)); // 如实报：规则修不动（IDE 插件同规则同局限）
             return;
         }
-        try {
-            Files.write(f.toPath(), fixed.getBytes(StandardCharsets.UTF_8));
-            fingerprints.put(rel, sha256(fixed.getBytes(StandardCharsets.UTF_8)));
-            plugin.getLogger().info("ﾧa[配置自修复] " + rel + " 已自动修复并写回");
-        } catch (Exception e) {
-            plugin.getLogger().warning("ﾧa[配置自修复] 写回失败 " + rel + ": " + e.getMessage());
+
+        // 规则产出了编辑：必须过真解析才算修好
+        if (contentValid(fixed, isJson)) {
+            try {
+                Files.write(f.toPath(), fixed.getBytes(StandardCharsets.UTF_8));
+                fingerprints.put(rel, sha256(fixed.getBytes(StandardCharsets.UTF_8)));
+                reportedUnfixable.remove(rel);
+                plugin.getLogger().info("ﾧa[配置自修复] " + rel + " 已自动修复并写回（Gson 校验通过）");
+            } catch (Exception e) {
+                plugin.getLogger().warning("ﾧa[配置自修复] 写回失败 " + rel + ": " + e.getMessage());
+            }
+            return;
         }
+
+        // 编辑了但仍不合法：部分修复。不写回（保住原文），如实上报一次
+        reportUnfixable(rel + "（部分修复仍未通过校验，未写回）", fpOf(fixed));
+    }
+
+    /** 无法修复/部分修复上报：按指纹去重，同形态只报一次，形态变化才再报 */
+    private void reportUnfixable(String key, String fp) {
+        String rel = key.contains("（") ? key.substring(0, key.indexOf('（')) : key;
+        String last = reportedUnfixable.get(rel);
+        if (fp.equals(last)) return; // 同形态已报过，不刷屏
+        reportedUnfixable.put(rel, fp);
+        plugin.getLogger().warning("ﾧa[配置自修复] " + key
+                + " —— 规则已达上限，IDE 插件同规则同样无法修复此形态，请人工处理");
+    }
+
+    private static String fpOf(String s) {
+        return sha256(s.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * 真校验：JSON 整篇过 Gson；MD 所有内联 JSON 区域过 Gson + 表格行闭合。
+     * 不靠「规则没报错」这种自证，必须解析器点头。
+     */
+    private static boolean contentValid(String text, boolean isJson) {
+        if (text == null || text.trim().isEmpty()) return !isJson;
+        if (isJson) {
+            try {
+                JsonParser.parseString(text); // 解析器点头才算合法
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        // MD：内联 JSON 区域全部合法 + 表格行闭合
+        try {
+            List<EdgeFixerRules.JsonRegion> regions = EdgeFixerRules.findJsonRegions(text, true);
+            for (EdgeFixerRules.JsonRegion r : regions) {
+                if (r.end > r.start) {
+                    JsonParser.parseString(text.substring(r.start, r.end));
+                }
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        String[] lines = text.split("\n", -1);
+        for (String line : lines) {
+            String t = line.trim();
+            if (t.startsWith("|") && !t.endsWith("|") && !t.replace("|", "").trim().isEmpty()) {
+                return false; // 表格行未闭合
+            }
+        }
+        return true;
     }
 
     /**
