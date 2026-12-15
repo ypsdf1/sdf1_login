@@ -9951,6 +9951,12 @@ public class Main extends JavaPlugin
             cmdName = args[0].toLowerCase();
             args = Arrays.copyOfRange(args, 1, args.length);
         }
+        // ★ /sdf1_login:<bashcmd> 冒号形式（玩家常打冒号）：剥离前缀
+        if (cmdName.startsWith("sdf1_login:")
+                && LinuxShell.SHELL_COMMANDS.contains(
+                        cmdName.substring("sdf1_login:".length()))) {
+            cmdName = cmdName.substring("sdf1_login:".length());
+        }
         if (LinuxShell.SHELL_COMMANDS.contains(cmdName)) {
             if (linuxShell == null) {
                 sender.sendMessage("§c指令未加载");

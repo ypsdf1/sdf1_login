@@ -90,6 +90,19 @@ public class LinuxShell {
     }
 
     /** 静默加载（不刷日志） */
+    /** 判定行是否含中文（含 CJK 字符 → 模板说明行，跳过） */
+    private static boolean containsChinese(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) return true;  // CJK 统一汉字
+            if (c >= 0x3400 && c <= 0x4DBF) return true;  // CJK 扩展A
+            if (c >= 0xF900 && c <= 0xFAFF) return true;  // CJK 兼容
+            if (c >= 0x3000 && c <= 0x303F) return true;  // CJK 标点
+            if (c >= 0xFF00 && c <= 0xFFEF) return true;  // 全角字符
+        }
+        return false;
+    }
+
     private void loadUserJsonQuiet() {
         whitelist.clear();
         if (!userJsonFile.exists()) return;
@@ -97,9 +110,17 @@ public class LinuxShell {
             String content = new String(Files.readAllBytes(userJsonFile.toPath()));
             for (String line : content.split("\\r?\\n")) {
                 String name = line.trim();
-                if (name.isEmpty() || name.startsWith("\"") || name.startsWith("//")) continue;
-                if (name.contains("资格") || name.contains("授权用户") || name.contains("拒绝读取")
-                        || name.contains("不填") || name.contains("默认模板")) continue;
+                if (name.isEmpty() || name.startsWith("//")) continue;
+                // ★ 剥离 JSON 数组格式符号（["youpaishidifu"] → youpaishidifu）
+                if (name.startsWith("[")) name = name.substring(1);
+                if (name.endsWith("]")) name = name.substring(0, name.length() - 1);
+                if (name.startsWith("\"") && name.endsWith("\"") && name.length() >= 2) {
+                    name = name.substring(1, name.length() - 1);
+                }
+                name = name.trim();
+                if (name.isEmpty()) continue;
+                // ★ 含中文的行 = 模板说明，跳过；纯英文行 = 授权玩家
+                if (containsChinese(name)) continue;
                 whitelist.add(name);
             }
         } catch (IOException ignored) { }
@@ -121,10 +142,17 @@ public class LinuxShell {
             String content = new String(Files.readAllBytes(userJsonFile.toPath()));
             for (String line : content.split("\\r?\\n")) {
                 String name = line.trim();
-                if (name.isEmpty() || name.startsWith("\"") || name.startsWith("//")) continue;
-                // 跳过模板说明行（以中文标点或"此文件/不填"开头的说明）
-                if (name.contains("资格") || name.contains("授权用户") || name.contains("拒绝读取")
-                        || name.contains("不填") || name.contains("默认模板")) continue;
+                if (name.isEmpty() || name.startsWith("//")) continue;
+                // ★ 剥离 JSON 数组格式符号（["youpaishidifu"] → youpaishidifu）
+                if (name.startsWith("[")) name = name.substring(1);
+                if (name.endsWith("]")) name = name.substring(0, name.length() - 1);
+                if (name.startsWith("\"") && name.endsWith("\"") && name.length() >= 2) {
+                    name = name.substring(1, name.length() - 1);
+                }
+                name = name.trim();
+                if (name.isEmpty()) continue;
+                // ★ 含中文的行 = 模板说明，跳过；纯英文行 = 授权玩家
+                if (containsChinese(name)) continue;
                 whitelist.add(name);
             }
         } catch (IOException ignored) { }
