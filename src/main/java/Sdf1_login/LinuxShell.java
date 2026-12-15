@@ -350,7 +350,7 @@ public class LinuxShell {
             List<String> st = stage;
             while (!st.isEmpty() && st.get(0).isEmpty()) st = st.subList(1, st.size());
             if (st.isEmpty()) continue;
-            result = executeOne(cwd, sessionKey, st, sender, pipedInput);
+            result = executeOne(cwd, sessionKey, st, sender, pipedInput, redirectTarget);
             if (result == null) result = "";
             pipedInput = result;
         }
@@ -448,7 +448,7 @@ public class LinuxShell {
         }
     }
 
-    private String executeOne(File cwd, String sessionKey, List<String> t, CommandSender sender, String pipedInput) {
+    private String executeOne(File cwd, String sessionKey, List<String> t, CommandSender sender, String pipedInput, String redirectTarget) {
         if (t.isEmpty()) return null;
         String cmd = t.get(0);
         List<String> rest = t.subList(1, t.size());
@@ -468,7 +468,7 @@ public class LinuxShell {
                 case "echo":  return cmdEcho(rest);
                 case "nslookup": return cmdNslookup(rest);
                 case "grep":   return cmdGrep(cwd, rest, pipedInput);
-                case "ping":  return cmdPing(sender, rest);
+                case "ping":  return cmdPing(sender, rest, redirectTarget);
                 case "sha256":
                 case "sha512":
                 case "md5":
@@ -1205,7 +1205,7 @@ public class LinuxShell {
         }
     }
 
-    private String cmdPing(CommandSender sender, List<String> args) {
+    private String cmdPing(CommandSender sender, List<String> args, String redirectTarget) {
         if (args.contains("-t") || args.contains("-i")) {
             return "§c不支持 -t 长ping（风险操作）";
         }
@@ -1227,11 +1227,20 @@ public class LinuxShell {
             if (host == null) host = a;
         }
         if (host == null) return "§c用法: ping [-n 或 -c 次数] <主机>";
+        // ★ 重定向时同步执行收集输出（否则异步逐包发送）
+        if (redirectTarget != null) {
+            try {
+                return doPingSync(sender, host, count);
+            } catch (Exception e) {
+                return "§cping 出错: " + e.getMessage();
+            }
+        }
         final String fHost = host;
         final int fCount = count;
         new Thread(() -> {
             try {
-                doPing(sender, fHost, fCount);
+                String out = doPingSync(sender, fHost, fCount);
+                if (out != null && !out.isEmpty()) sender.sendMessage(out);
             } catch (Exception e) {
                 sender.sendMessage("§cping 出错: " + e.getMessage());
             }
@@ -1239,10 +1248,11 @@ public class LinuxShell {
         return null;  // 异步，结果稍后送达
     }
 
-    private void doPing(CommandSender sender, String host, int count) throws UnknownHostException, java.io.IOException {
+    private String doPingSync(CommandSender sender, String host, int count) throws UnknownHostException, java.io.IOException {
         InetAddress addr = InetAddress.getByName(host);
         String ip = addr.getHostAddress();
-        sender.sendMessage("§f正在 Ping " + host + " [" + ip + "] 具有 32 字节的数据:");
+        StringBuilder sb = new StringBuilder();
+        sb.append("§f正在 Ping " + host + " [" + ip + "] 具有 32 字节的数据:\n");
         int sent = 0, recv = 0;
         List<Long> times = new ArrayList<>();
         for (int i = 0; i < count; i++) {
@@ -1250,31 +1260,28 @@ public class LinuxShell {
             long t0 = System.nanoTime();
             boolean ok = addr.isReachable(2000);
             long ms = (System.nanoTime() - t0) / 1_000_000L;
-            if (!ok) {
-                // ICMP blocked in panel env -> TCP fallback: probe 80/443
-                ok = tcpProbe(addr, 2000);
-            }
+            if (!ok) ok = tcpProbe(addr, 2000);
             if (ok) {
                 recv++;
                 times.add(ms);
-                // per-packet immediate reply (native bash style)
-                sender.sendMessage("§a来自 " + ip + " 的回复: 字节=32 时间=" + ms + "ms");
+                sb.append("§a来自 " + ip + " 的回复: 字节=32 时间=" + ms + "ms\n");
             } else {
-                sender.sendMessage("§c请求超时。");
+                sb.append("§c请求超时。\n");
             }
         }
         int lost = sent - recv;
-        sender.sendMessage(ip + " 的 Ping 统计:");
-        sender.sendMessage("    数据包: 已发送 = " + sent + "，已接收 = " + recv
-                + "，丢失 = " + lost + " (" + (sent == 0 ? 0 : lost * 100 / sent) + "% 丢失)，");
+        sb.append(ip + " 的 Ping 统计:\n");
+        sb.append("    数据包: 已发送 = " + sent + "，已接收 = " + recv
+                + "，丢失 = " + lost + " (" + (sent == 0 ? 0 : lost * 100 / sent) + "% 丢失)，\n");
         if (!times.isEmpty()) {
             long min = Collections.min(times), max = Collections.max(times);
             long avg = 0;
             for (long t : times) avg += t;
             avg /= times.size();
-            sender.sendMessage("往返行程的估计时间(以毫秒为单位):");
-            sender.sendMessage("    最短 = " + min + "ms，最长 = " + max + "ms，平均 = " + avg + "ms");
+            sb.append("往返行程的估计时间(以毫秒为单位):\n");
+            sb.append("    最短 = " + min + "ms，最长 = " + max + "ms，平均 = " + avg + "ms\n");
         }
+        return sb.toString().trim();
     }
 
     /** TCP probe fallback: connect 80/443, success = reachable */
