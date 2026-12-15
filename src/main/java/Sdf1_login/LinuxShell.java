@@ -824,8 +824,8 @@ public class LinuxShell {
                     sb.append("§c[安全] 目录内含 .jar 文件，拒绝递归删除: ").append(t).append('\n');
                     continue;
                 }
-                if (!deleteRecursive(f, hasR)) sb.append("§c删除失败: ").append(t).append('\n');
-                else sb.append("§a已删除: ").append(t).append('\n');
+                if (!deleteRecursive(f, hasR)) sb.append("§c删除失败: ").append(f.getName()).append('\n');
+                else sb.append("§a已删除: ").append(f.getName()).append('\n');
             }
         }
         return sb.toString().trim();
@@ -1039,19 +1039,28 @@ public class LinuxShell {
      */
     /** grep [-i] [-n] [-v] [-c] [-r] <模式> <文件>：行内搜索，-r 递归目录 */
     private String cmdGrep(File cwd, List<String> args, String pipedInput) {
-        boolean ignoreCase = args.contains("-i");
-        boolean lineNo = args.contains("-n");
-        boolean invert = args.contains("-v");
-        boolean countOnly = args.contains("-c");
-        boolean recursive = args.contains("-r");
+        // ★ 组合 flag 解析：-in / -ni / -vcn 等（逐字符判定）
+        boolean ignoreCase = false, lineNo = false, invert = false, countOnly = false, recursive = false;
         String pattern = null;
         List<String> paths = new ArrayList<>();
         for (String a : args) {
-            if (a.startsWith("-")) continue;
+            if (a.startsWith("-") && a.length() > 1) {
+                for (int i = 1; i < a.length(); i++) {
+                    char fc = a.charAt(i);
+                    if (fc == 'i') ignoreCase = true;
+                    else if (fc == 'n') lineNo = true;
+                    else if (fc == 'v') invert = true;
+                    else if (fc == 'c') countOnly = true;
+                    else if (fc == 'r') recursive = true;
+                }
+                continue;
+            }
             if (pattern == null) { pattern = a; continue; }
             paths.add(a);
         }
-        if (pattern == null || paths.isEmpty()) return "§c用法: grep [-i] [-n] [-v] [-c] [-r] <pattern> <file>";
+        // ★ 管道输入：无文件路径且有 pipedInput → 直接搜索管道内容（paths 空是合法的）
+        boolean fromPipe = paths.isEmpty() && pipedInput != null;
+        if (pattern == null || (paths.isEmpty() && !fromPipe)) return "§c用法: grep [-i] [-n] [-v] [-c] [-r] <pattern> <file>";
         java.util.regex.Pattern p;
         try {
             p = java.util.regex.Pattern.compile(pattern, ignoreCase ? java.util.regex.Pattern.CASE_INSENSITIVE : 0);
@@ -1060,7 +1069,6 @@ public class LinuxShell {
         }
         // ★ 管道输入：无文件路径且有 pipedInput → 直接搜索管道内容
         List<File> targets = new ArrayList<>();
-        boolean fromPipe = paths.isEmpty() && pipedInput != null;
         if (!fromPipe) {
         for (String path : paths) {
             List<File> r = resolveFiles(cwd, path);
