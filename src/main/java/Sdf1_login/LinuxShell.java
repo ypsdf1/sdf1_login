@@ -543,8 +543,8 @@ public class LinuxShell {
             for (int attempt = 0; attempt < attempts; attempt++) {
                 try {
                     java.net.HttpURLConnection conn = openCurlConnection(u, insecure);
-                    conn.setConnectTimeout(connectTimeout != null ? parseIntSafe(connectTimeout) * 1000 : 5000);
-                    conn.setReadTimeout(maxTime > 0 ? maxTime * 1000 : 10000);
+                    conn.setConnectTimeout(connectTimeout != null ? parseIntSafe(connectTimeout) * 1000 : 15000);
+                    conn.setReadTimeout(maxTime > 0 ? maxTime * 1000 : 60000);
                     conn.setInstanceFollowRedirects(false); // -L 手动跟随
                     conn.setRequestProperty("User-Agent", userAgent != null ? userAgent : "Sdf1_login-bash/1.0");
                     for (String h : headers) {
