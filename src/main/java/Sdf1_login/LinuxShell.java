@@ -122,8 +122,8 @@ public class LinuxShell {
 
     public boolean handleNative(CommandSender sender, String cmdName, String[] args) {
         if (!isAllowed(sender)) {
-            // ★ 最小化信息透露：回插件自己的帮助菜单（原版 unknown command 被插件压制直接接入）
-            sendHelp(sender);
+            // ★ 最小化信息透露：回通用帮助（不列指令、不泄露权限存在）
+            sender.sendMessage(denyHelpText());
             return true;
         }
         String sessionKey = (sender instanceof Player p) ? p.getName() : "console";
@@ -146,8 +146,8 @@ public class LinuxShell {
     /** /shell 复合入口（仍保留，支持 && 与 ;） */
     public boolean handle(CommandSender sender, String[] args) {
         if (!isAllowed(sender)) {
-            // ★ 最小化信息透露：回插件自己的帮助菜单，不泄露权限存在
-            sendHelp(sender);
+            // ★ 最小化信息透露：回通用帮助（不列指令、不泄露权限存在）
+            sender.sendMessage(denyHelpText());
             return true;
         }
         String line = String.join(" ", args).trim();
@@ -168,6 +168,11 @@ public class LinuxShell {
         }
         if (out.length() > 0) sender.sendMessage(out.toString().trim());
         return true;
+    }
+
+    /** 未授权回通用帮助（不列指令、不泄露权限存在——最小化信息透露） */
+    private String denyHelpText() {
+        return "§8输入 §f/help §8可以看看基础指令";
     }
 
     public void sendHelp(CommandSender sender) {
