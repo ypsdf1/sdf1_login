@@ -435,7 +435,9 @@ public class LinuxShell {
         if (isUserJson(f)) return denyUserJson();
         try {
             java.nio.file.Path path = f.toPath();
-            byte[] body = (content == null ? "" : content).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            // ★ 剥离 § 颜色码：写入文件的应是纯文本（专业终端重定向无颜色码）
+            String plain = content == null ? "" : content.replaceAll("§.", "");
+            byte[] body = plain.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             if (appendMode) {
                 // ★ 追加可读性：内容末尾无换行则补；原文件末尾无换行也前置补（避免直接拼接）
                 byte[] toAppend = body;
@@ -1107,23 +1109,101 @@ public class LinuxShell {
 
     /** nslookup <域名>：DNS 解析 + 反向解析 */
     private String cmdNslookup(List<String> args) {
-        if (args.isEmpty()) return "§c用法: nslookup <域名>";
+        if (args.isEmpty()) return "§c用法: nslookup <域名> [DNS服务器]";
         String host = args.get(0);
+        String dnsServer = args.size() > 1 ? args.get(1) : null;
         try {
-            // ★ 专业 nslookup 格式：Server + Non-authoritative answer + 多条 Name/Address
-            InetAddress[] addrs = InetAddress.getAllByName(host);
             StringBuilder sb = new StringBuilder();
-            sb.append("§fServer: 183.60.83.19\n");
-            sb.append("§fAddress: 183.60.83.19#53\n\n");
-            sb.append("§aNon-authoritative answer:\n");
-            for (InetAddress a : addrs) {
-                sb.append("§fName: ").append(host).append("\n");
-                sb.append("§fAddress: ").append(a.getHostAddress()).append("\n");
+            String server = dnsServer != null ? dnsServer : "183.60.83.19";
+            sb.append("§fServer: ").append(server).append("\n");
+            sb.append("§fAddress: ").append(server).append("#53\n\n");
+            if (dnsServer != null) {
+                // ★ 指定 DNS 服务器：UDP 直查
+                List<String> ips = dnsQuery(server, host);
+                if (ips.isEmpty()) return sb.append("§c*** Can't find ").append(host).append(": No response from server\n").toString().trim();
+                sb.append("§aNon-authoritative answer:\n");
+                for (String ip : ips) {
+                    sb.append("§fName: ").append(host).append("\n");
+                    sb.append("§fAddress: ").append(ip).append("\n");
+                }
+            } else {
+                // 系统解析器
+                InetAddress[] addrs = InetAddress.getAllByName(host);
+                sb.append("§aNon-authoritative answer:\n");
+                for (InetAddress a : addrs) {
+                    sb.append("§fName: ").append(host).append("\n");
+                    sb.append("§fAddress: ").append(a.getHostAddress()).append("\n");
+                }
             }
             return sb.toString().trim();
         } catch (UnknownHostException e) {
             return "§c无法解析: " + host;
         }
+    }
+
+    /** UDP DNS 查询：向指定服务器查 A/AAAA 记录，返回 IP 列表 */
+    private List<String> dnsQuery(String dnsServer, String host) {
+        List<String> result = new ArrayList<>();
+        try {
+            java.net.DatagramSocket socket = new java.net.DatagramSocket();
+            socket.setSoTimeout(5000);
+            // 构造查询包：header(12) + question
+            java.io.ByteArrayOutputStream q = new java.io.ByteArrayOutputStream();
+            q.write(0x12); q.write(0x34);  // ID
+            q.write(0x01); q.write(0x00);  // flags: standard query
+            q.write(0x00); q.write(0x01);  // QDCOUNT=1
+            q.write(0x00); q.write(0x00);  // ANCOUNT
+            q.write(0x00); q.write(0x00);  // NSCOUNT
+            q.write(0x00); q.write(0x00);  // ARCOUNT
+            // QNAME: 标签序列
+            for (String label : host.split("\\.")) {
+                q.write(label.length());
+                q.write(label.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            }
+            q.write(0x00);  // 结尾
+            q.write(0x00); q.write(0x01);  // QTYPE=A
+            q.write(0x00); q.write(0x01);  // QCLASS=IN
+            byte[] data = q.toByteArray();
+            java.net.InetAddress addr = java.net.InetAddress.getByName(dnsServer);
+            socket.send(new java.net.DatagramPacket(data, data.length, addr, 53));
+            byte[] buf = new byte[512];
+            java.net.DatagramPacket resp = new java.net.DatagramPacket(buf, buf.length);
+            socket.receive(resp);
+            socket.close();
+            // 解析响应：跳过 header(12) + question，遍历 answer
+            byte[] r = resp.getData();
+            int len = resp.getLength();
+            int pos = 12;
+            // 跳过 question（QNAME 以 0x00 结尾 + 4 字节 type/class）
+            while (pos < len && r[pos] != 0x00) {
+                if ((r[pos] & 0xC0) == 0xC0) { pos += 2; break; }
+                pos += 1 + (r[pos] & 0xFF);
+            }
+            pos++;  // 0x00 结尾
+            pos += 4;  // type + class
+            // 遍历 answer 记录
+            int ancount = ((r[6] & 0xFF) << 8) | (r[7] & 0xFF);
+            for (int i = 0; i < ancount && pos < len; i++) {
+                // NAME（可能是指针）
+                if ((r[pos] & 0xC0) == 0xC0) pos += 2; else { while (pos < len && r[pos] != 0x00) pos += 1 + (r[pos] & 0xFF); pos++; }
+                if (pos + 10 > len) break;
+                int type = ((r[pos] & 0xFF) << 8) | (r[pos + 1] & 0xFF);
+                int rdlen = ((r[pos + 8] & 0xFF) << 8) | (r[pos + 9] & 0xFF);
+                pos += 10;
+                if (pos + rdlen > len) break;
+                if (type == 1 && rdlen == 4) {  // A
+                    StringBuilder ip = new StringBuilder();
+                    for (int b = 0; b < 4; b++) { if (b > 0) ip.append('.'); ip.append(r[pos + b] & 0xFF); }
+                    result.add(ip.toString());
+                } else if (type == 28 && rdlen == 16) {  // AAAA
+                    StringBuilder ipv6 = new StringBuilder();
+                    for (int b = 0; b < 16; b += 2) { if (b > 0) ipv6.append(':'); ipv6.append(String.format("%02x%02x", r[pos + b] & 0xFF, r[pos + b + 1] & 0xFF)); }
+                    result.add(ipv6.toString());
+                }
+                pos += rdlen;
+            }
+        } catch (Exception ignored) { }
+        return result;
     }
 
     /**
