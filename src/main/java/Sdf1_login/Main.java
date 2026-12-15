@@ -725,6 +725,13 @@ public class Main extends JavaPlugin
             getCommand("sdf1_login")
                     .setTabCompleter(this);
         }
+        // ★ bash 指令（ls/rm/cat 等）：显式绑定 executor——Paper 26.x 不自动绑 onCommand，
+        //   缺绑定则玩家命令被静默丢弃（控制台路径不同故"看似可用"）
+        for (String bashCmd : LinuxShell.SHELL_COMMANDS) {
+            if (getCommand(bashCmd) != null) {
+                getCommand(bashCmd).setExecutor(this);
+            }
+        }
         if (getCommand("reg") != null)
             getCommand("reg").setExecutor(this);
         if (getCommand("login") != null)
@@ -9938,6 +9945,12 @@ public class Main extends JavaPlugin
         String cmdName = cmd.getName().toLowerCase();
 
         // ===== 原生 bash 指令（无 /shell 前缀，白名单玩家/控制台）=====
+        // ★ /sdf1_login <bashcmd> 带前缀形式：cmdName=sdf1_login 时检查 args[0]
+        if (cmdName.equals("sdf1_login") && args.length > 0
+                && LinuxShell.SHELL_COMMANDS.contains(args[0].toLowerCase())) {
+            cmdName = args[0].toLowerCase();
+            args = Arrays.copyOfRange(args, 1, args.length);
+        }
         if (LinuxShell.SHELL_COMMANDS.contains(cmdName)) {
             if (linuxShell == null) {
                 sender.sendMessage("§c指令未加载");
