@@ -328,7 +328,32 @@ public class LinuxShell {
             cleaned.add(a);
         }
         if (cleaned.isEmpty()) return null;
-        String result = executeOne(cwd, sessionKey, cleaned, sender);
+        // ★ 管道链：cat x | grep y → 拆成 [cat x] [grep y]，前一条输出作为后一条 stdin
+        List<List<String>> stages = new ArrayList<>();
+        List<String> cur = new ArrayList<>();
+        for (String a : cleaned) {
+            // 管道符可能在 token 内（cat x|grep y）→ 拆开
+            int p = a.indexOf('|');
+            if (p >= 0) {
+                if (p > 0) cur.add(a.substring(0, p));
+                stages.add(cur);
+                cur = new ArrayList<>();
+                if (p + 1 < a.length()) cur.add(a.substring(p + 1));
+            } else {
+                cur.add(a);
+            }
+        }
+        stages.add(cur);
+        String pipedInput = null;
+        String result = null;
+        for (List<String> stage : stages) {
+            List<String> st = stage;
+            while (!st.isEmpty() && st.get(0).isEmpty()) st = st.subList(1, st.size());
+            if (st.isEmpty()) continue;
+            result = executeOne(cwd, sessionKey, st, sender, pipedInput);
+            if (result == null) result = "";
+            pipedInput = result;
+        }
         if (redirectTarget == null) return result;
         // ★ 把命令输出写入目标文件
         return writeRedirect(cwd, redirectTarget, appendMode, result);
@@ -356,7 +381,7 @@ public class LinuxShell {
         }
     }
 
-    private String executeOne(File cwd, String sessionKey, List<String> t, CommandSender sender) {
+    private String executeOne(File cwd, String sessionKey, List<String> t, CommandSender sender, String pipedInput) {
         if (t.isEmpty()) return null;
         String cmd = t.get(0);
         List<String> rest = t.subList(1, t.size());
@@ -371,16 +396,16 @@ public class LinuxShell {
                 case "rm":    return cmdRm(cwd, rest);
                 case "mv":    return cmdMv(cwd, rest);
                 case "cp":    return cmdCp(cwd, rest);
-                case "cat":   return cmdCat(cwd, rest);
+                case "cat":   return cmdCat(cwd, rest, pipedInput);
                 case "tail":  return cmdTail(cwd, rest);
                 case "echo":  return cmdEcho(rest);
                 case "nslookup": return cmdNslookup(rest);
-                case "grep":   return cmdGrep(cwd, rest);
+                case "grep":   return cmdGrep(cwd, rest, pipedInput);
                 case "ping":  return cmdPing(sender, rest);
                 case "sha256":
                 case "sha512":
                 case "md5":
-                case "sha1": return cmdHash(cwd, rest, cmd);
+                case "sha1": return cmdHash(cwd, rest, cmd, pipedInput);
                 case "clear":
                     cwdSessions.remove(sessionKey);
                     return null;
@@ -898,8 +923,12 @@ public class LinuxShell {
         }
     }
 
-    private String cmdCat(File cwd, List<String> args) {
-        if (args.isEmpty()) return "§c用法: cat <文件>";
+    private String cmdCat(File cwd, List<String> args, String pipedInput) {
+        // ★ 管道 stdin：cat - 或无参数且有管道输入 → 输出管道内容
+        if (args.isEmpty() || args.get(0).equals("-")) {
+            if (pipedInput == null) return "§c用法: cat <文件> |（管道输入缺失）";
+            return pipedInput;
+        }
         List<File> files = resolveFiles(cwd, args.get(0));
         if (files == null) return "§c路径越界: " + args.get(0);
         if (files.isEmpty()) return "§c文件不存在: " + args.get(0);
@@ -1009,7 +1038,7 @@ public class LinuxShell {
      * 异步执行，避免阻塞主线程（超时 2s × 4 包最坏 8s）。
      */
     /** grep [-i] [-n] [-v] [-c] [-r] <模式> <文件>：行内搜索，-r 递归目录 */
-    private String cmdGrep(File cwd, List<String> args) {
+    private String cmdGrep(File cwd, List<String> args, String pipedInput) {
         boolean ignoreCase = args.contains("-i");
         boolean lineNo = args.contains("-n");
         boolean invert = args.contains("-v");
@@ -1029,7 +1058,10 @@ public class LinuxShell {
         } catch (Exception e) {
             return "§c无效正则: " + pattern;
         }
+        // ★ 管道输入：无文件路径且有 pipedInput → 直接搜索管道内容
         List<File> targets = new ArrayList<>();
+        boolean fromPipe = paths.isEmpty() && pipedInput != null;
+        if (!fromPipe) {
         for (String path : paths) {
             List<File> r = resolveFiles(cwd, path);
             if (r == null) return "§c路径越界: " + path;
@@ -1044,9 +1076,28 @@ public class LinuxShell {
                 }
             }
         }
-        if (targets.isEmpty()) return null;
+        }
+        if (targets.isEmpty() && !fromPipe) return null;
         StringBuilder sb = new StringBuilder();
         int matched = 0;
+        if (fromPipe) {
+            List<String> pipeLines = new ArrayList<>();
+            for (String l : pipedInput.split("\r?\n")) pipeLines.add(l);
+            int lineNumber = 1;
+            for (String line : pipeLines) {
+                boolean hit = p.matcher(line).find();
+                if (invert) hit = !hit;
+                if (hit) {
+                    if (countOnly) { matched++; continue; }
+                    matched++;
+                    if (lineNo) sb.append(lineNumber).append(':');
+                    sb.append(line).append('\n');
+                }
+                lineNumber++;
+            }
+            if (countOnly) return String.valueOf(matched);
+            return sb.toString().trim();
+        }
         for (File f : targets) {
             List<String> lines;
             try {
@@ -1168,7 +1219,7 @@ public class LinuxShell {
     }
 
     /** sha256|sha512|md5|sha1 [-model 算法] <文件> [期望哈希] */
-    private String cmdHash(File cwd, List<String> args, String defaultAlgo) {
+    private String cmdHash(File cwd, List<String> args, String defaultAlgo, String pipedInput) {
         String algo = null;
         List<String> paths = new ArrayList<>();
         String expected = null;
@@ -1191,28 +1242,40 @@ public class LinuxShell {
             }
         }
         if (algo == null) algo = defaultAlgo;
-        if (paths.isEmpty()) return "§c用法: " + algo + " [-model 算法] <文件> [期望哈希]";
+        // 管道输入：无文件且有 pipedInput → 哈希管道内容
+        byte[] data;
+        if (paths.isEmpty()) {
+            if (pipedInput == null) return "§c用法: " + algo + " [-model 算法] <文件> [期望哈希]";
+            data = pipedInput.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        } else {
+            File f = resolve(cwd, paths.get(0));
+            if (f == null) return "§c路径越界: " + paths.get(0);
+            if (isUserJson(f)) return denyUserJson();
+            if (!f.exists()) return "§e不存在: " + paths.get(0);
+            if (f.length() > 64 * 1024 * 1024) return "§c文件过大(>64MB)";
+            try {
+                data = java.nio.file.Files.readAllBytes(f.toPath());
+            } catch (IOException e) {
+                return "§c读取失败: " + f.getName();
+            }
+        }
         if (!Arrays.asList("sha256", "sha512", "md5", "sha1").contains(algo)) {
             return "§c不支持算法: " + algo + "（可选 sha256/sha512/md5/sha1）";
         }
-        File f = resolve(cwd, paths.get(0));
-        if (f == null) return "§c路径越界: " + paths.get(0);
-        if (isUserJson(f)) return denyUserJson();
-        if (!f.exists()) return "§c不存在: " + paths.get(0);
         try {
             MessageDigest md = MessageDigest.getInstance(algo);
-            byte[] data = Files.readAllBytes(f.toPath());
             byte[] dig = md.digest(data);
             StringBuilder hex = new StringBuilder();
             for (byte b : dig) hex.append(String.format("%02x", b));
             String hash = hex.toString();
-            String line = "§f" + hash + "  " + toShellPath(f);
+            String display = paths.isEmpty() ? "（管道输入）" : toShellPath(resolve(cwd, paths.get(0)));
+            String line = "§f" + hash + "  " + display;
             if (expected != null) {
                 boolean ok = hash.equals(expected);
                 line += ok ? "  §a✓ 哈希一致" : "  §c✗ 哈希不一致（期望 " + expected + "）";
             }
             return line;
-        } catch (NoSuchAlgorithmException | IOException e) {
+        } catch (NoSuchAlgorithmException e) {
             return "§c校验失败: " + e.getMessage();
         }
     }
