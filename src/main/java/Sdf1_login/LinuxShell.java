@@ -127,13 +127,15 @@ public class LinuxShell {
             return true;
         }
         String sessionKey = (sender instanceof Player p) ? p.getName() : "console";
-        File cwd = cwdSessions.computeIfAbsent(sessionKey, k -> pluginsRoot);
+        cwdSessions.computeIfAbsent(sessionKey, k -> pluginsRoot);
         // ★ 复合指令同样支持（&& 与 ;）——把 args 拼回整行再拆
         String line = cmdName + " " + String.join(" ", args);
         List<String> segments = splitCompound(line);
         StringBuilder out = new StringBuilder();
         for (String seg : segments) {
             if (seg.isEmpty()) continue;
+            // ★ 每条指令重新读取 cwd（cd 修改后会立即生效——不再用循环前的旧快照）
+            File cwd = cwdSessions.get(sessionKey);
             String msg = runOne(cwd, sessionKey, seg, sender);
             if (msg != null && !msg.isEmpty()) out.append(msg).append('\n');
         }
@@ -154,11 +156,13 @@ public class LinuxShell {
             return true;
         }
         String sessionKey = (sender instanceof Player p) ? p.getName() : "console";
-        File cwd = cwdSessions.computeIfAbsent(sessionKey, k -> pluginsRoot);
+        cwdSessions.computeIfAbsent(sessionKey, k -> pluginsRoot);
         List<String> segments = splitCompound(line);
         StringBuilder out = new StringBuilder();
         for (String seg : segments) {
             if (seg.isEmpty()) continue;
+            // ★ 每条指令重新读取 cwd（cd 修改后立即生效）
+            File cwd = cwdSessions.get(sessionKey);
             String msg = runOne(cwd, sessionKey, seg, sender);
             if (msg != null && !msg.isEmpty()) out.append(msg).append('\n');
         }
@@ -237,7 +241,7 @@ public class LinuxShell {
     private String runOne(File cwd, String sessionKey, String seg, CommandSender sender) {
         List<String> t = tokenize(seg);
         if (t.isEmpty()) return null;
-        // ★ 重定向解析：cmd > file（覆盖）/ cmd >> file（追加）
+        // ★ 重定向解析：cmd > file / cmd >> file（支持连写 >file 与 >>file）
         String redirectTarget = null;
         boolean appendMode = false;
         List<String> cleaned = new ArrayList<>();
@@ -246,6 +250,17 @@ public class LinuxShell {
             if (a.equals(">") || a.equals(">>")) {
                 appendMode = a.equals(">>");
                 if (i + 1 < t.size()) redirectTarget = t.get(++i);
+                break;
+            }
+            // ★ 连写：>file 或 >>file（用户常不打空格）
+            if (a.startsWith(">>")) {
+                appendMode = true;
+                redirectTarget = a.substring(2);
+                break;
+            }
+            if (a.startsWith(">") && a.length() > 1) {
+                appendMode = false;
+                redirectTarget = a.substring(1);
                 break;
             }
             cleaned.add(a);
@@ -506,15 +521,15 @@ public class LinuxShell {
         } else if (target.equals("/") || target.equals("/plugins") || target.equals(".")) {
             dir = pluginsRoot;
         } else {
-            List<File> resolved = resolveFiles(cwd, target);
-            if (resolved == null) return "§c路径越界：仅允许 /plugins 内操作";
-            if (!resolved.isEmpty()) {
-                // glob 命中：逐个输出（目录加 / 后缀或着色）；user.json 隐藏，不存在的不输出
+            // ★ 仅通配符走 glob 分支；普通路径按 目录/文件 处理
+            if (hasWildcard(target)) {
+                List<File> resolved = resolveFiles(cwd, target);
+                if (resolved == null) return "§c路径越界：仅允许 /plugins 内操作";
                 StringBuilder sb = new StringBuilder();
                 boolean any = false;
                 for (File f : resolved) {
-                    if (isUserJson(f)) continue;  // ★ user.json 永不列出
-                    if (!f.exists()) continue;   // ★ 不存在的不输出
+                    if (isUserJson(f)) continue;  // user.json 永不列出
+                    if (!f.exists()) continue;   // 不存在的不输出
                     any = true;
                     if (longFmt) {
                         String perm = f.isDirectory() ? "drwxr-xr-x" : "-rw-r--r--";
@@ -531,11 +546,18 @@ public class LinuxShell {
                 if (!longFmt && sb.length() > 0) sb.setLength(sb.length() - 2);
                 return sb.toString().trim();
             }
-            // 无命中且不是目录 → 尝试当目录用（如 ls sdf1_login）
+            // 普通路径：目录 → 列内容；文件 → 回显名字（bash 行为）；不存在 → 提示
             File f = resolve(cwd, target);
             if (f == null) return "§c路径越界：仅允许 /plugins 内操作";
-            if (!f.isDirectory()) return "§c不是目录: " + target;
-            dir = f;
+            if (!f.exists()) return "§e不存在: " + target;
+            if (f.isDirectory()) {
+                dir = f;
+            } else {
+                // bash 对文件 ls：只回显文件名
+                return longFmt
+                        ? "-rw-r--r-- " + String.format("%8d", f.length()) + " " + fmtTime(f.lastModified()) + " " + f.getName()
+                        : f.getName();
+            }
         }
         // ★ bash 目录（含白名单配置）→ 静默，不透露内容存在
         if (isBashDir(dir)) return null;
