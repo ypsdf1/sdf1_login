@@ -372,7 +372,7 @@ public class LinuxShell {
 
     /** curl 参数上下文（异步任务捕获用） */
     private static final class CurlCtx {
-        String url; String postData, user, userAgent, referer, cookie, requestMethod, range, writeOut, connectTimeout;
+        String url; String postData, user, userAgent, referer, cookie, requestMethod, range, writeOut, connectTimeout, proxy;
         boolean headOnly, silent, include, followRedirects, failSilent, insecure, asGet, compressed, retrySet;
         int maxTime, retry;
         final List<String> headers = new ArrayList<>();
@@ -444,6 +444,16 @@ public class LinuxShell {
                 if (i + 1 < args.size()) ctx.connectTimeout = args.get(++i);
                 continue;
             }
+            if (a.equals("-x") || a.equals("--proxy") || a.equals("--proxy-user")) {
+                // -x proxy_URL：显式代理（http://host:port 或 socks5://host:port）；--proxy-user 单独给凭据时忽略（Java 栈限制）
+                if (i + 1 < args.size() && (a.equals("-x") || a.equals("--proxy"))) ctx.proxy = args.get(++i);
+                continue;
+            }
+            if (a.equals("--noproxy")) {
+                // --noproxy '*'：显式禁用代理（等价 NO_PROXY）
+                if (i + 1 < args.size() && "*".equals(args.get(i + 1))) ctx.proxy = "";
+                continue;
+            }
             if (a.equals("--retry")) {
                 if (i + 1 < args.size()) ctx.retry = parseIntSafe(args.get(++i));
                 ctx.retrySet = true;
@@ -509,7 +519,7 @@ public class LinuxShell {
         String url = c.url;
         List<String> headers = c.headers;
         String postData = c.postData, user = c.user, userAgent = c.userAgent, referer = c.referer, cookie = c.cookie;
-        String requestMethod = c.requestMethod, range = c.range, writeOut = c.writeOut, connectTimeout = c.connectTimeout;
+        String requestMethod = c.requestMethod, range = c.range, writeOut = c.writeOut, connectTimeout = c.connectTimeout, proxy = c.proxy;
         boolean headOnly = c.headOnly, silent = c.silent, include = c.include;
         boolean followRedirects = c.followRedirects, failSilent = c.failSilent, insecure = c.insecure;
         boolean asGet = c.asGet, compressed = c.compressed;
@@ -542,9 +552,11 @@ public class LinuxShell {
             String lastContentType = null, lastEncoding = null;
             for (int attempt = 0; attempt < attempts; attempt++) {
                 try {
-                    java.net.HttpURLConnection conn = openCurlConnection(u, insecure);
+                    java.net.HttpURLConnection conn = openCurlConnection(u, insecure, proxy);
                     conn.setConnectTimeout(connectTimeout != null ? parseIntSafe(connectTimeout) * 1000 : 15000);
                     conn.setReadTimeout(maxTime > 0 ? maxTime * 1000 : 60000);
+                    // ★ Connection: close——不复用 keep-alive 池里的半死连接（Java 复用已关闭 socket 会挂到读超时）
+                    conn.setRequestProperty("Connection", "close");
                     conn.setInstanceFollowRedirects(false); // -L 手动跟随
                     conn.setRequestProperty("User-Agent", userAgent != null ? userAgent : "Sdf1_login-bash/1.0");
                     for (String h : headers) {
@@ -566,9 +578,10 @@ public class LinuxShell {
                             String sep = url.contains("?") ? "&" : "?";
                             effectiveUrl = url + sep + postData;
                             java.net.URL g = new java.net.URL(effectiveUrl);
-                            java.net.HttpURLConnection g2 = openCurlConnection(g, insecure);
+                            java.net.HttpURLConnection g2 = openCurlConnection(g, insecure, proxy);
                             g2.setConnectTimeout(conn.getConnectTimeout());
                             g2.setReadTimeout(conn.getReadTimeout());
+                            g2.setRequestProperty("Connection", "close");
                             g2.setRequestProperty("User-Agent", userAgent != null ? userAgent : "Sdf1_login-bash/1.0");
                             g2.setRequestMethod("GET");
                             for (String h : headers) {
@@ -672,8 +685,34 @@ public class LinuxShell {
     }
 
     /** 建连接（支持 -k 跳过证书校验） */
-    private static java.net.HttpURLConnection openCurlConnection(java.net.URL u, boolean insecure) throws Exception {
-        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) u.openConnection();
+    private static java.net.HttpURLConnection openCurlConnection(java.net.URL u, boolean insecure, String proxySpec) throws Exception {
+        // ★ 默认强制直连（Proxy.NO_PROXY）：Java URLConnection 默认遵循 JVM 系统代理
+        //   （-Dhttp.proxyHost 等），若服务器 JVM 配了代理，ip:端口这类非标准端口会被
+        //   代理黑洞挂起——而专业 bash 的 curl 默认不走该代理，行为差异由此而来。
+        //   显式 -x http://host:port 或 socks5://host:port 才走代理。
+        java.net.Proxy proxy = java.net.Proxy.NO_PROXY;
+        if (proxySpec != null && !proxySpec.isEmpty()) {
+            String spec = proxySpec.trim();
+            if (spec.startsWith("socks5://") || spec.startsWith("socks5h://") || spec.startsWith("socks4://")) {
+                java.net.URI pu = java.net.URI.create(spec);
+                int port = pu.getPort() > 0 ? pu.getPort() : 1080;
+                proxy = new java.net.Proxy(java.net.Proxy.Type.SOCKS,
+                        new java.net.InetSocketAddress(pu.getHost(), port));
+            } else if (spec.startsWith("http://") || spec.startsWith("https://")) {
+                java.net.URI pu = java.net.URI.create(spec);
+                int port = pu.getPort() > 0 ? pu.getPort() : (spec.startsWith("https://") ? 443 : 80);
+                proxy = new java.net.Proxy(java.net.Proxy.Type.HTTP,
+                        new java.net.InetSocketAddress(pu.getHost(), port));
+            } else {
+                // 裸 host:port 默认按 HTTP 代理解析
+                int colon = spec.lastIndexOf(':');
+                int port = colon > 0 ? parseIntSafe(spec.substring(colon + 1)) : 8080;
+                String host = colon > 0 ? spec.substring(0, colon) : spec;
+                proxy = new java.net.Proxy(java.net.Proxy.Type.HTTP,
+                        new java.net.InetSocketAddress(host, port));
+            }
+        }
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) u.openConnection(proxy);
         if (insecure && u.getProtocol().equalsIgnoreCase("https")) {
             javax.net.ssl.HttpsURLConnection https = (javax.net.ssl.HttpsURLConnection) conn;
             javax.net.ssl.SSLContext ctx = javax.net.ssl.SSLContext.getInstance("TLS");
