@@ -80,6 +80,31 @@ public class LinuxShell {
 
     // ==================== 白名单 ====================
 
+    /** 热重载 user.json（每次 bash 指令前调用）；仅在白名单变化时打日志，避免刷屏 */
+    private void hotReloadUserJson() {
+        int before = whitelist.size();
+        loadUserJsonQuiet();
+        if (whitelist.size() != before) {
+            plugin.getLogger().info("[Bash] 白名单热重载: " + before + " → " + whitelist.size() + " 人");
+        }
+    }
+
+    /** 静默加载（不刷日志） */
+    private void loadUserJsonQuiet() {
+        whitelist.clear();
+        if (!userJsonFile.exists()) return;
+        try {
+            String content = new String(Files.readAllBytes(userJsonFile.toPath()));
+            for (String line : content.split("\\r?\\n")) {
+                String name = line.trim();
+                if (name.isEmpty() || name.startsWith("\"") || name.startsWith("//")) continue;
+                if (name.contains("资格") || name.contains("授权用户") || name.contains("拒绝读取")
+                        || name.contains("不填") || name.contains("默认模板")) continue;
+                whitelist.add(name);
+            }
+        } catch (IOException ignored) { }
+    }
+
     private void loadUserJson() {
         whitelist.clear();
         // 首次启动：从 jar 内模板复制到数据目录（管理员编辑副本，不动 jar 内模板）
@@ -121,6 +146,8 @@ public class LinuxShell {
     // ==================== 原生命令入口（无 /shell 前缀） ====================
 
     public boolean handleNative(CommandSender sender, String cmdName, String[] args) {
+        // ★ 每次执行 bash 指令前热重载 user.json——授权/解除授权即时生效，无需重启
+        hotReloadUserJson();
         if (!isAllowed(sender)) {
             // ★ 最小化信息透露：回通用帮助（不列指令、不泄露权限存在）
             sender.sendMessage(denyHelpText());
@@ -145,6 +172,8 @@ public class LinuxShell {
 
     /** /shell 复合入口（仍保留，支持 && 与 ;） */
     public boolean handle(CommandSender sender, String[] args) {
+        // ★ 热重载 user.json（授权/解除授权即时生效）
+        hotReloadUserJson();
         if (!isAllowed(sender)) {
             // ★ 最小化信息透露：回通用帮助（不列指令、不泄露权限存在）
             sender.sendMessage(denyHelpText());
