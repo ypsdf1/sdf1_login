@@ -219,6 +219,8 @@ public class Main extends JavaPlugin
     private TwoFactorManager twofa;
     /** Linux风格Shell（ls/rm/cat/sha256等，锁定/plugins内，面板服无shell时的临时替代） */
     private LinuxShell linuxShell;
+    /** 配置文件自修复（JSON/MD 指纹监听，规则移植自 IDE 插件） */
+    private ConfigFileWatcher configWatcher;
     private OrderManager orderManager;
     // ★ 第66批：物品堆叠数量修改管理器
     private StackConfigManager stackConfigMgr;
@@ -581,6 +583,9 @@ public class Main extends JavaPlugin
         //   必须在任何 Manager 读配置之前（illegal_domains.txt / chest/cfg.json /
         //   OP白名单/opwl.json / 各 md 配置都由它先对齐）。
         config.syncAllResourceTemplates();
+        // ★ 配置文件自修复：监听所有 JSON/MD 配置指纹，变化即校验修复（规则移植自 IDE 插件）
+        configWatcher = new ConfigFileWatcher(this);
+        configWatcher.start();
         config.loadMessages();
         config.loadSmtp();
         config.loadSettings();

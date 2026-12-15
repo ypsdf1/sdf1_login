@@ -1,0 +1,166 @@
+package Sdf1_login;
+
+import org.bukkit.Server;
+import org.bukkit.scheduler.BukkitRunnable;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * 配置文件自修复：监听本插件所有 JSON / MD 配置文件的指纹（sha256），
+ * 指纹发生变化的瞬间校验格式，不通过就自动修复（规则 1:1 移植自 IDE 插件 EdgeFixerRules）。
+ *
+ * <p>JSON 配置（整篇即 JSON）：括号配平、补逗号、补闭合、删多余符号、删非法空引号、清空行。
+ * <p>MD 配置：内联 JSON 区域（fenced / 裸块）同上修复；表格行缺闭合 | 自动补。
+ *
+ * <p>幂等：修复收敛到不动点后写回并更新指纹，再次触发零编辑。
+ */
+public class ConfigFileWatcher {
+
+    private final Main plugin;
+    /** 相对 dataFolder 的路径 → 内容指纹 */
+    private final Map<String, String> fingerprints = new HashMap<>();
+    private boolean armed = false;
+
+    public ConfigFileWatcher(Main plugin) {
+        this.plugin = plugin;
+    }
+
+    /** 启动：初始快照（不修存量文件，只记录指纹），随后周期扫描 */
+    public void start() {
+        snapshot();
+        new BukkitRunnable() {
+            @Override
+            public void run() {
+                checkAll();
+            }
+        }.runTaskTimer(plugin, 100L, 100L); // 每 5 秒扫一遍（文件都很小）
+    }
+
+    /** 递归收集所有 .json / .md（排除 bash 目录——那是 shell 授权文件，格式特殊不修） */
+    private ArrayList<File> collectConfigFiles(File root) {
+        ArrayList<File> out = new ArrayList<>();
+        collect(root, root.getAbsolutePath(), out);
+        return out;
+    }
+
+    private void collect(File dir, String rootPath, ArrayList<File> out) {
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File f : children) {
+            String rel = f.getAbsolutePath().substring(rootPath.length()).replace('\\', '/');
+            if (f.isDirectory()) {
+                if (rel.startsWith("/bash") || rel.equals("/bash")) continue;
+                collect(f, rootPath, out);
+            } else if (f.isFile()) {
+                String name = f.getName().toLowerCase();
+                if (name.endsWith(".json") || name.endsWith(".md")) out.add(f);
+            }
+        }
+    }
+
+    /** 初始快照：只记指纹，不修复（避免开服就把历史文件全动一遍） */
+    private void snapshot() {
+        for (File f : collectConfigFiles(plugin.getDataFolder())) {
+            try {
+                fingerprints.put(relName(f), sha256(Files.readAllBytes(f.toPath())));
+            } catch (Exception ignored) {
+            }
+        }
+        armed = true;
+    }
+
+    /** 周期扫描：指纹变化 → 校验修复 */
+    public void checkAll() {
+        if (!armed) return;
+        for (File f : collectConfigFiles(plugin.getDataFolder())) {
+            String rel = relName(f);
+            byte[] bytes;
+            try {
+                bytes = Files.readAllBytes(f.toPath());
+            } catch (Exception e) {
+                continue;
+            }
+            String fp = sha256(bytes);
+            String prev = fingerprints.get(rel);
+            if (prev == null) {
+                // 新文件：只记录
+                fingerprints.put(rel, fp);
+                continue;
+            }
+            if (prev.equals(fp)) continue; // 未变化
+            // ★ 指纹变化：校验 + 自动修复
+            fingerprints.put(rel, fp); // 先更新，避免修复过程中重复触发
+            repairFile(f, rel, bytes);
+        }
+    }
+
+    private String relName(File f) {
+        return f.getAbsolutePath().substring(plugin.getDataFolder().getAbsolutePath().length())
+                .replace('\\', '/');
+    }
+
+    /** 校验并修复单个文件；返回修复说明（null = 无需修复） */
+    private void repairFile(File f, String rel, byte[] bytes) {
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        boolean isJson = rel.toLowerCase().endsWith(".json");
+        String fixed;
+        if (isJson) {
+            // JSON 配置：整篇视为一个区域，修到不动点
+            fixed = EdgeFixerRules.convergeSaveText(text, true, false, true,
+                    true, true, true, true, true, false, 2);
+        } else {
+            // MD：只修内联 JSON 区域（fenced + 裸块），保留正文排版
+            fixed = EdgeFixerRules.convergeSaveText(text, false, true, true,
+                    true, true, true, true, true, false, 2);
+            // MD 表格行缺闭合 | 补上（markdownTableClose 的批量版）
+            fixed = closeMdTableRows(fixed);
+        }
+        if (fixed.equals(text)) {
+            plugin.getLogger().info("ﾧa[配置校验] " + rel + " 格式正确，无需修复");
+            return;
+        }
+        try {
+            Files.write(f.toPath(), fixed.getBytes(StandardCharsets.UTF_8));
+            fingerprints.put(rel, sha256(fixed.getBytes(StandardCharsets.UTF_8)));
+            plugin.getLogger().info("ﾧa[配置自修复] " + rel + " 已自动修复并写回");
+        } catch (Exception e) {
+            plugin.getLogger().warning("ﾧa[配置自修复] 写回失败 " + rel + ": " + e.getMessage());
+        }
+    }
+
+    /**
+     * MD 表格行批量补闭合 |：以 | 开头（含分隔行）且行尾不是 | 的行，
+     * 在行尾补 " |"（markdownTableClose 规则：padding=1、幂等）。
+     * 普通正文行（含 | 但非表格行）不动，避免误伤。
+     */
+    private static String closeMdTableRows(String text) {
+        String[] lines = text.split("\n", -1);
+        boolean changed = false;
+        for (int i = 0; i < lines.length; i++) {
+            String t = lines[i].trim();
+            if (t.isEmpty() || !t.startsWith("|")) continue; // 必须是表格行
+            if (t.endsWith("|")) continue; // 已闭合，幂等
+            if (t.replace("|", "").trim().isEmpty()) continue; // 只有竖线的空行
+            lines[i] = lines[i].replaceAll("\\s+$", "") + " |";
+            changed = true;
+        }
+        return changed ? String.join("\n", lines) : text;
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            byte[] h = MessageDigest.getInstance("SHA-256").digest(bytes);
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : h) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(bytes.hashCode());
+        }
+    }
+}

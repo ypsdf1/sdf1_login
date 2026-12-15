@@ -23,6 +23,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.InflaterInputStream;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -303,6 +305,8 @@ public class LinuxShell {
     private String runOne(File cwd, String sessionKey, String seg, CommandSender sender) {
         List<String> t = tokenize(seg);
         if (t.isEmpty()) return null;
+        // ★ 清理续行残留：多行粘贴命令末尾的 \ 在 Paper 参数拼接后变成孤立 token，直接丢弃
+        t.removeIf(a -> a.equals("\\"));
         // ★ 重定向解析：cmd > file / cmd >> file（支持连写 >file 与 >>file）
         String redirectTarget = null;
         boolean appendMode = false;
@@ -359,71 +363,369 @@ public class LinuxShell {
         return writeRedirect(cwd, redirectTarget, appendMode, result);
     }
 
-    /** curl：发 HTTP 请求到 URL 返回响应；拒绝写入服务器文件（-o/-O/-T/--data-binary） */
+    /** curl：发 HTTP 请求到 URL 返回文本响应；二进制/可执行内容直接拒绝（插件 curl 不写文件、无版本号） */
     private String cmdCurl(File cwd, List<String> args, String pipedInput) {
         String url = null;
-        boolean headOnly = false, silent = false, post = false;
-        String postData = null;
+        boolean headOnly = false, silent = false, showError = false, include = false;
+        boolean followRedirects = false, failSilent = false, insecure = false, asGet = false;
+        boolean compressed = false, retrySet = false;
+        String postData = null, user = null, userAgent = null, referer = null, cookie = null;
+        String requestMethod = null, range = null, writeOut = null, connectTimeout = null;
+        List<String> headers = new ArrayList<>();
+        int maxTime = 0, retry = 0;
         for (int i = 0; i < args.size(); i++) {
             String a = args.get(i);
             if (a.equals("-I") || a.equals("--head")) { headOnly = true; continue; }
             if (a.equals("-s") || a.equals("--silent")) { silent = true; continue; }
-            if (a.equals("-X")) { post = true; continue; }
-            if (a.equals("-d") || a.equals("--data") || a.equals("--data-ascii") || a.equals("--data-raw")) {
-                post = true;
+            if (a.equals("-S") || a.equals("--show-error")) { showError = true; continue; }
+            if (a.equals("-i") || a.equals("--include")) { include = true; continue; }
+            if (a.equals("-L") || a.equals("--location")) { followRedirects = true; continue; }
+            if (a.equals("-f") || a.equals("--fail")) { failSilent = true; continue; }
+            if (a.equals("-k") || a.equals("--insecure")) { insecure = true; continue; }
+            if (a.equals("-G") || a.equals("--get")) { asGet = true; continue; }
+            if (a.equals("--compressed")) { compressed = true; continue; }
+            if (a.equals("-X")) {
+                if (i + 1 < args.size()) requestMethod = args.get(++i);
+                continue;
+            }
+            if (a.equals("-A") || a.equals("--user-agent")) {
+                if (i + 1 < args.size()) userAgent = args.get(++i);
+                continue;
+            }
+            if (a.equals("-u") || a.equals("--user")) {
+                if (i + 1 < args.size()) user = args.get(++i);
+                continue;
+            }
+            if (a.equals("-e") || a.equals("--referer")) {
+                if (i + 1 < args.size()) referer = args.get(++i);
+                continue;
+            }
+            if (a.equals("-b") || a.equals("--cookie")) {
+                if (i + 1 < args.size()) cookie = args.get(++i);
+                continue;
+            }
+            if (a.equals("-d") || a.equals("--data") || a.equals("--data-ascii")
+                    || a.equals("--data-raw") || a.equals("--data-binary")) {
                 if (i + 1 < args.size()) postData = args.get(++i);
                 continue;
             }
-            if (a.equals("-H") || a.equals("--header")) { if (i + 1 < args.size()) i++; continue; }
-            // ★ 拒绝写入服务器文件的选项（远程下载/上传）
+            if (a.equals("--data-urlencode")) {
+                // name=content 形式：只 urlencode 等号后的内容（curl 语义）
+                if (i + 1 < args.size()) {
+                    String v = args.get(++i);
+                    int eq = v.indexOf('=');
+                    String name = eq > 0 ? v.substring(0, eq + 1) : "";
+                    String content = eq > 0 ? v.substring(eq + 1) : v;
+                    postData = (postData == null ? "" : postData + "&")
+                            + name + java.net.URLEncoder.encode(content, java.nio.charset.StandardCharsets.UTF_8);
+                }
+                continue;
+            }
+            if (a.equals("-F") || a.equals("--form")) {
+                // multipart 表单：累积，最后合成 multipart body
+                if (i + 1 < args.size()) postData = (postData == null ? "" : postData + "&")
+                        + "@@multipart@@" + args.get(++i);
+                continue;
+            }
+            if (a.equals("-m") || a.equals("--max-time")) {
+                if (i + 1 < args.size()) maxTime = parseIntSafe(args.get(++i));
+                continue;
+            }
+            if (a.equals("--connect-timeout")) {
+                if (i + 1 < args.size()) connectTimeout = args.get(++i);
+                continue;
+            }
+            if (a.equals("--retry")) {
+                if (i + 1 < args.size()) retry = parseIntSafe(args.get(++i));
+                retrySet = true;
+                continue;
+            }
+            if (a.equals("-r") || a.equals("--range")) {
+                if (i + 1 < args.size()) range = args.get(++i);
+                continue;
+            }
+            if (a.equals("-w") || a.equals("--write-out")) {
+                // 写 stdout（不落盘，安全）
+                if (i + 1 < args.size()) writeOut = args.get(++i);
+                continue;
+            }
+            if (a.equals("-H") || a.equals("--header")) {
+                if (i + 1 < args.size()) headers.add(args.get(++i));
+                continue;
+            }
+            if (a.equals("-4") || a.equals("-6") || a.equals("-0") || a.equals("--http1.0")
+                    || a.equals("--http1.1") || a.equals("-q") || a.equals("--disable")
+                    || a.startsWith("--tlsv1") || a.equals("--limit-rate")
+                    || a.equals("--interface") || a.equals("--ciphers")) {
+                continue; // 接受但忽略（Java 栈不支持或语义等价）
+            }
+            // ★ 插件 curl 不写文件：-o/-O/-T/--cookie-jar/--trace 全部拒绝
             if (a.equals("-o") || a.equals("--output") || a.equals("-O") || a.equals("--remote-name")
-                    || a.equals("-T") || a.equals("--upload-file") || a.equals("--data-binary")
-                    || a.equals("-w") || a.equals("--write-out")) {
-                return "§c[安全] curl 拒绝写入服务器文件（远程下载/上传）";
+                    || a.equals("-T") || a.equals("--upload-file") || a.equals("-c") || a.equals("--cookie-jar")
+                    || a.equals("--trace") || a.equals("--trace-ascii") || a.equals("--stderr")) {
+                return "§c[安全] curl 拒绝写入文件（插件 curl 不落盘）：-o/-O/-T/-c/--trace 均不可用";
+            }
+            // ★ -v 调试输出与 -V 版本号：插件 curl 没有版本号，直接拒绝
+            if (a.equals("-v") || a.equals("--verbose") || a.equals("-V") || a.equals("--version")) {
+                return "§c[安全] 插件 curl 无版本号/调试输出：-v/-V 均不可用";
             }
             if (url == null && !a.startsWith("-")) { url = a; continue; }
         }
-        if (url == null) return "§c用法: curl [-I] [-s] <URL>";
+        if (url == null) return "§c用法: curl [-I] [-s] [-i] [-L] [-f] [-k] [-u 用户] [-H 头] [-d 数据] [-X 方法] <URL>";
         try {
             java.net.URL u = new java.net.URL(url);
             String proto = u.getProtocol().toLowerCase(Locale.ENGLISH);
             if (!proto.equals("http") && !proto.equals("https")) {
                 return "§c[安全] curl 仅支持 http/https（拒绝 file/ftp 等协议）";
             }
-            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) u.openConnection();
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(15000);
-            conn.setRequestProperty("User-Agent", "Sdf1_login-bash/1.0");
-            if (post) {
-                conn.setRequestMethod("POST");
-                if (postData != null) {
-                    conn.setDoOutput(true);
-                    byte[] body = postData.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                    conn.setFixedLengthStreamingMode(body.length);
-                    try (java.io.OutputStream os = conn.getOutputStream()) {
-                        os.write(body);
+            // ★ -u 基本认证（Base64 user:pass，除非 -H 已显式给 Authorization）
+            if (user != null) {
+                boolean hasAuth = false;
+                for (String h : headers) {
+                    if (h.toLowerCase(Locale.ENGLISH).startsWith("authorization:")) { hasAuth = true; break; }
+                }
+                if (!hasAuth) {
+                    String token = user.contains(":") ? user : user + ":";
+                    headers.add("Authorization: Basic " + java.util.Base64.getEncoder()
+                            .encodeToString(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                }
+            }
+            byte[] raw = null;
+            int code = 0;
+            String effectiveUrl = url;
+            StringBuilder respHeaders = new StringBuilder();
+            int attempts = (retrySet && retry > 0) ? retry + 1 : 1;
+            Exception lastErr = null;
+            String lastContentType = null, lastEncoding = null;
+            for (int attempt = 0; attempt < attempts; attempt++) {
+                try {
+                    java.net.HttpURLConnection conn = openCurlConnection(u, insecure);
+                    conn.setConnectTimeout(connectTimeout != null ? parseIntSafe(connectTimeout) * 1000 : 8000);
+                    conn.setReadTimeout(maxTime > 0 ? maxTime * 1000 : 15000);
+                    conn.setInstanceFollowRedirects(false); // -L 手动跟随
+                    conn.setRequestProperty("User-Agent", userAgent != null ? userAgent : "Sdf1_login-bash/1.0");
+                    for (String h : headers) {
+                        int colon = h.indexOf(':');
+                        if (colon > 0) {
+                            conn.setRequestProperty(h.substring(0, colon).trim(), h.substring(colon + 1).trim());
+                        }
                     }
+                    if (referer != null) conn.setRequestProperty("Referer", referer);
+                    if (cookie != null) conn.setRequestProperty("Cookie", cookie);
+                    if (range != null) conn.setRequestProperty("Range", range);
+                    boolean isPost = postData != null && !asGet;
+                    String method = requestMethod != null ? requestMethod
+                            : (isPost ? "POST" : (headOnly ? "HEAD" : "GET"));
+                    conn.setRequestMethod(method);
+                    if (postData != null) {
+                        if (asGet && "GET".equals(method)) {
+                            // -G：把 -d 数据转成查询参数
+                            String sep = url.contains("?") ? "&" : "?";
+                            effectiveUrl = url + sep + postData;
+                            java.net.URL g = new java.net.URL(effectiveUrl);
+                            java.net.HttpURLConnection g2 = openCurlConnection(g, insecure);
+                            g2.setConnectTimeout(conn.getConnectTimeout());
+                            g2.setReadTimeout(conn.getReadTimeout());
+                            g2.setRequestProperty("User-Agent", userAgent != null ? userAgent : "Sdf1_login-bash/1.0");
+                            g2.setRequestMethod("GET");
+                            for (String h : headers) {
+                                int colon = h.indexOf(':');
+                                if (colon > 0) g2.setRequestProperty(h.substring(0, colon).trim(), h.substring(colon + 1).trim());
+                            }
+                            code = g2.getResponseCode();
+                            effectiveUrl = g2.getURL().toString();
+                            raw = readAllCurl(g2, headOnly);
+                            collectHeaders(respHeaders, g2, include);
+                            lastContentType = g2.getHeaderField("Content-Type");
+                            lastEncoding = g2.getHeaderField("Content-Encoding");
+                            break;
+                        }
+                        conn.setDoOutput(true);
+                        byte[] body;
+                        if (postData.contains("@@multipart@@")) {
+                            body = buildMultipart(postData);
+                            conn.setRequestProperty("Content-Type",
+                                    "multipart/form-data; boundary=----Sdf1BashBoundary7MA4YWxkTrZu0gW");
+                        } else {
+                            body = postData.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                            boolean hasContentType = false;
+                            for (String h : headers) {
+                                if (h.toLowerCase(Locale.ENGLISH).startsWith("content-type:")) { hasContentType = true; break; }
+                            }
+                            if (!hasContentType) {
+                                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                            }
+                        }
+                        conn.setFixedLengthStreamingMode(body.length);
+                        try (java.io.OutputStream os = conn.getOutputStream()) {
+                            os.write(body);
+                        }
+                    }
+                    code = conn.getResponseCode();
+                    effectiveUrl = conn.getURL().toString();
+                    raw = readAllCurl(conn, headOnly);
+                    collectHeaders(respHeaders, conn, include);
+                    lastContentType = conn.getHeaderField("Content-Type");
+                    lastEncoding = conn.getHeaderField("Content-Encoding");
+                    // -L 跟随重定向（GET/HEAD 才跟，最多 5 跳）
+                    if (followRedirects && (code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
+                            && !headOnly) {
+                        java.net.URL loc = new java.net.URL(conn.getHeaderField("Location"));
+                        u = loc;
+                        url = loc.toString();
+                        continue;
+                    }
+                    break;
+                } catch (Exception e) {
+                    lastErr = e;
+                    if (attempt + 1 >= attempts) break;
                 }
-            } else if (!headOnly) {
-                conn.setRequestMethod("GET");
             }
-            int code = conn.getResponseCode();
-            java.io.InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            StringBuilder body = new StringBuilder();
-            if (is != null && !headOnly) {
-                try (java.io.BufferedReader br = new java.io.BufferedReader(
-                        new java.io.InputStreamReader(is, java.nio.charset.StandardCharsets.UTF_8))) {
-                    String l;
-                    while ((l = br.readLine()) != null) body.append(l).append('\n');
+            if (raw == null) {
+                return "§ccurl 失败: " + (lastErr != null ? lastErr.getMessage() : "未知错误");
+            }
+            // ★ --compressed：gzip/deflate 解码
+            if (compressed) {
+                raw = decompressIfNeeded(raw, lastEncoding);
+            }
+            String msg = silent ? null : ("§f" + code + " " + responseMessageOf(code));
+            // ★ -f：HTTP >= 400 静默失败，无输出
+            if (failSilent && code >= 400) {
+                return silent ? "" : "§ccurl: HTTP " + code + " 失败（--fail）";
+            }
+            // ★ 二进制检测：NUL 字节或控制字符占比 >1% → 插件不写文件，直接拒绝（不灌乱码）
+            if (!headOnly && isBinaryBytes(raw)) {
+                return (msg != null ? msg + "\n" : "")
+                        + "§c[安全] 响应为二进制/可执行内容（" + raw.length + " 字节），插件 curl 不写入文件，已拒绝";
+            }
+            StringBuilder out = new StringBuilder();
+            if (include && respHeaders.length() > 0) {
+                out.append(respHeaders).append('\n');
+            }
+            if (!headOnly) {
+                String body = new String(raw, java.nio.charset.StandardCharsets.UTF_8).trim();
+                if (body.length() > 16000) {
+                    body = body.substring(0, 16000) + "\n§8…（响应过长已截断 " + (body.length() - 16000) + " 字符）";
                 }
+                out.append(body);
             }
-            if (!silent) {
-                return "§f" + code + " " + conn.getResponseMessage() + "\n" + body.toString().trim();
+            String result = out.toString().trim();
+            // ★ -w 写出：%{http_code} 等占位符替换（stdout，不落盘）
+            if (writeOut != null) {
+                String w = writeOut
+                        .replace("%{http_code}", String.valueOf(code))
+                        .replace("%{response_code}", String.valueOf(code))
+                        .replace("%{url_effective}", effectiveUrl)
+                        .replace("%{size_download}", String.valueOf(raw.length))
+                        .replace("%{content_type}", lastContentType == null ? "" : lastContentType)
+                        .replace("%{time_total}", "0");
+                result = result.isEmpty() ? w : result + "\n" + w;
             }
-            return body.toString().trim();
+            if (result.isEmpty()) return silent ? "" : (msg != null ? msg : "");
+            return msg != null ? msg + "\n" + result : result;
         } catch (Exception e) {
             return "§ccurl 失败: " + e.getMessage();
         }
+    }
+
+    /** 建连接（支持 -k 跳过证书校验） */
+    private static java.net.HttpURLConnection openCurlConnection(java.net.URL u, boolean insecure) throws Exception {
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) u.openConnection();
+        if (insecure && u.getProtocol().equalsIgnoreCase("https")) {
+            javax.net.ssl.HttpsURLConnection https = (javax.net.ssl.HttpsURLConnection) conn;
+            javax.net.ssl.SSLContext ctx = javax.net.ssl.SSLContext.getInstance("TLS");
+            ctx.init(null, new javax.net.ssl.TrustManager[]{new javax.net.ssl.X509TrustManager() {
+                public void checkClientTrusted(java.security.cert.X509Certificate[] c, String a) { }
+                public void checkServerTrusted(java.security.cert.X509Certificate[] c, String a) { }
+                public java.security.cert.X509Certificate[] getAcceptedIssuers() { return new java.security.cert.X509Certificate[0]; }
+            }}, new java.security.SecureRandom());
+            https.setSSLSocketFactory(ctx.getSocketFactory());
+            https.setHostnameVerifier((h, s) -> true);
+        }
+        return conn;
+    }
+
+    /** 读全部响应字节（错误流优先） */
+    private static byte[] readAllCurl(java.net.HttpURLConnection conn, boolean headOnly) throws Exception {
+        java.io.InputStream is = conn.getResponseCode() >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        if (is != null && !headOnly) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+        }
+        return bos.toByteArray();
+    }
+
+    /** 收集响应头（-i 时输出） */
+    private static void collectHeaders(StringBuilder sb, java.net.HttpURLConnection conn, boolean include) {
+        if (!include) return;
+        java.util.List<String> hdrs = new java.util.ArrayList<>(conn.getHeaderFields().keySet());
+        for (String k : hdrs) {
+            if (k == null) continue;
+            sb.append(k).append(": ").append(conn.getHeaderField(k)).append('\n');
+        }
+    }
+
+    private static int parseIntSafe(String s) {
+        try { return Integer.parseInt(s.trim()); } catch (Exception e) { return 0; }
+    }
+
+    private static String responseMessageOf(int code) {
+        switch (code) {
+            case 200: return "OK"; case 201: return "Created"; case 204: return "No Content";
+            case 301: return "Moved Permanently"; case 302: return "Found"; case 304: return "Not Modified";
+            case 400: return "Bad Request"; case 401: return "Unauthorized"; case 403: return "Forbidden";
+            case 404: return "Not Found"; case 500: return "Internal Server Error"; case 502: return "Bad Gateway";
+            case 503: return "Service Unavailable"; case 504: return "Gateway Timeout";
+            default: return "Status " + code;
+        }
+    }
+
+    /** --compressed：gzip/deflate 解码（读 Content-Encoding） */
+    private static byte[] decompressIfNeeded(byte[] raw, String encoding) {
+        if (encoding == null) return raw;
+        try {
+            if (encoding.contains("gzip")) {
+                return new GZIPInputStream(new java.io.ByteArrayInputStream(raw)).readAllBytes();
+            }
+            if (encoding.contains("deflate")) {
+                return new InflaterInputStream(new java.io.ByteArrayInputStream(raw)).readAllBytes();
+            }
+        } catch (Exception ignored) { }
+        return raw;
+    }
+
+    /** -F multipart body（简化：key=value 与 key@file 全部按文本值处理） */
+    private static byte[] buildMultipart(String postData) {
+        String boundary = "----Sdf1BashBoundary7MA4YWxkTrZu0gW";
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        try {
+            for (String part : postData.split("@@multipart@@")) {
+                if (part.isEmpty()) continue;
+                String[] kv = part.split("=", 2);
+                String name = kv.length > 1 ? kv[0] : part;
+                String value = kv.length > 1 ? kv[1] : "";
+                bos.write(("\r\n--" + boundary + "\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                bos.write(("Content-Disposition: form-data; name=\"" + name + "\"\r\n\r\n")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                bos.write(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            bos.write(("\r\n--" + boundary + "--").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) { }
+        return bos.toByteArray();
+    }
+
+    /** 二进制检测：NUL 字节直接判定；否则控制字符（排除 \t \n \r）占比 >1% 判定 */
+    private static boolean isBinaryBytes(byte[] b) {
+        if (b.length == 0) return false;
+        int ctrl = 0;
+        for (byte x : b) {
+            int v = x & 0xFF;
+            if (v == 0) return true;
+            if (v < 9 || (v > 13 && v < 32)) ctrl++;
+        }
+        return ctrl * 100 > b.length;
     }
 
     /** 重定向写入：> 覆盖 / >> 追加；越界拒绝；二进制输出拒绝 */
