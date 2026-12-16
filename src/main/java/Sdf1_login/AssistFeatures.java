@@ -147,22 +147,24 @@ public class AssistFeatures implements Listener {
             globalElytra = false;
             globalTool = false;
             globalPotion = false;
+            globalFakeSneak = false;
+            globalFreePlace = false;
             String md = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
-            // md 表格：| 配置项目 | 值 | → 键值对
+            // ★ 只解析第一张表（配置区域开始→结束），第二张是文档表（默认值列会污染真实配置）
             java.util.Map<String, String> kv = new java.util.LinkedHashMap<>();
-            boolean inTable = false;
+            boolean inConfig = false;
             for (String line : md.split("\n")) {
                 String t = line.trim();
+                if (t.contains("配置区域开始")) { inConfig = true; continue; }
+                if (t.contains("配置区域结束")) { inConfig = false; continue; }
+                if (!inConfig) continue;
                 if (t.startsWith("|") && t.contains("---")) continue;
-                if (t.startsWith("|") && !inTable) { inTable = true; continue; }
-                if (t.startsWith("|") && inTable) {
+                if (t.startsWith("|")) {
                     String[] parts = t.split("\\|");
                     if (parts.length >= 3 && !parts[1].trim().isEmpty()) {
                         kv.put(parts[1].trim(), parts[2].trim());
                     }
-                    continue;
                 }
-                if (inTable && !t.startsWith("|")) inTable = false;
             }
             // ★ 前提开关：配置文件里对应选项必须是开着的状态
             String e = kv.get("是否启用自动鞘翅");
@@ -172,7 +174,9 @@ public class AssistFeatures implements Listener {
                     || r.equals("替换") || r.equals("对调"));
             String pot = kv.get("药水自动续费");
             globalPotion = pot != null && (pot.equals("是") || pot.equals("开") || pot.equals("true") || pot.equals("1"));
-            String fs = kv.get("是否启用自动伪潜行");
+            // ★ 伪潜行：配置里有两个键（是否启用伪潜行=是 / 是否启用自动伪潜行=否），读"是"那个
+            String fs = kv.get("是否启用伪潜行");
+            if (fs == null) fs = kv.get("是否启用自动伪潜行");
             globalFakeSneak = fs != null && (fs.equals("是") || fs.equals("开") || fs.equals("true") || fs.equals("1"));
             String fp = kv.get("是否启用自由放置");
             globalFreePlace = fp != null && (fp.equals("是") || fp.equals("开") || fp.equals("true") || fp.equals("1"));
