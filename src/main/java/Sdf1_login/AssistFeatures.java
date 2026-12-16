@@ -271,7 +271,7 @@ public class AssistFeatures implements Listener {
         Material m = hand.getType();
         if (!isTool(m) || m.getMaxDurability() <= 0) return;
         float used = usedRatio(hand);
-        if (used < 0.10f) return; // 剩余≥90% 不动
+        if (used < 0.90f) return; // 剩余>10% 不动（手持剩余<10% 才发起对调）
         // 背包找同款且剩余≥90%的最高耐久槽位
         PlayerInventory inv = p.getInventory();
         int bestSlot = -1;
