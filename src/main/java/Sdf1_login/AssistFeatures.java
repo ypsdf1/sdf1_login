@@ -359,6 +359,8 @@ public class AssistFeatures implements Listener {
         }
         list.add(new PotionRecord(eff.getType(), eff.getAmplifier(),
                 System.currentTimeMillis() + addMs));
+        plugin.getLogger().info("[辅助功能] " + name + " 喝药记录: " + eff.getType().getName()
+                + " 时长" + eff.getDuration() + "tick → 墙钟" + (addMs / 1000) + "s");
     }
 
     /**
@@ -489,6 +491,9 @@ public class AssistFeatures implements Listener {
             }
             lastProbeTick = t;
             lastProbeMs = ms;
+            if ((t / 100) % 5 != ((t - 20) / 100) % 5) {
+                plugin.getLogger().info("[辅助功能] TPS实测: " + (int) measuredTps);
+            }
             if (!globalPotion) return;
             for (Player p : Bukkit.getOnlinePlayers()) checkPotionRenew(p);
         }, 20L, 20L);
