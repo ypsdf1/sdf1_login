@@ -6,9 +6,11 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerItemDamageEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -38,7 +40,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *      玩家已穿鞘翅 → 不干涉；背包也没有 → 放手交还原版。
  *   2) 工具自动切换：手持低耐久工具（剩余<10%）→ 背包同款满耐久（剩余≥90%）对调。
  *   3) 药水自动续费：墙钟校正（游戏内到期但墙钟未到→补buff；墙钟到期→抹除）；
- *      墙钟剩余<30s→扣背包最短时长药水续费（续费时长=扣除药水的实际时长）。
+ *      墙钟剩余<总时长的20%→扣背包最短时长药水续费（续费时长=扣除药水的实际时长）。
  *   4) 伪潜行：站在方块边缘走路不会自然掉下（水平移动无支撑→自动潜行拦下；
  *      跳跃/挖脚下方块不干预）。
  *   5) 自由放置：非重力方块允许凭空放置（无支撑也放；重力方块交还原版）。
@@ -363,8 +365,9 @@ public class AssistFeatures implements Listener {
         final org.bukkit.potion.PotionEffectType type;
         int amplifier; // 非 final：喝药加时时更新
         long expireWallMs; // 非 final：续费顺延
-        PotionRecord(org.bukkit.potion.PotionEffectType t, int a, long e) {
-            type = t; amplifier = a; expireWallMs = e;
+        long totalDurationMs; // 非 final：喝药加时时累加（续费阈值=总时长的20%）
+        PotionRecord(org.bukkit.potion.PotionEffectType t, int a, long e, long d) {
+            type = t; amplifier = a; expireWallMs = e; totalDurationMs = d;
         }
     }
     private final Map<String, List<PotionRecord>> activePotions = new ConcurrentHashMap<>();
@@ -420,7 +423,7 @@ public class AssistFeatures implements Listener {
         for (PotionRecord r : list) {
             if (r.type == eff.getType()) {
                 r.expireWallMs += addMs;
-                // ★ 更新 amplifier——事件可能先触发 amp=0 再触发 amp=1，取最大
+                r.totalDurationMs += addMs;
                 if (eff.getAmplifier() > r.amplifier) r.amplifier = eff.getAmplifier();
                 plugin.getLogger().info("[辅助功能] " + name + " 喝药加时: " + eff.getType().getName()
                         + " +" + (addMs / 1000) + "s amp=" + r.amplifier);
@@ -428,7 +431,7 @@ public class AssistFeatures implements Listener {
             }
         }
         list.add(new PotionRecord(eff.getType(), eff.getAmplifier(),
-                System.currentTimeMillis() + addMs));
+                System.currentTimeMillis() + addMs, addMs));
         plugin.getLogger().info("[辅助功能] " + name + " 喝药记录: " + eff.getType().getName()
                 + " 游戏内" + eff.getDuration() + "tick → 墙钟" + (addMs / 1000) + "s");
     }
@@ -437,7 +440,7 @@ public class AssistFeatures implements Listener {
      * 墙钟校正扫描（1s 一次，只遍历 activePotions 记录表，开销可忽略）：
      * ① 墙钟到期 → 抹除记录（若游戏内仍有该效果 → removePotionEffect 强制同步，tick 被调延长的情况）；
      * ② 游戏内效果没了但墙钟未到 → 补 buff（tick 被调/没足额给）；
-     * ③ 墙钟剩余 <30s → 续费。
+     * ③ 墙钟剩余 < 总时长的 20% → 续费。
      */
     private void checkPotionRenew(Player p) {
         String name = p.getName();
@@ -468,7 +471,8 @@ public class AssistFeatures implements Listener {
                         + "tick(tps=" + (int) measuredTps + ") 补后复查=" + after);
             }
             if (!playerOn) continue;
-            if (rec.expireWallMs - now < 30_000L) {
+            // ★ 续费阈值：剩余时间 ≤ 总时长的 20%（不固定 30s，短时长药水也能正确触发）
+            if (rec.expireWallMs - now < rec.totalDurationMs * 0.2) {
                 int slot = findShortestPotion(p.getInventory());
                 if (slot < 0) continue; // 背包没有 → 放手（到期自然消失）
                 ItemStack potion = p.getInventory().getItem(slot);
@@ -483,8 +487,14 @@ public class AssistFeatures implements Listener {
                 p.addPotionEffect(new org.bukkit.potion.PotionEffect(
                         rec.type, Math.max(20, (int) renewTicks), rec.amplifier));
                 changed = true;
+                // ★ 标题栏通知：扣除xx药水(等级)1瓶，续费xx秒，到期时间还剩xx秒
+                long remainAfter = rec.expireWallMs - now;
+                p.sendMessage("§a[辅助功能] §f扣除" + eff.getType().getName()
+                        + "(等级" + (rec.amplifier + 1) + ")1瓶，续费" + (durMs / 1000) + "秒，"
+                        + "到期时间还剩" + (remainAfter / 1000) + "秒");
                 plugin.getLogger().info("[辅助功能] " + name + " 药水续费: " + rec.type.getName()
-                        + " 扣" + (durMs / 1000) + "s药水(剩" + (amt - 1) + "瓶) 续费" + (durMs / 1000) + "s");
+                        + " 扣" + (durMs / 1000) + "s药水(剩" + (amt - 1) + "瓶) 续费" + (durMs / 1000) + "s"
+                        + " 到期剩" + (remainAfter / 1000) + "s");
             }
         }
         if (changed && list.isEmpty()) activePotions.remove(name);
@@ -539,16 +549,17 @@ public class AssistFeatures implements Listener {
     /**
      * 伪潜行：玩家站在方块边缘走路不会自然掉下——水平移动且目标脚下无支撑时
      * 自动设潜行拦下；回到有支撑的位置解除。跳跃（向上移动）/挖脚下方块不干预。
+     * ★ 不检查 isOnGround()：玩家走到边缘时 isOnGround 已为 false，
+     *   若检查则永远无法触发伪潜行。改为只看水平移动 + 脚下是否有支撑。
      */
     @EventHandler
     public void onSneakMove(PlayerMoveEvent e) {
         if (!globalFakeSneak) return;
         Player p = e.getPlayer();
         if (!getSetting(p.getName(), "fake_sneak")) return;
-        // 只在水平移动时判定（垂直移动=跳跃，不干预）
+        // 只在水平移动时判定（纯垂直移动=跳跃/下落，不干预）
         if (e.getFrom().getX() == e.getTo().getX() && e.getFrom().getZ() == e.getTo().getZ()) return;
         if (e.getTo().getY() > e.getFrom().getY() + 0.01) return; // 向上=跳跃，放行
-        if (!p.isOnGround()) return; // 空中不干预
         String name = p.getName();
         Block below = e.getTo().getBlock().getRelative(BlockFace.DOWN);
         boolean supported = below.getType().isBlock();
@@ -572,31 +583,74 @@ public class AssistFeatures implements Listener {
 
     /**
      * 自由放置：非重力方块允许凭空放置（无支撑也不拦）。
-     * 原版要求支撑 → 取消原版放置，手动 setType + 消耗手持物品。
+     * ★ Bug 修复：e.getBlockPlaced().getType() 在事件触发时返回 AIR（方块还没放下去），
+     *   不是玩家手持的方块材质 → 必须用 e.getItemInHand().getType() 拿实际材质。
+     * ★ 兜底：客户端在「无支撑」时可能不发放置包 → BlockPlaceEvent 不触发。
+     *   加 PlayerInteractEvent 兜底捕获 RIGHT_CLICK_BLOCK 手动放置。
      */
-    @EventHandler
+    @EventHandler(priority = EventPriority.LOWEST)
     public void onFreePlace(BlockPlaceEvent e) {
         if (!globalFreePlace) return;
         Player p = e.getPlayer();
         if (!getSetting(p.getName(), "free_place")) return;
-        Material m = e.getBlockPlaced().getType();
+        ItemStack handItem = e.getItemInHand();
+        if (handItem == null) return;
+        Material m = handItem.getType();
+        if (m == null || !m.isBlock()) return; // 只处理方块
         if (isGravityBlock(m)) return; // 重力方块交还原版
-        Block below = e.getBlockPlaced().getRelative(BlockFace.DOWN);
-        if (below.getType().isBlock()) return; // 有支撑 → 原版正常放置
+        Block target = e.getBlockPlaced();
+        // 检查支撑：地面（下方）或墙壁（四方向）
+        Block below = target.getRelative(BlockFace.DOWN);
+        if (below.getType().isBlock()) return; // 有地面支撑 → 原版正常放置
+        for (BlockFace face : new BlockFace[]{BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST}) {
+            if (target.getRelative(face).getType().isBlock()) return; // 有墙壁支撑 → 原版正常放置
+        }
         // ★ 无支撑空中放置：取消原版，手动放置 + 消耗物品
         e.setCancelled(true);
-        e.getBlockPlaced().setType(m, false);
-        ItemStack hand = (e.getHand() == EquipmentSlot.OFF_HAND)
-                ? p.getInventory().getItemInOffHand()
-                : p.getInventory().getItemInMainHand();
-        if (hand != null && hand.getType() == m && hand.getAmount() > 0) {
-            hand.setAmount(hand.getAmount() - 1);
-            if (hand.getAmount() <= 0) {
-                if (e.getHand() == EquipmentSlot.OFF_HAND)
-                    p.getInventory().setItemInOffHand(null);
-                else
-                    p.getInventory().setItemInMainHand(null);
-            }
+        target.setType(m, false);
+        consumeHandItem(p, handItem, e.getHand());
+    }
+
+    /**
+     * ★ 兜底：无支撑时客户端可能不发放置包 → BlockPlaceEvent 不触发。
+     * 用 PlayerInteractEvent 捕获 RIGHT_CLICK_BLOCK，手动判断是否需要自由放置。
+     */
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onFreePlaceInteract(org.bukkit.event.player.PlayerInteractEvent e) {
+        if (!globalFreePlace) return;
+        if (e.getAction() != org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK) return;
+        Player p = e.getPlayer();
+        if (!getSetting(p.getName(), "free_place")) return;
+        ItemStack handItem = e.getItem();
+        if (handItem == null) return;
+        Material m = handItem.getType();
+        if (m == null || !m.isBlock()) return;
+        if (isGravityBlock(m)) return;
+        Block clicked = e.getClickedBlock();
+        Block target = clicked.getRelative(e.getBlockFace()); // 点击面的方块位置 = 放置位置
+        // 目标位置必须是空气（否则原版会正常处理）
+        if (!target.getType().isAir()) return;
+        // 检查支撑
+        Block below = target.getRelative(BlockFace.DOWN);
+        if (below.getType().isBlock()) return;
+        for (BlockFace face : new BlockFace[]{BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST}) {
+            if (target.getRelative(face).getType().isBlock()) return;
+        }
+        // ★ 无支撑 → 取消原版，手动放置
+        e.setCancelled(true);
+        target.setType(m, false);
+        consumeHandItem(p, handItem, e.getHand());
+    }
+
+    /** 消耗手持物品 1 个（数量到 0 则清空槽位） */
+    private void consumeHandItem(Player p, ItemStack handItem, EquipmentSlot slot) {
+        if (handItem.getAmount() > 1) {
+            handItem.setAmount(handItem.getAmount() - 1);
+        } else {
+            if (slot == EquipmentSlot.OFF_HAND)
+                p.getInventory().setItemInOffHand(null);
+            else
+                p.getInventory().setItemInMainHand(null);
         }
     }
 
