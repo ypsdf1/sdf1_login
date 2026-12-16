@@ -6,6 +6,8 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.player.PlayerEvent;
 import org.bukkit.event.player.PlayerItemHeldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
@@ -108,15 +110,21 @@ public class AssistFeatures implements Listener {
     }
 
     // ================= 全局配置（配置文件.md 前提开关） =================
+    private long cfgMtime = -1;
+
     public void reloadGlobal() {
-        globalElytra = false;
-        globalTool = false;
+        // 热重载：文件 mtime 变化才重读（2s 轮询零开销）
         try {
             File f = new File(dbDir(), "配置文件.md");
             if (!f.exists()) {
                 try { plugin.saveResource("灵魂出窍和自由放置/配置文件.md", false); } catch (Exception ignored) {}
             }
             if (!f.exists()) return;
+            long mt = f.lastModified();
+            if (mt == cfgMtime) return;
+            cfgMtime = mt;
+            globalElytra = false;
+            globalTool = false;
             String md = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
             // md 表格：| 配置项目 | 值 | → 键值对
             java.util.Map<String, String> kv = new java.util.LinkedHashMap<>();
@@ -291,6 +299,8 @@ public class AssistFeatures implements Listener {
         if (curSlot < 0) return;
         inv.setItem(curSlot, good);
         inv.setItem(bestSlot, hand);
+        plugin.getLogger().info("[辅助功能] " + p.getName() + " 工具对调: " + m.name()
+                + " 手持剩余" + Math.round((1 - used) * 100) + "% ↔ 背包剩余" + Math.round((1 - bestUsed) * 100) + "%");
     }
 
     @EventHandler
@@ -298,17 +308,30 @@ public class AssistFeatures implements Listener {
         checkToolSwap(e.getPlayer());
     }
 
+    /** 挖矿瞬间触发（工具耐久主要消耗场景） */
+    @EventHandler
+    public void onBlockBreak(BlockBreakEvent e) {
+        checkToolSwap(e.getPlayer());
+    }
+
+    /** 攻击瞬间触发 */
+    @EventHandler
+    public void onAttack(EntityDamageByEntityEvent e) {
+        if (e.getDamager() instanceof Player p) checkToolSwap(p);
+    }
+
     @EventHandler
     public void onJoin(PlayerJoinEvent e) {
         Bukkit.getScheduler().runTask(plugin, () -> checkToolSwap(e.getPlayer()));
     }
 
-    /** 周期扫描（5s 一次，主线程；在线人数可控） */
+    /** 周期扫描（2s 一次，主线程；顺带热重载 md 配置——改完文件无需重启） */
     public void startScanner() {
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            reloadGlobal();
             if (!globalTool) return;
             for (Player p : Bukkit.getOnlinePlayers()) checkToolSwap(p);
-        }, 100L, 100L);
+        }, 40L, 40L);
     }
 
     @EventHandler
