@@ -9,8 +9,6 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.player.PlayerEvent;
-import org.bukkit.event.player.PlayerItemHeldEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.Inventory;
@@ -216,6 +214,7 @@ public class AssistFeatures implements Listener {
     }
 
     private void toggle(Player p, String col) {
+        reloadGlobal(); // 开关切换时顺手刷新全局前提
         boolean cur = getSetting(p.getName(), col);
         setSetting(p.getName(), col, !cur);
         p.sendMessage("§a[辅助功能] " + labelOf(col) + "：§e" + (!cur ? "开" : "关"));
@@ -303,41 +302,47 @@ public class AssistFeatures implements Listener {
                 + " 手持剩余" + Math.round((1 - used) * 100) + "% ↔ 背包剩余" + Math.round((1 - bestUsed) * 100) + "%");
     }
 
-    @EventHandler
-    public void onHeld(PlayerItemHeldEvent e) {
-        checkToolSwap(e.getPlayer());
+    /** 玩家+工具类型 → 上次触发时间戳（每分钟每玩家每种工具只触发一次） */
+    private final Map<String, Long> lastScanTs = new ConcurrentHashMap<>();
+
+    /**
+     * ★ 工具使用触发（替代轮询）：玩家使用工具瞬间调用。
+     * 去重键 = 玩家名 + 工具类型：同玩家同工具 1 分钟内只触发一次（减轻服务器压力）；
+     * 换工具 / 别的玩家用工具 → 键不同 → 再次触发热重载 + 扫描。
+     */
+    public void onToolUse(Player p) {
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        if (hand == null || hand.getAmount() != 1) return;
+        Material m = hand.getType();
+        if (!isTool(m)) return;
+        String key = p.getName() + ":" + m.name();
+        long now = System.currentTimeMillis();
+        Long last = lastScanTs.get(key);
+        if (last != null && now - last < 60_000L) return; // 1 分钟内同玩家同工具 → 跳过
+        lastScanTs.put(key, now);
+        reloadGlobal();   // 触发热重载（mtime 未变则零开销）
+        checkToolSwap(p); // 扫描对调
     }
 
     /** 挖矿瞬间触发（工具耐久主要消耗场景） */
     @EventHandler
     public void onBlockBreak(BlockBreakEvent e) {
-        checkToolSwap(e.getPlayer());
+        onToolUse(e.getPlayer());
     }
 
     /** 攻击瞬间触发 */
     @EventHandler
     public void onAttack(EntityDamageByEntityEvent e) {
-        if (e.getDamager() instanceof Player p) checkToolSwap(p);
-    }
-
-    @EventHandler
-    public void onJoin(PlayerJoinEvent e) {
-        Bukkit.getScheduler().runTask(plugin, () -> checkToolSwap(e.getPlayer()));
-    }
-
-    /** 周期扫描（2s 一次，主线程；顺带热重载 md 配置——改完文件无需重启） */
-    public void startScanner() {
-        Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-            reloadGlobal();
-            if (!globalTool) return;
-            for (Player p : Bukkit.getOnlinePlayers()) checkToolSwap(p);
-        }, 40L, 40L);
+        if (e.getDamager() instanceof Player p) onToolUse(p);
     }
 
     @EventHandler
     public void onQuit(PlayerQuitEvent e) {
-        pluginEquipped.remove(e.getPlayer().getName());
-        wasOnGround.remove(e.getPlayer().getName());
+        String name = e.getPlayer().getName();
+        pluginEquipped.remove(name);
+        wasOnGround.remove(name);
+        // 清理该玩家的触发去重键（防 Map 无限增长）
+        lastScanTs.keySet().removeIf(k -> k.startsWith(name + ":"));
     }
 
     // ================= 辅助功能 GUI =================
