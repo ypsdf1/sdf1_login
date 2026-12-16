@@ -180,7 +180,9 @@ test.*
 # ★ PVP 目录全部入库（土豆雷/QuickStart/观赏模式已全部做完，穿透解封）
 !/src/main/resources/pvp/
 !/src/main/resources/pvp/**
-
+# 灵魂出窍可入库
+!/src/main/resources/灵魂出窍和自由放置
+!/src/main/resources/灵魂出窍和自由放置/**
 
 # 临时 commit message 文件（120批教训：勿入库）
 .gitcommit_msg_*

@@ -80,6 +80,7 @@ public class Main extends JavaPlugin
     private CreditManager creditManager;
     private AIChatManager aiChatManager;
     public GUIManager gui;
+    public AssistFeatures assistFeatures;
     private ChatInputManager chatInput;
     private VerificationManager verification;
     private RiskControlManager riskControl;
@@ -386,6 +387,10 @@ public class Main extends JavaPlugin
         return gui;
     }
 
+    public AssistFeatures getAssistFeatures() {
+        return assistFeatures;
+    }
+
     public ChatInputManager getChatInput() {
         return chatInput;
     }
@@ -623,6 +628,11 @@ public class Main extends JavaPlugin
 
         getServer().getPluginManager()
                 .registerEvents(gui, this);
+
+        // ===== 辅助功能（灵魂出窍和自由放置板块）：鞘翅自动切换 + 工具自动切换 =====
+        assistFeatures = new AssistFeatures(this);
+        getServer().getPluginManager().registerEvents(assistFeatures, this);
+        assistFeatures.startScanner();
 
         // ===== 5. 其他管理器 =====
         email = new EmailManager(config);

@@ -88,6 +88,7 @@ public class GUIManager implements Listener {
             occupied.add(31);
             occupied.add(32);
             occupied.add(34);
+            occupied.add(42); // 辅助功能（固定按钮，自定义区让位）
 
             // 自定义区域：第1排(0-8) + 第5排(36-44) + 第6排(45-53)
             int[] customArea = {
@@ -238,6 +239,13 @@ public class GUIManager implements Listener {
                 "§7查看已签协议原文",
                 "§7CLI 模式: /rules",
                 "§7GUI 模式: /rules gui"));
+
+        // ★ 辅助功能 - 42号位（用户协议旁边）：鞘翅/工具自动切换，玩家自由配置
+        g.setItem(42, mkItem(Material.ELYTRA,
+                "§b§l辅助功能",
+                "§7摔落自动穿鞘翅/落地换回胸甲",
+                "§7低耐久工具自动更换",
+                "§7点击自由配置"));
 
 
 
@@ -925,6 +933,11 @@ public class GUIManager implements Listener {
             if (raw == 27) {
                 event.setCancelled(true);
                 plugin.getShopManager().openShopMain(p);
+                return;
+            }
+            if (raw == 42) {
+                event.setCancelled(true);
+                plugin.getAssistFeatures().openAssistGui(p);
                 return;
             }
             // 自定义菜单项点击由 Main.onInvClick 统一处理
