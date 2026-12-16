@@ -361,7 +361,7 @@ public class AssistFeatures implements Listener {
     /** 玩家当前墙钟记录的生效药水 */
     private static final class PotionRecord {
         final org.bukkit.potion.PotionEffectType type;
-        final int amplifier;
+        int amplifier; // 非 final：喝药加时时更新
         long expireWallMs; // 非 final：续费顺延
         PotionRecord(org.bukkit.potion.PotionEffectType t, int a, long e) {
             type = t; amplifier = a; expireWallMs = e;
@@ -420,8 +420,10 @@ public class AssistFeatures implements Listener {
         for (PotionRecord r : list) {
             if (r.type == eff.getType()) {
                 r.expireWallMs += addMs;
+                // ★ 更新 amplifier——事件可能先触发 amp=0 再触发 amp=1，取最大
+                if (eff.getAmplifier() > r.amplifier) r.amplifier = eff.getAmplifier();
                 plugin.getLogger().info("[辅助功能] " + name + " 喝药加时: " + eff.getType().getName()
-                        + " +" + (addMs / 1000) + "s");
+                        + " +" + (addMs / 1000) + "s amp=" + r.amplifier);
                 return;
             }
         }

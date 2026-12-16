@@ -36,7 +36,6 @@ public class ConfigFileWatcher {
 
     /** 启动：初始快照（不修存量文件，只记录指纹），随后周期扫描 */
     public void start() {
-    public void start() {
         snapshot();
         new BukkitRunnable() {
             @Override
