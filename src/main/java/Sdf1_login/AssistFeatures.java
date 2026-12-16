@@ -56,6 +56,10 @@ public class AssistFeatures implements Listener {
     private final Map<String, Boolean> pluginEquipped = new ConcurrentHashMap<>();
     /** 上一 tick 着地状态（纵身一跃/落地检测） */
     private final Map<String, Boolean> wasOnGround = new ConcurrentHashMap<>();
+    /** 起跳 Y 坐标（离地≥5格才触发鞘翅切换） */
+    private final Map<String, Double> jumpStartY = new ConcurrentHashMap<>();
+    /** 已触发鞘翅切换（防重复） */
+    private final Map<String, Boolean> elytraTriggered = new ConcurrentHashMap<>();
 
     // ===== 全局前提（配置文件.md）=====
     private volatile boolean globalElytra = false;
@@ -185,13 +189,26 @@ public class AssistFeatures implements Listener {
         boolean now = p.isOnGround();
         Boolean prev = wasOnGround.put(name, now);
         if (prev == null) return;
-        // 纵身一跃：离地瞬间（非鞘翅滑翔）
+        // 纵身一跃：离地瞬间记录起跳 Y（非鞘翅滑翔）
         if (prev && !now && !p.isFlying() && globalElytra
                 && getSetting(name, "fall_elytra")) {
-            onFallStart(p);
+            jumpStartY.put(name, e.getFrom().getY());
+            elytraTriggered.remove(name);
+        }
+        // 下落过程中：离地≥5格才触发鞘翅切换（小跳不触发）
+        if (!now && !p.isFlying() && globalElytra
+                && getSetting(name, "fall_elytra")
+                && !elytraTriggered.containsKey(name)) {
+            Double startY = jumpStartY.get(name);
+            if (startY != null && e.getTo().getY() <= startY - 5.0) {
+                onFallStart(p);
+                elytraTriggered.put(name, true);
+            }
         }
         // 落地
         if (!prev && now && globalElytra) {
+            jumpStartY.remove(name);
+            elytraTriggered.remove(name);
             onLand(p);
         }
     }
@@ -584,6 +601,8 @@ public class AssistFeatures implements Listener {
         pluginEquipped.remove(name);
         wasOnGround.remove(name);
         weSetSneak.remove(name);
+        jumpStartY.remove(name);
+        elytraTriggered.remove(name);
         activePotions.remove(name);
         // 清理该玩家的触发去重键（防 Map 无限增长）
         lastScanTs.keySet().removeIf(k -> k.startsWith(name + ":"));
