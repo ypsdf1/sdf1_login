@@ -2,13 +2,17 @@ package Sdf1_login;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.player.PlayerItemDamageEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -33,8 +37,13 @@ import java.util.concurrent.ConcurrentHashMap;
  *      胸甲与鞘翅对调；落地 → 若仍穿着鞘翅则自动换回胸甲。
  *      玩家已穿鞘翅 → 不干涉；背包也没有 → 放手交还原版。
  *   2) 工具自动切换：手持低耐久工具（剩余<10%）→ 背包同款满耐久（剩余≥90%）对调。
+ *   3) 药水自动续费：墙钟校正（游戏内到期但墙钟未到→补buff；墙钟到期→抹除）；
+ *      墙钟剩余<30s→扣背包最短时长药水续费（续费时长=扣除药水的实际时长）。
+ *   4) 伪潜行：站在方块边缘走路不会自然掉下（水平移动无支撑→自动潜行拦下；
+ *      跳跃/挖脚下方块不干预）。
+ *   5) 自由放置：非重力方块允许凭空放置（无支撑也放；重力方块交还原版）。
  *   玩家级开关存 灵魂出窍和自由放置/辅助功能.db；
- *   全局前提读 灵魂出窍和自由放置/配置文件.md（自动鞘翅/自动替换工具 开启才生效）。
+ *   全局前提读 灵魂出窍和自由放置/配置文件.md（各项开启才生效）。
  */
 public class AssistFeatures implements Listener {
 
@@ -52,6 +61,8 @@ public class AssistFeatures implements Listener {
     private volatile boolean globalElytra = false;
     private volatile boolean globalTool = false;
     private volatile boolean globalPotion = false;
+    private volatile boolean globalFakeSneak = false;
+    private volatile boolean globalFreePlace = false;
 
     public AssistFeatures(Main plugin) {
         this.plugin = plugin;
@@ -61,7 +72,7 @@ public class AssistFeatures implements Listener {
 
     // ================= DB =================
     private File dbDir() {
-        File dir = new File(plugin.getDataFolder(), "灵魂出窍和自由放置");
+        File dir = new File(plugin.getDataFolder(), "辅助功能");
         if (!dir.exists() && !dir.mkdirs()) {
             plugin.getLogger().warning("[辅助功能] 目录创建失败: " + dir.getAbsolutePath());
         }
@@ -79,9 +90,13 @@ public class AssistFeatures implements Listener {
                         + " fall_elytra INTEGER NOT NULL DEFAULT 1,"
                         + " land_restore INTEGER NOT NULL DEFAULT 1,"
                         + " tool_swap INTEGER NOT NULL DEFAULT 1,"
-                        + " potion_renew INTEGER NOT NULL DEFAULT 1)");
+                        + " potion_renew INTEGER NOT NULL DEFAULT 1,"
+                        + " fake_sneak INTEGER NOT NULL DEFAULT 1,"
+                        + " free_place INTEGER NOT NULL DEFAULT 1)");
                 // 老库补列（已存在则忽略）
                 try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN potion_renew INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
+                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN fake_sneak INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
+                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN free_place INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
             }
         } catch (Exception e) {
             plugin.getLogger().warning("[辅助功能] DB初始化失败: " + e.getMessage());
@@ -119,7 +134,7 @@ public class AssistFeatures implements Listener {
         try {
             File f = new File(dbDir(), "配置文件.md");
             if (!f.exists()) {
-                try { plugin.saveResource("灵魂出窍和自由放置/配置文件.md", false); } catch (Exception ignored) {}
+                try { plugin.saveResource("辅助功能/配置文件.md", false); } catch (Exception ignored) {}
             }
             if (!f.exists()) return;
             long mt = f.lastModified();
@@ -153,6 +168,10 @@ public class AssistFeatures implements Listener {
                     || r.equals("替换") || r.equals("对调"));
             String pot = kv.get("药水自动续费");
             globalPotion = pot != null && (pot.equals("是") || pot.equals("开") || pot.equals("true") || pot.equals("1"));
+            String fs = kv.get("是否启用自动伪潜行");
+            globalFakeSneak = fs != null && (fs.equals("是") || fs.equals("开") || fs.equals("true") || fs.equals("1"));
+            String fp = kv.get("是否启用自由放置");
+            globalFreePlace = fp != null && (fp.equals("是") || fp.equals("开") || fp.equals("true") || fp.equals("1"));
         } catch (Exception e) {
             plugin.getLogger().warning("[辅助功能] 配置文件读取失败: " + e.getMessage());
         }
@@ -218,6 +237,8 @@ public class AssistFeatures implements Listener {
         if (raw == 13) { toggle(p, "land_restore"); return; }
         if (raw == 15) { toggle(p, "tool_swap"); return; }
         if (raw == 17) { toggle(p, "potion_renew"); return; }
+        if (raw == 19) { toggle(p, "fake_sneak"); return; }
+        if (raw == 21) { toggle(p, "free_place"); return; }
         if (raw == 49) { plugin.getGui().openMain(p); return; }
     }
 
@@ -234,6 +255,8 @@ public class AssistFeatures implements Listener {
             case "fall_elytra": return "摔落自动穿鞘翅";
             case "land_restore": return "落地自动换回胸甲";
             case "potion_renew": return "药水自动续费";
+            case "fake_sneak": return "伪潜行";
+            case "free_place": return "自由放置";
             default: return "自动更换低耐久工具";
         }
     }
@@ -326,15 +349,33 @@ public class AssistFeatures implements Listener {
     }
     private final Map<String, List<PotionRecord>> activePotions = new ConcurrentHashMap<>();
 
-    /** 读取药水主效果（Paper 26：PotionMeta 无 getMainEffect，走 getCustomEffects） */
+    /**
+     * 读取药水主效果（Paper 26：PotionMeta 无 getMainEffect）：
+     * ① 自定义效果优先（模组/命令给的药水）；
+     * ② ★ 否则回退到基础 PotionType（原版酿造的药水 customEffects 为空——
+     *    之前只走 getCustomEffects() 导致背包原版药水永远读不到 → 续费找不到可扣的药水）。
+     */
     private static org.bukkit.potion.PotionEffect readPotionEffect(ItemStack it) {
         if (it == null) return null; // 空槽位（背包扫描时 getItem 返回 null）
         if (it.getType() != Material.POTION && it.getType() != Material.SPLASH_POTION
                 && it.getType() != Material.LINGERING_POTION) return null;
         if (!(it.getItemMeta() instanceof org.bukkit.inventory.meta.PotionMeta pm)) return null;
-        java.util.Collection<org.bukkit.potion.PotionEffect> effects = pm.getCustomEffects();
-        if (effects == null || effects.isEmpty()) return null;
-        return effects.iterator().next();
+        java.util.Collection<org.bukkit.potion.PotionEffect> custom = pm.getCustomEffects();
+        if (custom != null && !custom.isEmpty()) return custom.iterator().next();
+        org.bukkit.potion.PotionType base = pm.getBasePotionType();
+        if (base != null && base != org.bukkit.potion.PotionType.WATER) {
+            org.bukkit.potion.PotionEffectType t = base.getEffectType();
+            if (t != null) {
+                // Paper 26: getPotionEffects() 返回 List<PotionEffect>，取第一个拿 duration
+                java.util.List<org.bukkit.potion.PotionEffect> effects = base.getPotionEffects();
+                if (effects != null && !effects.isEmpty()) {
+                    org.bukkit.potion.PotionEffect eff = effects.get(0);
+                    return new org.bukkit.potion.PotionEffect(t, eff.getDuration(), 0);
+                }
+                return new org.bukkit.potion.PotionEffect(t, 900, 0); // 兜底 45s
+            }
+        }
+        return null;
     }
 
     /**
@@ -469,11 +510,80 @@ public class AssistFeatures implements Listener {
         onToolUse(e.getPlayer());
     }
 
+    // ================= 伪潜行 =================
+    /** 插件主动设的潜行标记（只解除插件自己设的，不干扰玩家手动潜行） */
+    private final Map<String, Boolean> weSetSneak = new ConcurrentHashMap<>();
+
+    /**
+     * 伪潜行：玩家站在方块边缘走路不会自然掉下——水平移动且目标脚下无支撑时
+     * 自动设潜行拦下；回到有支撑的位置解除。跳跃（向上移动）/挖脚下方块不干预。
+     */
+    @EventHandler
+    public void onSneakMove(PlayerMoveEvent e) {
+        if (!globalFakeSneak) return;
+        Player p = e.getPlayer();
+        if (!getSetting(p.getName(), "fake_sneak")) return;
+        // 只在水平移动时判定（垂直移动=跳跃，不干预）
+        if (e.getFrom().getX() == e.getTo().getX() && e.getFrom().getZ() == e.getTo().getZ()) return;
+        if (e.getTo().getY() > e.getFrom().getY() + 0.01) return; // 向上=跳跃，放行
+        if (!p.isOnGround()) return; // 空中不干预
+        String name = p.getName();
+        Block below = e.getTo().getBlock().getRelative(BlockFace.DOWN);
+        boolean supported = below.getType().isBlock();
+        if (!supported) {
+            if (!p.isSneaking()) {
+                p.setSneaking(true);
+                weSetSneak.put(name, true);
+            }
+        } else if (weSetSneak.remove(name, Boolean.TRUE)) {
+            if (p.isSneaking()) p.setSneaking(false);
+        }
+    }
+
+    // ================= 自由放置 =================
+    /** 重力方块集合（自由放置对这些无效——放了也会掉） */
+    private static boolean isGravityBlock(Material m) {
+        String n = m.name();
+        return n.equals("SAND") || n.equals("GRAVEL") || n.equals("RED_SAND")
+                || n.endsWith("_CONCRETE_POWDER");
+    }
+
+    /**
+     * 自由放置：非重力方块允许凭空放置（无支撑也不拦）。
+     * 原版要求支撑 → 取消原版放置，手动 setType + 消耗手持物品。
+     */
+    @EventHandler
+    public void onFreePlace(BlockPlaceEvent e) {
+        if (!globalFreePlace) return;
+        Player p = e.getPlayer();
+        if (!getSetting(p.getName(), "free_place")) return;
+        Material m = e.getBlockPlaced().getType();
+        if (isGravityBlock(m)) return; // 重力方块交还原版
+        Block below = e.getBlockPlaced().getRelative(BlockFace.DOWN);
+        if (below.getType().isBlock()) return; // 有支撑 → 原版正常放置
+        // ★ 无支撑空中放置：取消原版，手动放置 + 消耗物品
+        e.setCancelled(true);
+        e.getBlockPlaced().setType(m, false);
+        ItemStack hand = (e.getHand() == EquipmentSlot.OFF_HAND)
+                ? p.getInventory().getItemInOffHand()
+                : p.getInventory().getItemInMainHand();
+        if (hand != null && hand.getType() == m && hand.getAmount() > 0) {
+            hand.setAmount(hand.getAmount() - 1);
+            if (hand.getAmount() <= 0) {
+                if (e.getHand() == EquipmentSlot.OFF_HAND)
+                    p.getInventory().setItemInOffHand(null);
+                else
+                    p.getInventory().setItemInMainHand(null);
+            }
+        }
+    }
+
     @EventHandler
     public void onQuit(PlayerQuitEvent e) {
         String name = e.getPlayer().getName();
         pluginEquipped.remove(name);
         wasOnGround.remove(name);
+        weSetSneak.remove(name);
         activePotions.remove(name);
         // 清理该玩家的触发去重键（防 Map 无限增长）
         lastScanTs.keySet().removeIf(k -> k.startsWith(name + ":"));
@@ -502,9 +612,6 @@ public class AssistFeatures implements Listener {
             }
             lastProbeTick = t;
             lastProbeMs = ms;
-            if ((t / 100) % 5 != ((t - 20) / 100) % 5) {
-                plugin.getLogger().info("[辅助功能] TPS实测: " + (int) measuredTps);
-            }
             if (!globalPotion) return;
             for (Player p : Bukkit.getOnlinePlayers()) checkPotionRenew(p);
         }, 20L, 20L);
@@ -521,6 +628,10 @@ public class AssistFeatures implements Listener {
                 "手持工具剩余<10%时，背包同款满耐久自动对调", "tool_swap"));
         g.setItem(17, mkToggle(p, Material.POTION, "§a§l药水自动续费",
                 "药水墙钟剩余<30s时，扣背包最短时长药水续费\n喷溅/普通/滞留均可", "potion_renew"));
+        g.setItem(19, mkToggle(p, Material.SLIME_BLOCK, "§a§l伪潜行",
+                "站在方块边缘走路不会自然掉下\n跳跃/挖脚下方块不受影响", "fake_sneak"));
+        g.setItem(21, mkToggle(p, Material.STONE, "§a§l自由放置",
+                "非重力方块可凭空放置\n沙子/沙砾等重力方块无效", "free_place"));
         ItemStack back = new ItemStack(Material.ARROW);
         ItemMeta bm = back.getItemMeta();
         bm.setDisplayName("§c返回主菜单");
