@@ -36,6 +36,7 @@ public class ConfigFileWatcher {
 
     /** 启动：初始快照（不修存量文件，只记录指纹），随后周期扫描 */
     public void start() {
+    public void start() {
         snapshot();
         new BukkitRunnable() {
             @Override
@@ -59,8 +60,6 @@ public class ConfigFileWatcher {
             String rel = f.getAbsolutePath().substring(rootPath.length()).replace('\\', '/');
             if (f.isDirectory()) {
                 if (rel.startsWith("/bash") || rel.equals("/bash")) continue;
-                // ★ 辅助功能配置文件不监听——用户手动改值，watcher 修复会盖掉
-                if (rel.startsWith("/辅助功能")) continue;
                 collect(f, rootPath, out);
             } else if (f.isFile()) {
                 String name = f.getName().toLowerCase();
@@ -111,11 +110,19 @@ public class ConfigFileWatcher {
                 .replace('\\', '/');
     }
 
-    /** 校验并修复单个文件：修语法 → 套格式 → 双 OK 才写回；如实上报，绝不虚假、绝不刷屏 */
+    /** 校验并修复单个文件：★ 治本——格式合法就不动，只有格式坏了才修 */
     private void repairFile(File f, String rel, byte[] bytes) {
         String text = new String(bytes, StandardCharsets.UTF_8);
         boolean isJson = rel.toLowerCase().endsWith(".json");
-        // 第一步：修语法（括号配平/补逗号/删多余符号/清空行）
+
+        // ★ 治本：格式+闭合都 OK → 完全不碰（不套格式、不写回）——用户改的值不被盖掉
+        if (contentValid(text, isJson)) {
+            fingerprints.put(rel, sha256(bytes));
+            reportedUnfixable.remove(rel);
+            return;
+        }
+
+        // 格式有问题 → 修语法 → 套格式 → 写回
         String fixed;
         if (isJson) {
             fixed = EdgeFixerRules.convergeSaveText(text, true, false, true,
@@ -126,33 +133,10 @@ public class ConfigFileWatcher {
             fixed = closeMdTableRows(fixed);
         }
 
-        if (fixed.equals(text)) {
-            // 规则零编辑：文件语法本来就合法（或规则修不动的形态）
-            if (contentValid(fixed, isJson)) {
-                // ★ 合法也要套格式（用户定调：保存瞬间套一次格式+语法，双 OK 就过）
-                String formatted = applyPrettyPrint(fixed, isJson);
-                if (!formatted.equals(fixed) && contentValid(formatted, isJson)) {
-                    try {
-                        Files.write(f.toPath(), formatted.getBytes(StandardCharsets.UTF_8));
-                        fingerprints.put(rel, sha256(formatted.getBytes(StandardCharsets.UTF_8)));
-                        plugin.getLogger().info("ﾧa[配置格式] " + rel + " 已自动排版（语法合法，格式矫正）");
-                    } catch (Exception e) {
-                        plugin.getLogger().warning("ﾧa[配置格式] 写回失败 " + rel + ": " + e.getMessage());
-                    }
-                } else {
-                    reportedUnfixable.remove(rel); // 格式已齐或无法美化 → 静默
-                }
-                return;
-            }
-            reportUnfixable(rel, fpOf(fixed)); // 如实报：规则修不动（IDE 插件同规则同局限）
-            return;
-        }
-
-        // 第二步：语法修好了 → 套格式矫正（prettyPrintJson，IDE 插件同款）
         if (contentValid(fixed, isJson)) {
+            // 修好了 → 套格式 → 写回
             String formatted = applyPrettyPrint(fixed, isJson);
-            if (formatted != null && !formatted.equals(fixed) && contentValid(formatted, isJson)) {
-                // 格式矫正产出且仍合法 → 写回
+            if (!formatted.equals(fixed) && contentValid(formatted, isJson)) {
                 try {
                     Files.write(f.toPath(), formatted.getBytes(StandardCharsets.UTF_8));
                     fingerprints.put(rel, sha256(formatted.getBytes(StandardCharsets.UTF_8)));
@@ -163,7 +147,7 @@ public class ConfigFileWatcher {
                 }
                 return;
             }
-            // 格式矫正跳过（原文档格式已齐或无法美化）→ 直接写回语法修复版
+            // 格式矫正跳过 → 直接写回语法修复版
             try {
                 Files.write(f.toPath(), fixed.getBytes(StandardCharsets.UTF_8));
                 fingerprints.put(rel, sha256(fixed.getBytes(StandardCharsets.UTF_8)));
@@ -175,8 +159,8 @@ public class ConfigFileWatcher {
             return;
         }
 
-        // 编辑了但仍不合法：部分修复。不写回（保住原文），如实上报一次
-        reportUnfixable(rel + "（部分修复仍未通过校验，未写回）", fpOf(fixed));
+        // 修不好 → 如实上报
+        reportUnfixable(rel, fpOf(fixed));
     }
 
     /**
