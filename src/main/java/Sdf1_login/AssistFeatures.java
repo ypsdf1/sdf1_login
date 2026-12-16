@@ -395,10 +395,13 @@ public class AssistFeatures implements Listener {
             if (!p.hasPotionEffect(rec.type)) {
                 long remainMs = rec.expireWallMs - now;
                 long ticks = (long) (remainMs / 1000.0 * measuredTps);
+                int dur = Math.max(20, (int) ticks);
                 p.addPotionEffect(new org.bukkit.potion.PotionEffect(
-                        rec.type, rec.amplifier, Math.max(20, (int) ticks)));
+                        rec.type, rec.amplifier, dur));
+                boolean after = p.hasPotionEffect(rec.type);
                 plugin.getLogger().info("[辅助功能] " + name + " 补buff: " + rec.type.getName()
-                        + " 墙钟剩" + (remainMs / 1000) + "s → " + ticks + "tick(tps=" + (int) measuredTps + ")");
+                        + " amp=" + rec.amplifier + " 墙钟剩" + (remainMs / 1000) + "s → " + dur
+                        + "tick(tps=" + (int) measuredTps + ") 补后复查=" + after);
             }
             if (!playerOn) continue;
             if (rec.expireWallMs - now < 30_000L) {
