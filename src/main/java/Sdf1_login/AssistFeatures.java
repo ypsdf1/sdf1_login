@@ -51,6 +51,7 @@ public class AssistFeatures implements Listener {
     // ===== 全局前提（配置文件.md）=====
     private volatile boolean globalElytra = false;
     private volatile boolean globalTool = false;
+    private volatile boolean globalPotion = false;
 
     public AssistFeatures(Main plugin) {
         this.plugin = plugin;
@@ -61,7 +62,9 @@ public class AssistFeatures implements Listener {
     // ================= DB =================
     private File dbDir() {
         File dir = new File(plugin.getDataFolder(), "灵魂出窍和自由放置");
-        if (!dir.exists()) dir.mkdirs();
+        if (!dir.exists() && !dir.mkdirs()) {
+            plugin.getLogger().warning("[辅助功能] 目录创建失败: " + dir.getAbsolutePath());
+        }
         return dir;
     }
 
@@ -75,7 +78,10 @@ public class AssistFeatures implements Listener {
                         + " player_name TEXT PRIMARY KEY,"
                         + " fall_elytra INTEGER NOT NULL DEFAULT 1,"
                         + " land_restore INTEGER NOT NULL DEFAULT 1,"
-                        + " tool_swap INTEGER NOT NULL DEFAULT 1)");
+                        + " tool_swap INTEGER NOT NULL DEFAULT 1,"
+                        + " potion_renew INTEGER NOT NULL DEFAULT 1)");
+                // 老库补列（已存在则忽略）
+                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN potion_renew INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
             }
         } catch (Exception e) {
             plugin.getLogger().warning("[辅助功能] DB初始化失败: " + e.getMessage());
@@ -121,6 +127,7 @@ public class AssistFeatures implements Listener {
             cfgMtime = mt;
             globalElytra = false;
             globalTool = false;
+            globalPotion = false;
             String md = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
             // md 表格：| 配置项目 | 值 | → 键值对
             java.util.Map<String, String> kv = new java.util.LinkedHashMap<>();
@@ -144,6 +151,8 @@ public class AssistFeatures implements Listener {
             String r = kv.get("是否启用自动替换工具/装备");
             globalTool = r != null && (r.equals("是") || r.equals("开") || r.equals("true") || r.equals("1")
                     || r.equals("替换") || r.equals("对调"));
+            String pot = kv.get("药水自动续费");
+            globalPotion = pot != null && (pot.equals("是") || pot.equals("开") || pot.equals("true") || pot.equals("1"));
         } catch (Exception e) {
             plugin.getLogger().warning("[辅助功能] 配置文件读取失败: " + e.getMessage());
         }
@@ -208,6 +217,7 @@ public class AssistFeatures implements Listener {
         if (raw == 11) { toggle(p, "fall_elytra"); return; }
         if (raw == 13) { toggle(p, "land_restore"); return; }
         if (raw == 15) { toggle(p, "tool_swap"); return; }
+        if (raw == 17) { toggle(p, "potion_renew"); return; }
         if (raw == 49) { plugin.getGui().openMain(p); return; }
     }
 
@@ -223,6 +233,7 @@ public class AssistFeatures implements Listener {
         switch (col) {
             case "fall_elytra": return "摔落自动穿鞘翅";
             case "land_restore": return "落地自动换回胸甲";
+            case "potion_renew": return "药水自动续费";
             default: return "自动更换低耐久工具";
         }
     }
@@ -303,6 +314,114 @@ public class AssistFeatures implements Listener {
     /** 玩家+工具类型 → 上次触发时间戳（每分钟每玩家每种工具只触发一次） */
     private final Map<String, Long> lastScanTs = new ConcurrentHashMap<>();
 
+    // ================= 药水自动续费 =================
+    /** 玩家当前墙钟记录的生效药水 */
+    private static final class PotionRecord {
+        final org.bukkit.potion.PotionEffectType type;
+        final int amplifier;
+        long expireWallMs; // 非 final：续费顺延
+        PotionRecord(org.bukkit.potion.PotionEffectType t, int a, long e) {
+            type = t; amplifier = a; expireWallMs = e;
+        }
+    }
+    private final Map<String, List<PotionRecord>> activePotions = new ConcurrentHashMap<>();
+
+    /** 读取药水主效果（Paper 26：PotionMeta 无 getMainEffect，走 getCustomEffects） */
+    private static org.bukkit.potion.PotionEffect readPotionEffect(ItemStack it) {
+        if (it.getType() != Material.POTION && it.getType() != Material.SPLASH_POTION
+                && it.getType() != Material.LINGERING_POTION) return null;
+        if (!(it.getItemMeta() instanceof org.bukkit.inventory.meta.PotionMeta pm)) return null;
+        java.util.Collection<org.bukkit.potion.PotionEffect> effects = pm.getCustomEffects();
+        if (effects == null || effects.isEmpty()) return null;
+        return effects.iterator().next();
+    }
+
+    /** 喝药记录：墙钟到期 = now + 药水时长（tick→ms）；同效果已有记录 → 加时 */
+    @EventHandler
+    public void onItemConsume(org.bukkit.event.player.PlayerItemConsumeEvent e) {
+        if (!globalPotion) return;
+        if (!(e.getItem() instanceof org.bukkit.inventory.ItemStack it)) return;
+        org.bukkit.potion.PotionEffect eff = readPotionEffect(it);
+        if (eff == null) return;
+        long addMs = eff.getDuration() * 50L; // tick→ms
+        String name = e.getPlayer().getName();
+        List<PotionRecord> list = activePotions.computeIfAbsent(name, k -> new ArrayList<>());
+        // 同效果已有记录 → 加时（墙钟顺延），不新增
+        for (PotionRecord r : list) {
+            if (r.type == eff.getType()) {
+                r.expireWallMs += addMs;
+                e.getPlayer().addPotionEffect(new org.bukkit.potion.PotionEffect(
+                        eff.getType(), eff.getAmplifier(), Math.max(20, (int) (addMs / 50L))));
+                plugin.getLogger().info("[辅助功能] " + name + " 喝药加时: " + eff.getType().getName()
+                        + " +" + (addMs / 1000) + "s");
+                return;
+            }
+        }
+        list.add(new PotionRecord(eff.getType(), eff.getAmplifier(),
+                System.currentTimeMillis() + addMs));
+    }
+
+    /**
+     * 墙钟校正扫描（1s 一次，只遍历 activePotions 记录表，开销可忽略）：
+     * ① 墙钟到期 → 抹除记录（若游戏内仍有该效果 → removePotionEffect 强制同步，tick 被调延长的情况）；
+     * ② 游戏内效果没了但墙钟未到 → 补 buff（tick 被调/没足额给）；
+     * ③ 墙钟剩余 <30s → 续费。
+     */
+    private void checkPotionRenew(Player p) {
+        String name = p.getName();
+        if (!globalPotion) return;
+        boolean playerOn = getSetting(name, "potion_renew");
+        List<PotionRecord> list = activePotions.get(name);
+        if (list == null || list.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        boolean changed = false;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            PotionRecord rec = list.get(i);
+            if (now >= rec.expireWallMs) {
+                list.remove(i); changed = true;
+                if (p.hasPotionEffect(rec.type)) p.removePotionEffect(rec.type); // 墙钟到期 → 强制抹除游戏内残留
+                continue;
+            }
+            // 游戏内没了但墙钟未到 → 补 buff
+            if (!p.hasPotionEffect(rec.type)) {
+                p.addPotionEffect(new org.bukkit.potion.PotionEffect(
+                        rec.type, rec.amplifier, Math.max(20, (int) ((rec.expireWallMs - now) / 50L))));
+            }
+            if (!playerOn) continue;
+            if (rec.expireWallMs - now < 30_000L) {
+                int slot = findShortestPotion(p.getInventory());
+                if (slot < 0) continue; // 背包没有 → 放手（到期自然消失）
+                ItemStack potion = p.getInventory().getItem(slot);
+                org.bukkit.potion.PotionEffect eff = readPotionEffect(potion);
+                if (eff == null) continue;
+                long durMs = eff.getDuration() * 50L; // 扣掉的药水是多久的 → 续费多久
+                int amt = potion.getAmount();
+                if (amt <= 1) { p.getInventory().setItem(slot, null); }
+                else { potion.setAmount(amt - 1); p.getInventory().setItem(slot, potion); }
+                rec.expireWallMs += durMs; // 墙钟按该药水时长顺延
+                p.addPotionEffect(new org.bukkit.potion.PotionEffect(
+                        rec.type, rec.amplifier, Math.max(20, (int) (durMs / 50L))));
+                changed = true;
+                plugin.getLogger().info("[辅助功能] " + name + " 药水续费: " + rec.type.getName()
+                        + " 扣" + (durMs / 1000) + "s药水(剩" + (amt - 1) + "瓶) 续费" + (durMs / 1000) + "s");
+            }
+        }
+        if (changed && list.isEmpty()) activePotions.remove(name);
+    }
+
+    /** 背包找时长最短的任意种类药水（喷溅/普通/滞留均可） */
+    private static int findShortestPotion(Inventory inv) {
+        int bestSlot = -1;
+        int bestDur = Integer.MAX_VALUE;
+        for (int s = 0; s < inv.getSize(); s++) {
+            org.bukkit.potion.PotionEffect eff = readPotionEffect(inv.getItem(s));
+            if (eff == null) continue;
+            int d = eff.getDuration();
+            if (d > 0 && d < bestDur) { bestDur = d; bestSlot = s; }
+        }
+        return bestSlot;
+    }
+
     /**
      * ★ 工具使用触发（替代轮询）：玩家使用工具瞬间调用。
      * 去重键 = 玩家名 + 工具类型：同玩家同工具 1 分钟内只触发一次（减轻服务器压力）；
@@ -337,8 +456,20 @@ public class AssistFeatures implements Listener {
         String name = e.getPlayer().getName();
         pluginEquipped.remove(name);
         wasOnGround.remove(name);
+        activePotions.remove(name);
         // 清理该玩家的触发去重键（防 Map 无限增长）
         lastScanTs.keySet().removeIf(k -> k.startsWith(name + ":"));
+    }
+
+    /**
+     * 墙钟校正扫描（1s 一次）：墙钟到期抹除 / 游戏内缺失补 buff / 即将到期续费。
+     * 只遍历 activePotions 记录表（非全服玩家），开销可忽略。
+     */
+    public void startPotionScanner() {
+        Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            if (!globalPotion) return;
+            for (Player p : Bukkit.getOnlinePlayers()) checkPotionRenew(p);
+        }, 20L, 20L);
     }
 
     // ================= 辅助功能 GUI =================
@@ -350,6 +481,8 @@ public class AssistFeatures implements Listener {
                 "落地后把鞘翅换回胸甲", "land_restore"));
         g.setItem(15, mkToggle(p, Material.DIAMOND_SWORD, "§a§l自动更换低耐久工具",
                 "手持工具剩余<10%时，背包同款满耐久自动对调", "tool_swap"));
+        g.setItem(17, mkToggle(p, Material.POTION, "§a§l药水自动续费",
+                "药水墙钟剩余<30s时，扣背包最短时长药水续费\n喷溅/普通/滞留均可", "potion_renew"));
         ItemStack back = new ItemStack(Material.ARROW);
         ItemMeta bm = back.getItemMeta();
         bm.setDisplayName("§c返回主菜单");

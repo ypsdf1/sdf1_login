@@ -629,9 +629,10 @@ public class Main extends JavaPlugin
         getServer().getPluginManager()
                 .registerEvents(gui, this);
 
-        // ===== 辅助功能（灵魂出窍和自由放置板块）：鞘翅自动切换 + 工具自动切换 =====
+        // ===== 辅助功能（灵魂出窍和自由放置板块）：鞘翅自动切换 + 工具自动切换 + 药水续费 =====
         assistFeatures = new AssistFeatures(this);
         getServer().getPluginManager().registerEvents(assistFeatures, this);
+        assistFeatures.startPotionScanner();
 
         // ===== 5. 其他管理器 =====
         email = new EmailManager(config);
