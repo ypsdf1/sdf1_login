@@ -478,13 +478,14 @@ public class AssistFeatures implements Listener {
     public void startPotionScanner() {
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             reloadGlobal(); // mtime 守卫：未变零开销——改完配置文件 1s 内生效，无需重启
-            // TPS 实测
+            // TPS 实测：游戏 tick 增量 / 墙钟增量（每次扫描都更新——20tick周期在200tps下仅100ms，
+            // 若加 dm>500 门槛则永远测不到 → measuredTps 停在20 → 补buff按20tps换算缩水1/10）
             long t = Bukkit.getCurrentTick();
             long ms = System.currentTimeMillis();
-            if (lastProbeTick > 0) {
-                long dm = ms - lastProbeMs;
+            if (lastProbeTick > 0 && ms > lastProbeMs) {
                 long dt = t - lastProbeTick;
-                if (dm > 500 && dt > 0) measuredTps = Math.max(1.0, dt / (dm / 1000.0));
+                long dm = ms - lastProbeMs;
+                if (dt > 0) measuredTps = Math.max(1.0, dt * 1000.0 / dm);
             }
             lastProbeTick = t;
             lastProbeMs = ms;
