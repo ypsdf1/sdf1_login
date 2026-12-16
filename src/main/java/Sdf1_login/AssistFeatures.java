@@ -328,6 +328,7 @@ public class AssistFeatures implements Listener {
 
     /** 读取药水主效果（Paper 26：PotionMeta 无 getMainEffect，走 getCustomEffects） */
     private static org.bukkit.potion.PotionEffect readPotionEffect(ItemStack it) {
+        if (it == null) return null; // 空槽位（背包扫描时 getItem 返回 null）
         if (it.getType() != Material.POTION && it.getType() != Material.SPLASH_POTION
                 && it.getType() != Material.LINGERING_POTION) return null;
         if (!(it.getItemMeta() instanceof org.bukkit.inventory.meta.PotionMeta pm)) return null;
