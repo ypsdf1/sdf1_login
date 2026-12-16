@@ -59,6 +59,8 @@ public class ConfigFileWatcher {
             String rel = f.getAbsolutePath().substring(rootPath.length()).replace('\\', '/');
             if (f.isDirectory()) {
                 if (rel.startsWith("/bash") || rel.equals("/bash")) continue;
+                // ★ 辅助功能配置文件不监听——用户手动改值，watcher 修复会盖掉
+                if (rel.startsWith("/辅助功能")) continue;
                 collect(f, rootPath, out);
             } else if (f.isFile()) {
                 String name = f.getName().toLowerCase();
