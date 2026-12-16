@@ -336,22 +336,28 @@ public class AssistFeatures implements Listener {
         return effects.iterator().next();
     }
 
-    /** 喝药记录：墙钟到期 = now + 药水时长（tick→ms）；同效果已有记录 → 加时 */
+    /**
+     * 喝药记录（EntityPotionEffectEvent，直接捕获游戏内真实效果）：
+     * 只记录玩家主动喝/喷溅（POTION_DRINK/POTION_SPLASH），跳过我们自己补的（PLUGIN）
+     * 与瞬间效果（时长0）。墙钟到期 = now + 游戏内真实 tick 时长。
+     * 同效果已有记录 → 加时（墙钟顺延），不新增。
+     */
     @EventHandler
-    public void onItemConsume(org.bukkit.event.player.PlayerItemConsumeEvent e) {
+    public void onPotionEffect(org.bukkit.event.entity.EntityPotionEffectEvent e) {
         if (!globalPotion) return;
-        if (!(e.getItem() instanceof org.bukkit.inventory.ItemStack it)) return;
-        org.bukkit.potion.PotionEffect eff = readPotionEffect(it);
-        if (eff == null) return;
+        org.bukkit.event.entity.EntityPotionEffectEvent.Cause c = e.getCause();
+        if (c != org.bukkit.event.entity.EntityPotionEffectEvent.Cause.POTION_DRINK
+                && c != org.bukkit.event.entity.EntityPotionEffectEvent.Cause.POTION_SPLASH) return;
+        if (e.getAction() != org.bukkit.event.entity.EntityPotionEffectEvent.Action.ADDED) return;
+        if (!(e.getEntity() instanceof Player p)) return;
+        org.bukkit.potion.PotionEffect eff = e.getNewEffect();
+        if (eff == null || eff.getDuration() <= 0) return; // 瞬间效果（治疗等）跳过
         long addMs = eff.getDuration() * 50L; // tick→ms
-        String name = e.getPlayer().getName();
+        String name = p.getName();
         List<PotionRecord> list = activePotions.computeIfAbsent(name, k -> new ArrayList<>());
-        // 同效果已有记录 → 加时（墙钟顺延），不新增
         for (PotionRecord r : list) {
             if (r.type == eff.getType()) {
                 r.expireWallMs += addMs;
-                e.getPlayer().addPotionEffect(new org.bukkit.potion.PotionEffect(
-                        eff.getType(), eff.getAmplifier(), Math.max(20, (int) (addMs / 50L))));
                 plugin.getLogger().info("[辅助功能] " + name + " 喝药加时: " + eff.getType().getName()
                         + " +" + (addMs / 1000) + "s");
                 return;
@@ -360,7 +366,7 @@ public class AssistFeatures implements Listener {
         list.add(new PotionRecord(eff.getType(), eff.getAmplifier(),
                 System.currentTimeMillis() + addMs));
         plugin.getLogger().info("[辅助功能] " + name + " 喝药记录: " + eff.getType().getName()
-                + " 时长" + eff.getDuration() + "tick → 墙钟" + (addMs / 1000) + "s");
+                + " 游戏内" + eff.getDuration() + "tick → 墙钟" + (addMs / 1000) + "s");
     }
 
     /**
