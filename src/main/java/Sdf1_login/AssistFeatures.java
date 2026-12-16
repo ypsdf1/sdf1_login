@@ -6,9 +6,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.block.BlockBreakEvent;
-import org.bukkit.event.entity.EntityDamageByEntityEvent;
-import org.bukkit.event.player.PlayerEvent;
+import org.bukkit.event.player.PlayerItemDamageEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.Inventory;
@@ -328,16 +326,10 @@ public class AssistFeatures implements Listener {
         checkToolSwap(p);
     }
 
-    /** 挖矿瞬间触发（工具耐久主要消耗场景） */
+    /** ★ 耐久变化瞬间触发（挖掘/耕地/任何消耗途径全覆盖，最精准钩子） */
     @EventHandler
-    public void onBlockBreak(BlockBreakEvent e) {
+    public void onItemDamage(PlayerItemDamageEvent e) {
         onToolUse(e.getPlayer());
-    }
-
-    /** 攻击瞬间触发 */
-    @EventHandler
-    public void onAttack(EntityDamageByEntityEvent e) {
-        if (e.getDamager() instanceof Player p) onToolUse(p);
     }
 
     @EventHandler
