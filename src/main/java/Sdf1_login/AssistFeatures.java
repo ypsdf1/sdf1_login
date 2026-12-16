@@ -382,10 +382,14 @@ public class AssistFeatures implements Listener {
                 if (p.hasPotionEffect(rec.type)) p.removePotionEffect(rec.type); // 墙钟到期 → 强制抹除游戏内残留
                 continue;
             }
-            // 游戏内没了但墙钟未到 → 补 buff
+            // 游戏内没了但墙钟未到 → 按实测 TPS 换算补 buff（一次补满墙钟剩余，实打实）
             if (!p.hasPotionEffect(rec.type)) {
+                long remainMs = rec.expireWallMs - now;
+                long ticks = (long) (remainMs / 1000.0 * measuredTps);
                 p.addPotionEffect(new org.bukkit.potion.PotionEffect(
-                        rec.type, rec.amplifier, Math.max(20, (int) ((rec.expireWallMs - now) / 50L))));
+                        rec.type, rec.amplifier, Math.max(20, (int) ticks)));
+                plugin.getLogger().info("[辅助功能] " + name + " 补buff: " + rec.type.getName()
+                        + " 墙钟剩" + (remainMs / 1000) + "s → " + ticks + "tick(tps=" + (int) measuredTps + ")");
             }
             if (!playerOn) continue;
             if (rec.expireWallMs - now < 30_000L) {
@@ -399,8 +403,9 @@ public class AssistFeatures implements Listener {
                 if (amt <= 1) { p.getInventory().setItem(slot, null); }
                 else { potion.setAmount(amt - 1); p.getInventory().setItem(slot, potion); }
                 rec.expireWallMs += durMs; // 墙钟按该药水时长顺延
+                long renewTicks = (long) (durMs / 1000.0 * measuredTps); // 按实测 TPS 换算
                 p.addPotionEffect(new org.bukkit.potion.PotionEffect(
-                        rec.type, rec.amplifier, Math.max(20, (int) (durMs / 50L))));
+                        rec.type, rec.amplifier, Math.max(20, (int) renewTicks)));
                 changed = true;
                 plugin.getLogger().info("[辅助功能] " + name + " 药水续费: " + rec.type.getName()
                         + " 扣" + (durMs / 1000) + "s药水(剩" + (amt - 1) + "瓶) 续费" + (durMs / 1000) + "s");
@@ -465,8 +470,24 @@ public class AssistFeatures implements Listener {
      * 墙钟校正扫描（1s 一次）：墙钟到期抹除 / 游戏内缺失补 buff / 即将到期续费。
      * 只遍历 activePotions 记录表（非全服玩家），开销可忽略。
      */
+    /** 实测服务器 TPS（游戏 tick 增量/墙钟增量；200tps 服务器按 20tps 换算会缩水 10 倍） */
+    private long lastProbeTick = -1;
+    private long lastProbeMs = -1;
+    private volatile double measuredTps = 20.0;
+
     public void startPotionScanner() {
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            reloadGlobal(); // mtime 守卫：未变零开销——改完配置文件 1s 内生效，无需重启
+            // TPS 实测
+            long t = Bukkit.getCurrentTick();
+            long ms = System.currentTimeMillis();
+            if (lastProbeTick > 0) {
+                long dm = ms - lastProbeMs;
+                long dt = t - lastProbeTick;
+                if (dm > 500 && dt > 0) measuredTps = Math.max(1.0, dt / (dm / 1000.0));
+            }
+            lastProbeTick = t;
+            lastProbeMs = ms;
             if (!globalPotion) return;
             for (Player p : Bukkit.getOnlinePlayers()) checkPotionRenew(p);
         }, 20L, 20L);
