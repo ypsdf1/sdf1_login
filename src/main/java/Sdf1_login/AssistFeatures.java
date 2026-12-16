@@ -174,9 +174,8 @@ public class AssistFeatures implements Listener {
                     || r.equals("替换") || r.equals("对调"));
             String pot = kv.get("药水自动续费");
             globalPotion = pot != null && (pot.equals("是") || pot.equals("开") || pot.equals("true") || pot.equals("1"));
-            // ★ 伪潜行：配置里有两个键（是否启用伪潜行=是 / 是否启用自动伪潜行=否），读"是"那个
+            // ★ 伪潜行：配置键「是否启用伪潜行」
             String fs = kv.get("是否启用伪潜行");
-            if (fs == null) fs = kv.get("是否启用自动伪潜行");
             globalFakeSneak = fs != null && (fs.equals("是") || fs.equals("开") || fs.equals("true") || fs.equals("1"));
             String fp = kv.get("是否启用自由放置");
             globalFreePlace = fp != null && (fp.equals("是") || fp.equals("开") || fp.equals("true") || fp.equals("1"));
