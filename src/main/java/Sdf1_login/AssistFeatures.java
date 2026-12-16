@@ -392,12 +392,13 @@ public class AssistFeatures implements Listener {
                 continue;
             }
             // 游戏内没了但墙钟未到 → 按实测 TPS 换算补 buff（一次补满墙钟剩余，实打实）
+            // ★ 构造器顺序是 (type, duration, amplifier)——duration 在前！
             if (!p.hasPotionEffect(rec.type)) {
                 long remainMs = rec.expireWallMs - now;
                 long ticks = (long) (remainMs / 1000.0 * measuredTps);
                 int dur = Math.max(20, (int) ticks);
                 p.addPotionEffect(new org.bukkit.potion.PotionEffect(
-                        rec.type, rec.amplifier, dur));
+                        rec.type, dur, rec.amplifier));
                 boolean after = p.hasPotionEffect(rec.type);
                 plugin.getLogger().info("[辅助功能] " + name + " 补buff: " + rec.type.getName()
                         + " amp=" + rec.amplifier + " 墙钟剩" + (remainMs / 1000) + "s → " + dur
@@ -417,7 +418,7 @@ public class AssistFeatures implements Listener {
                 rec.expireWallMs += durMs; // 墙钟按该药水时长顺延
                 long renewTicks = (long) (durMs / 1000.0 * measuredTps); // 按实测 TPS 换算
                 p.addPotionEffect(new org.bukkit.potion.PotionEffect(
-                        rec.type, rec.amplifier, Math.max(20, (int) renewTicks)));
+                        rec.type, Math.max(20, (int) renewTicks), rec.amplifier));
                 changed = true;
                 plugin.getLogger().info("[辅助功能] " + name + " 药水续费: " + rec.type.getName()
                         + " 扣" + (durMs / 1000) + "s药水(剩" + (amt - 1) + "瓶) 续费" + (durMs / 1000) + "s");
