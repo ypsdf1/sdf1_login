@@ -318,10 +318,14 @@ public class AssistFeatures implements Listener {
         String key = p.getName() + ":" + m.name();
         long now = System.currentTimeMillis();
         Long last = lastScanTs.get(key);
-        if (last != null && now - last < 60_000L) return; // 1 分钟内同玩家同工具 → 跳过
-        lastScanTs.put(key, now);
-        reloadGlobal();   // 触发热重载（mtime 未变则零开销）
-        checkToolSwap(p); // 扫描对调
+        if (last == null || now - last >= 60_000L) {
+            // 热重载去重：同玩家同工具 1 分钟内只重载一次（mtime 守卫零开销）
+            lastScanTs.put(key, now);
+            reloadGlobal();
+        }
+        // ★ 检查每次都做（不被去重窗口拦截）——否则工具从 50% 磨到 <10% 的过程
+        //   全被窗口跳过，等窗口过了工具已经炸了，永远不对调
+        checkToolSwap(p);
     }
 
     /** 挖矿瞬间触发（工具耐久主要消耗场景） */
