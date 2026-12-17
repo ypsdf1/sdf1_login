@@ -6,6 +6,7 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.player.PlayerItemDamageEvent;
@@ -476,7 +477,7 @@ public class AssistFeatures implements Listener {
             }
             if (!playerOn) continue;
             // ★ 续费阈值：剩余时间 ≤ 总时长的 20%（不固定 30s，短时长药水也能正确触发）
-            if (rec.expireWallMs - now < rec.totalDurationMs * 0.2) {
+            if (rec.expireWallMs - now <= rec.totalDurationMs * 0.2) {
                 int slot = findShortestPotion(p.getInventory());
                 if (slot < 0) continue; // 背包没有 → 放手（到期自然消失）
                 ItemStack potion = p.getInventory().getItem(slot);
@@ -557,7 +558,7 @@ public class AssistFeatures implements Listener {
      * ★ 只在「从有支撑→无支撑」时干预；玩家已经在空中（fromBelow 也空）则不干预（让其自然下落）。
      * 跳跃（向上移动）/挖脚下方块不干预。
      */
-    @EventHandler
+    @EventHandler(priority = EventPriority.HIGHEST)
     public void onSneakMove(PlayerMoveEvent e) {
         if (!globalFakeSneak) return;
         Player p = e.getPlayer();
@@ -570,8 +571,9 @@ public class AssistFeatures implements Listener {
         if (!fromBelow.getType().isBlock()) return; // 已经在空中，不干预
         Block toBelow = e.getTo().getBlock().getRelative(BlockFace.DOWN);
         if (!toBelow.getType().isBlock()) {
-            // 无支撑 → 取消移动 + 设潜行
+            // 无支撑 → 取消移动 + 强制回弹位置 + 设潜行
             e.setCancelled(true);
+            e.setTo(e.getFrom()); // Paper 26 兜底：强制位置回弹
             if (!p.isSneaking()) {
                 p.setSneaking(true);
                 weSetSneak.put(p.getName(), true);
@@ -623,7 +625,7 @@ public class AssistFeatures implements Listener {
             lastProbeMs = ms;
             if (!globalPotion) return;
             for (Player p : Bukkit.getOnlinePlayers()) checkPotionRenew(p);
-        }, 20L, 20L);
+        }, 10L, 10L);
     }
 
     // ================= 辅助功能 GUI =================
