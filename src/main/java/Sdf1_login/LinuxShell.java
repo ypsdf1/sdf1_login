@@ -35,12 +35,15 @@ import java.util.regex.Pattern;
  *   1. 所有路径操作锁定在服务器 /plugins 目录内（canonical containment），
  *      cd 绝逃不出 /plugins，绝不触碰服务器根目录
  *   2. rm -rf /* → 无条件直接拒
- *   3. rm 任何 .jar（rm xxx.jar / rm -f *.jar / rm *.jar）→ 拒（毁服操作）
- *   4. rm /plugins 本身 → 拒
+ *   3. rm 任何 .jar → 拒（毁服操作）。按"展开后的真实文件"判定，不只查字面量：
+ *      rm xxx.jar / rm -f *.jar / rm *.jar / rm -rf *（当前目录含 jar）/ rm -rf **\/* 全部拒绝；
+ *      通配符展开结果含 .jar 或含 .jar/白名单配置的目录 → 整条目标一个都不删
+ *   4. rm /plugins 本身 → 拒；glob 展开项逐个 canonical containment 校验（防符号链接逃逸）
  *   5. curl → 正常发 http/https 请求返回响应；拒绝写入服务器文件（-o/-O/-T/--data-binary）；wget 拒（远程文件下载）
  *   6. kill 及相关 → 拒（不允许杀进程，避免误伤服务器）
  *   7. 复合指令：&&（Linux）与 ;（PowerShell 习惯）都支持，双引号/单引号内不拆
  *   8. bash/user.json（白名单配置）→ 拒绝一切读取
+ *   9. 重定向 > / >> 写入 .jar → 拒（截断即毁服）
  *
  * 权限：控制台永远可用；玩家须在 dataFolder/bash/user.json 白名单内。
  *   模板未填（默认）→ 锁死玩家，仅控制台可用。
@@ -817,6 +820,7 @@ public class LinuxShell {
         if (files.isEmpty()) return "§c文件不存在: " + target;
         File f = files.get(0);
         if (isUserJson(f)) return denyUserJson();
+        if (isJarFile(f)) return "§c[安全] 拒绝写入 .jar 文件（毁服操作）: " + target;
         try {
             java.nio.file.Path path = f.toPath();
             // ★ 剥离 § 颜色码：写入文件的应是纯文本（专业终端重定向无颜色码）
@@ -1290,22 +1294,45 @@ public class LinuxShell {
             List<File> matched = resolveFiles(cwd, t);
             if (matched == null) { sb.append("§c路径越界: ").append(t).append('\n'); continue; }
             if (matched.isEmpty()) { sb.append("§e不存在: ").append(t).append('\n'); continue; }
+            // ★ 展开结果整体预检（规则2 只查字面量，rm -rf * / rm -rf **/* 能绕过）：
+            //   只要命中 .jar 文件、含 .jar 或白名单配置的目录 → 整条目标一个都不删
+            boolean blocked = false;
+            for (File f : matched) {
+                if (isJarFile(f) || (f.isDirectory() && containsProtected(f))) { blocked = true; break; }
+            }
+            if (blocked) {
+                sb.append("§c[安全] 目标包含 .jar 或受保护配置（毁服操作），拒绝执行: ").append(t).append('\n');
+                continue;
+            }
             for (File f : matched) {
                 if (isUserJson(f)) { sb.append(denyUserJson()).append('\n'); continue; }
+                // ★ 逐项 containment（glob 展开结果未经 canonical 校验，防符号链接逃出 /plugins）
+                if (!isInsideRoot(f)) { sb.append("§c路径越界: ").append(t).append('\n'); continue; }
                 if (f.equals(pluginsRoot)) { sb.append("§c[安全] 拒绝删除 /plugins 本身\n"); continue; }
                 if (f.equals(serverRoot)) { sb.append("§c[安全] 拒绝删除服务器根目录\n"); continue; }
                 if (!f.exists()) { sb.append("§e不存在: ").append(t).append('\n'); continue; }
                 if (f.isDirectory() && !hasR) { sb.append("§c目录需 -r: ").append(t).append('\n'); continue; }
-                // 递归删目录时，若目录内含 .jar 同样拒绝（毁服）
-                if (f.isDirectory() && hasR && containsJar(f)) {
-                    sb.append("§c[安全] 目录内含 .jar 文件，拒绝递归删除: ").append(t).append('\n');
-                    continue;
-                }
                 if (!deleteRecursive(f, hasR)) sb.append("§c删除失败: ").append(f.getName()).append('\n');
                 else sb.append("§a已删除: ").append(f.getName()).append('\n');
             }
         }
         return sb.toString().trim();
+    }
+
+    /** 文件名以 .jar 结尾（大小写不敏感，含被 glob 展开出来的真实 jar） */
+    private static boolean isJarFile(File f) {
+        return f.getName().toLowerCase(Locale.ENGLISH).endsWith(".jar");
+    }
+
+    /** canonical 路径是否在 /plugins 子树内（glob 展开项防符号链接逃逸） */
+    private boolean isInsideRoot(File f) {
+        try {
+            String root = pluginsRoot.getCanonicalPath();
+            String self = f.getCanonicalPath();
+            return self.equals(root) || self.startsWith(root + File.separator);
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private boolean deleteRecursive(File f, boolean recursive) {
@@ -1314,19 +1341,22 @@ public class LinuxShell {
             File[] kids = f.listFiles();
             if (kids == null) return false;
             for (File k : kids) {
+                // ★ 符号链接只删链接本身，绝不跟进去删目标
+                if (java.nio.file.Files.isSymbolicLink(k.toPath())) { k.delete(); continue; }
                 if (!deleteRecursive(k, true)) return false;
             }
         }
         return f.delete();
     }
 
-    /** 目录子树内是否含 .jar 文件（递归删目录前的毁服检查） */
-    private boolean containsJar(File dir) {
+    /** 目录子树内是否含 .jar 文件或白名单配置（递归删目录前的毁服检查） */
+    private boolean containsProtected(File dir) {
         File[] kids = dir.listFiles();
         if (kids == null) return false;
         for (File k : kids) {
-            if (k.getName().toLowerCase(Locale.ENGLISH).endsWith(".jar")) return true;
-            if (k.isDirectory() && containsJar(k)) return true;
+            if (isJarFile(k)) return true;
+            if (isUserJson(k)) return true;
+            if (k.isDirectory() && containsProtected(k)) return true;
         }
         return false;
     }
