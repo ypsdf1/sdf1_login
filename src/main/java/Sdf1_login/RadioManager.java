@@ -911,7 +911,7 @@ public class RadioManager {
                     SoundCategory.RECORDS,
                     2.0f, 1.0f);
         }
-        Bukkit.broadcastMessage(
+        AssistFeatures.broadcast(
                 "§6§l[广播] §f正在播放: §e" + name);
         radioIndex++;
     }
@@ -926,7 +926,7 @@ public class RadioManager {
                     SoundCategory.RECORDS,
                     2.0f, 1.0f);
         }
-        Bukkit.broadcastMessage(
+        AssistFeatures.broadcast(
                 "§6§l[广播] §f正在播放: §e" + name);
     }
 
@@ -996,7 +996,7 @@ public class RadioManager {
                             SoundCategory.RECORDS,
                             2.0f, 1.0f);
                 }
-                Bukkit.broadcastMessage(
+                AssistFeatures.broadcast(
                         "§6§l[广播] §f正在播放: §e"
                                 + name);
                 return true;

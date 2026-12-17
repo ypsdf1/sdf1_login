@@ -3145,7 +3145,7 @@ public class Main extends JavaPlugin
                                      String suspiciousIP) {
         String name = player.getName();
         db.recordSecurityAlert(name, suspiciousIP);
-        Bukkit.broadcastMessage(
+        AssistFeatures.broadcast(
                 "§c§l[安全警告] §e" + name
                         + " §f账号疑似遭到 §c"
                         + suspiciousIP
@@ -6345,7 +6345,7 @@ public class Main extends JavaPlugin
                             .color(NamedTextColor.GRAY))
                     .append(bodyComp)
                     .build();
-            Bukkit.broadcast(msg);
+            AssistFeatures.broadcast(msg);
         } catch (Throwable t) {
             getLogger().warning("[无感切换] 控制台转发聊天失败: "
                     + t.getMessage());
@@ -7160,7 +7160,7 @@ public class Main extends JavaPlugin
             String leaked = detectLeakedPassword(p.getName(), msg);
             if (leaked != null) {
                 e.setCancelled(true);
-                Bukkit.broadcastMessage("§c§l[⚠安全警告]§e" + p.getName()
+                AssistFeatures.broadcast("§c§l[⚠安全警告]§e" + p.getName()
                         + "§f的消息涉及其个人隐私，为保护安全，已屏蔽消息原文");
                 p.sendMessage("§c§l⚠ 安全警告：§e你刚才在公屏发送的消息包含了你的登录密码！");
                 p.sendMessage("§c该密码已被标记为泄露，将被强制报废。");
@@ -7437,7 +7437,7 @@ public class Main extends JavaPlugin
                 if (checkResult == ChatFilterManager.VerificationResult.VERIFIED) {
                     // ★ 答对了 → 释放所有缓存消息 + 当前消息
                     chatFilter.broadcastCachedMessages(p.getName());
-                    Bukkit.broadcastMessage(p.getDisplayName() + ": " + msg);
+                    AssistFeatures.broadcast(p.getDisplayName() + ": " + msg);
                     // 35批：机翻无条件执行——验证通过手动广播的这条也照常追加机翻
                     tryScheduleChatTranslation(p, msg);
                     p.sendMessage("§a§l[验证码] §a验证通过！");
@@ -8015,7 +8015,7 @@ public class Main extends JavaPlugin
                     final String translated = zh;
                     // 切主线程追加「机翻」双语展示（原始消息已由 MC 自行广播）
                     Bukkit.getScheduler().runTask(this, () ->
-                        Bukkit.broadcastMessage("§8[机翻] §7" + sender + ": §f"
+                        AssistFeatures.broadcast("§8[机翻] §7" + sender + ": §f"
                                 + original + " §7→ §a" + translated));
                 });
         } catch (Throwable ignored) {
@@ -8410,7 +8410,7 @@ public class Main extends JavaPlugin
                     if (cachedList != null) {
                         // N+1: 广播缓存消息
                         for (String cm : cachedList) {
-                            Bukkit.broadcastMessage(p.getDisplayName() + ": " + cm);
+                            AssistFeatures.broadcast(p.getDisplayName() + ": " + cm);
                         }
                         chatFilter.pendingMessages.remove(p.getName());
                     }

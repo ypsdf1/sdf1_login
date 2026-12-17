@@ -51,6 +51,32 @@ public class AssistFeatures implements Listener {
 
     public static final String TITLE = "§b§l辅助功能";
 
+    /** 聊天时间戳静态标志（供 broadcast 包装方法读取） */
+    private static volatile boolean staticChatTimestamp = false;
+
+    /**
+     * ★ 广播包装：时间戳开启时自动加 [HH:mm:ss] 前缀。
+     * 替代 AssistFeatures.broadcast()——所有插件内部广播统一走这里。
+     * 静态方法：任何类无需实例引用即可调用。
+     */
+    public static void broadcast(String msg) {
+        if (staticChatTimestamp) {
+            java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss");
+            msg = "[" + sdf.format(new java.util.Date()) + "] " + msg;
+        }
+        Bukkit.broadcastMessage(msg);
+    }
+
+    /** Component 重载（Adventure API 广播） */
+    public static void broadcast(net.kyori.adventure.text.Component msg) {
+        if (staticChatTimestamp) {
+            java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss");
+            String ts = "[" + sdf.format(new java.util.Date()) + "] ";
+            msg = net.kyori.adventure.text.Component.text(ts).append(msg);
+        }
+        Bukkit.broadcast(msg);
+    }
+
     private final Main plugin;
     private Connection conn;
 
@@ -155,6 +181,7 @@ public class AssistFeatures implements Listener {
             globalTool = false;
             globalPotion = false;
             globalChatTimestamp = false;
+            staticChatTimestamp = false;
             globalAutoPickPlace = false;
             globalAutoRestock = false;
             String md = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
@@ -184,6 +211,7 @@ public class AssistFeatures implements Listener {
             globalPotion = pot != null && (pot.equals("是") || pot.equals("开") || pot.equals("true") || pot.equals("1"));
             String ct = kv.get("聊天时间戳");
             globalChatTimestamp = ct != null && (ct.equals("是") || ct.equals("开") || ct.equals("true") || ct.equals("1"));
+            staticChatTimestamp = globalChatTimestamp;
             String ap = kv.get("放置自动选材");
             globalAutoPickPlace = ap != null && (ap.equals("是") || ap.equals("开") || ap.equals("true") || ap.equals("1"));
             String ar = kv.get("自动补货");

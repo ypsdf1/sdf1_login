@@ -518,7 +518,7 @@ public class BlacklistManager {
                     : System.currentTimeMillis()));
             String expStr = e.expiresMs > 0 ? ("§7至§f" + df.format(new Date(e.expiresMs)))
                     : "§c永久";
-            Bukkit.broadcastMessage("§c§l⚠ §6拉黑公示 §c☠ §f" + name
+            AssistFeatures.broadcast("§c§l⚠ §6拉黑公示 §c☠ §f" + name
                     + " §7- " + (e.reason == null || e.reason.isEmpty()
                     ? "违反服务器规则" : e.reason)
                     + " §8| §7拉黑于§f" + when + " §8| " + expStr);

@@ -597,7 +597,7 @@ public class ChatFilterManager {
         List<String> messages = pendingMessages.remove(playerName);
         if (messages != null) {
             for (String msg : messages) {
-                Bukkit.broadcastMessage(msg);
+                AssistFeatures.broadcast(msg);
             }
         }
     }
@@ -1431,7 +1431,7 @@ public class ChatFilterManager {
                         }
                         // 全服公告：只说"违规发言"，不暴露具体违禁词
                         if (notifyAll) {
-                            Bukkit.broadcastMessage(
+                            AssistFeatures.broadcast(
                                     "§c[公告] §f"
                                     + "玩家 " + fName
                                     + " 因违规发言被"

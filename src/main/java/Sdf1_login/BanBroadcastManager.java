@@ -859,7 +859,7 @@ public class BanBroadcastManager implements Listener {
 
         String head = "§c§l⚠ §6违规封禁公示 §7(共§f" + total + "§7人, 第§f"
                 + (start / pageSize + 1) + "§7/" + ((total + pageSize - 1) / pageSize) + "§7页)";
-        Bukkit.broadcastMessage(head);
+        AssistFeatures.broadcast(head);
         SimpleDateFormat df = new SimpleDateFormat("yyyy-MM-dd HH:mm");
         for (JsonBan e : page) {
             String target = e.name;
@@ -868,10 +868,10 @@ public class BanBroadcastManager implements Listener {
             String when = e.createdMs > 0 ? df.format(new Date(e.createdMs)) : "时间未知";
             String expStr = e.expiresMs > 0 ? ("§7至§f" + df.format(new Date(e.expiresMs)))
                     : "§c永久";
-            Bukkit.broadcastMessage("§c☠ §f" + target + " §7- " + reason
+            AssistFeatures.broadcast("§c☠ §f" + target + " §7- " + reason
                     + " §8| §7封于§f" + when + " §8| " + expStr);
         }
-        Bukkit.broadcastMessage("§7§o请各位玩家引以为戒，遵守服务器规则。");
+        AssistFeatures.broadcast("§7§o请各位玩家引以为戒，遵守服务器规则。");
         log("本轮已播报 " + page.size() + "/" + total + " 条封禁"
                 + "（含黑名单 " + blackCount + " 条）"
                 + "（本次随机间隔 " + lastDelaySec + "s，区间 "
