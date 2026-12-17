@@ -10,7 +10,6 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.player.PlayerChatEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerItemDamageEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
@@ -569,30 +568,20 @@ public class AssistFeatures implements Listener {
 
     // ================= 聊天时间戳 =================
     /**
-     * 每条聊天消息加 [HH:mm:ss] 前缀。
+     * 每条聊天消息加 [HH:mm:ss] 前缀——在玩家名前面，不是消息内容里。
+     * ★ setMessage 改的是消息内容（显示为 "玩家名: [HH:mm:ss] 消息"）；
+     *   setFormat 改的是整行格式（显示为 "[HH:mm:ss] 玩家名: 消息"）。
      * 双层开关：全局配置文件 + 玩家级 DB（玩家自己控制显不显示）。
-     * ★ Paper 26.x 弃用 AsyncPlayerChatEvent → 两个事件都监听，兜底。
      */
     @EventHandler(priority = EventPriority.LOWEST)
-    public void onChatAsync(org.bukkit.event.player.AsyncPlayerChatEvent e) {
+    public void onChat(org.bukkit.event.player.AsyncPlayerChatEvent e) {
         if (!globalChatTimestamp) return;
         Player p = e.getPlayer();
         if (!getSetting(p.getName(), "chat_timestamp")) return;
         java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss");
         String ts = "[" + sdf.format(new java.util.Date()) + "] ";
-        e.setMessage(ts + e.getMessage());
-        plugin.getLogger().info("[辅助功能][DEBUG] AsyncPlayerChatEvent 时间戳已加: " + p.getName());
-    }
-
-    @EventHandler(priority = EventPriority.LOWEST)
-    public void onChatSync(org.bukkit.event.player.PlayerChatEvent e) {
-        if (!globalChatTimestamp) return;
-        Player p = e.getPlayer();
-        if (!getSetting(p.getName(), "chat_timestamp")) return;
-        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss");
-        String ts = "[" + sdf.format(new java.util.Date()) + "] ";
-        e.setMessage(ts + e.getMessage());
-        plugin.getLogger().info("[辅助功能][DEBUG] PlayerChatEvent 时间戳已加: " + p.getName());
+        e.setFormat(ts + "%1$s: %2$s");
+        plugin.getLogger().info("[辅助功能][DEBUG] 聊天时间戳: " + p.getName() + " format=" + ts + "%1$s: %2$s");
     }
 
     // ================= 放置自动选材 =================
