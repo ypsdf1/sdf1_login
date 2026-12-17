@@ -70,7 +70,14 @@ public class LinuxShell {
     private final File serverRoot;
     /** 白名单配置：dataFolder/bash/user.json 的副本（拒绝一切读取） */
     private final File userJsonFile;
+    /** 黑名单配置：dataFolder/bash/blackfile.json（受保护文件/路径，只读） */
+    private final File blackfileJson;
     private final Set<String> whitelist = new HashSet<>();
+    /** 受保护文件（canonical 绝对路径）：禁删、禁重定向写入 */
+    private final Set<String> protectedFiles = new HashSet<>();
+    /** 受保护路径（canonical 绝对路径）：只读，仅允许逐个删除文件 */
+    private final Set<String> protectedPaths = new HashSet<>();
+    private long blackfileMtime = -1;
     private final Map<String, File> cwdSessions = new ConcurrentHashMap<>();
     /** 上个目录（cd - 用，原生 bash OLDPWD 行为） */
     private final Map<String, File> prevDirSessions = new ConcurrentHashMap<>();
@@ -80,7 +87,9 @@ public class LinuxShell {
         this.pluginsRoot = plugin.getDataFolder().getParentFile();
         this.serverRoot = pluginsRoot.getParentFile();
         this.userJsonFile = new File(new File(plugin.getDataFolder(), "bash"), "user.json");
+        this.blackfileJson = new File(new File(plugin.getDataFolder(), "bash"), "blackfile.json");
         loadUserJson();
+        loadBlackfile(true);
     }
 
     // ==================== 白名单 ====================
@@ -169,6 +178,101 @@ public class LinuxShell {
         return true;
     }
 
+    // ==================== 黑名单（受保护文件/路径） ====================
+
+    /** 首次启动从 jar 模板复制到数据目录（管理员编辑副本，不动 jar 内模板） */
+    private void ensureBlackfile() {
+        if (blackfileJson.exists()) return;
+        blackfileJson.getParentFile().mkdirs();
+        try (InputStream in = plugin.getResource("bash/blackfile.json")) {
+            if (in != null) Files.copy(in, blackfileJson.toPath());
+        } catch (IOException ignored) { }
+    }
+
+    /** 热重载 blackfile.json（文件 mtime 变化才重读） */
+    private void hotReloadBlackfile() {
+        if (!blackfileJson.exists()) return;
+        if (blackfileJson.lastModified() == blackfileMtime) return;
+        loadBlackfile(false);
+    }
+
+    /**
+     * 解析 blackfile.json（中文键）：
+     *   "文件": [路径...] → 该文件禁删、禁重定向写入
+     *   "路径": [路径...] → 该目录只读，仅允许逐个删除文件（禁 -r、禁通配符）
+     * 路径相对 plugins 根目录（如 "./Sdf1_login"）。
+     */
+    private void loadBlackfile(boolean log) {
+        ensureBlackfile();
+        protectedFiles.clear();
+        protectedPaths.clear();
+        blackfileMtime = blackfileJson.lastModified();
+        if (!blackfileJson.exists()) return;
+        try {
+            String content = new String(Files.readAllBytes(blackfileJson.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            com.google.gson.JsonObject obj = com.google.gson.JsonParser
+                    .parseString(content).getAsJsonObject();
+            int nf = readProtectedList(obj, "文件", protectedFiles);
+            int np = readProtectedList(obj, "路径", protectedPaths);
+            if (log) plugin.getLogger().info("[Bash] 黑名单加载: " + nf + " 个文件, " + np + " 个路径");
+        } catch (Exception e) {
+            // 解析失败 → 保守：不清空已加载的？这里清空了，但要告警
+            plugin.getLogger().warning("[Bash] blackfile.json 解析失败: " + e.getMessage());
+        }
+    }
+
+    private int readProtectedList(com.google.gson.JsonObject obj, String key, Set<String> out) {
+        if (!obj.has(key) || !obj.get(key).isJsonArray()) return 0;
+        for (com.google.gson.JsonElement el : obj.getAsJsonArray(key)) {
+            String s = el.getAsString().trim();
+            if (s.isEmpty()) continue;
+            File f = new File(pluginsRoot, s.replace('/', File.separatorChar));
+            try { out.add(f.getCanonicalPath()); } catch (IOException ignored) { }
+        }
+        return out.size();
+    }
+
+    /**
+     * 命中级别：2=受保护文件（禁删禁写），1=受保护路径内（只读），0=不受保护。
+     */
+    private int protectLevel(File f) {
+        try {
+            String cp = f.getCanonicalPath();
+            // 黑名单自身永远受保护（否则删掉它 = 关闭全部保护）
+            if (cp.equals(blackfileJson.getCanonicalPath())) return 2;
+            if (protectedFiles.isEmpty() && protectedPaths.isEmpty()) return 0;
+            if (protectedFiles.contains(cp)) return 2;
+            for (String pp : protectedPaths) {
+                if (cp.equals(pp) || cp.startsWith(pp + File.separator)) return 1;
+            }
+        } catch (IOException ignored) { }
+        return 0;
+    }
+
+    /** f 是否为受保护文件/路径的祖先目录（递归删父目录也要拦） */
+    private boolean containsProtectedPath(File f) {
+        if (protectedFiles.isEmpty() && protectedPaths.isEmpty()) return false;
+        try {
+            String cp = f.getCanonicalPath();
+            for (String pp : protectedPaths) {
+                if (pp.startsWith(cp + File.separator)) return true;
+            }
+            for (String pf : protectedFiles) {
+                if (pf.startsWith(cp + File.separator)) return true;
+            }
+        } catch (IOException ignored) { }
+        return false;
+    }
+
+    private static String denyProtected() {
+        return "§c[安全] 该目标受保护（blackfile.json）：只读，禁止此操作";
+    }
+
+    private static String denyProtectedBulk() {
+        return "§c[安全] 该目录受保护（blackfile.json）：只读，只能逐个删除文件";
+    }
+
     /** 权限：控制台永远可用；玩家须在白名单（最小化信息透露：无权限不提示原因，直接吞掉） */
     private boolean isAllowed(CommandSender sender) {
         if (!(sender instanceof Player)) return true;
@@ -181,6 +285,7 @@ public class LinuxShell {
     public boolean handleNative(CommandSender sender, String cmdName, String[] args) {
         // ★ 每次执行 bash 指令前热重载 user.json——授权/解除授权即时生效，无需重启
         hotReloadUserJson();
+        hotReloadBlackfile();
         if (!isAllowed(sender)) {
             // ★ 最小化信息透露：回通用帮助（不列指令、不泄露权限存在）
             sender.sendMessage(denyHelpText());
@@ -207,6 +312,7 @@ public class LinuxShell {
     public boolean handle(CommandSender sender, String[] args) {
         // ★ 热重载 user.json（授权/解除授权即时生效）
         hotReloadUserJson();
+        hotReloadBlackfile();
         if (!isAllowed(sender)) {
             // ★ 最小化信息透露：回通用帮助（不列指令、不泄露权限存在）
             sender.sendMessage(denyHelpText());
@@ -821,6 +927,8 @@ public class LinuxShell {
         File f = files.get(0);
         if (isUserJson(f)) return denyUserJson();
         if (isJarFile(f)) return "§c[安全] 拒绝写入 .jar 文件（毁服操作）: " + target;
+        // blackfile.json：命中受保护文件或只读路径 → 禁止重定向写入
+        if (protectLevel(f) >= 1) return denyProtected() + " " + target;
         try {
             java.nio.file.Path path = f.toPath();
             // ★ 剥离 § 颜色码：写入文件的应是纯文本（专业终端重定向无颜色码）
@@ -1217,6 +1325,7 @@ public class LinuxShell {
             File f = resolve(cwd, t);
             if (f == null) { sb.append("§c路径越界: ").append(t).append('\n'); continue; }
             if (isUserJson(f)) { sb.append(denyUserJson()).append('\n'); continue; }
+            if (protectLevel(f) >= 1) { sb.append(denyProtected()).append('\n'); continue; }
             if (parents) {
                 f.getParentFile().mkdirs();
             }
@@ -1235,6 +1344,7 @@ public class LinuxShell {
             File f = resolve(cwd, a);
             if (f == null) { sb.append("§c路径越界: ").append(a).append('\n'); continue; }
             if (isUserJson(f)) { sb.append(denyUserJson()).append('\n'); continue; }
+            if (protectLevel(f) >= 1 || containsProtectedPath(f)) { sb.append(denyProtected()).append('\n'); continue; }
             if (!f.isDirectory()) { sb.append("§c不是目录: ").append(a).append('\n'); continue; }
             String[] kids = f.list();
             if (kids != null && kids.length > 0) { sb.append("§c目录非空: ").append(a).append('\n'); continue; }
@@ -1252,6 +1362,7 @@ public class LinuxShell {
             File f = resolve(cwd, a);
             if (f == null) { sb.append("§c路径越界: ").append(a).append('\n'); continue; }
             if (isUserJson(f)) { sb.append(denyUserJson()).append('\n'); continue; }
+            if (protectLevel(f) >= 1) { sb.append(denyProtected()).append('\n'); continue; }
             try {
                 if (!f.exists() && !f.createNewFile()) sb.append("§c创建失败: ").append(a);
                 else sb.append("§a已更新: ").append(a);
@@ -1296,12 +1407,25 @@ public class LinuxShell {
             if (matched.isEmpty()) { sb.append("§e不存在: ").append(t).append('\n'); continue; }
             // ★ 展开结果整体预检（规则2 只查字面量，rm -rf * / rm -rf **/* 能绕过）：
             //   只要命中 .jar 文件、含 .jar 或白名单配置的目录 → 整条目标一个都不删
-            boolean blocked = false;
+            // ★ blackfile.json：命中受保护文件 → 禁删；命中受保护路径 → 只读，
+            //   仅允许「显式单个文件、无通配符、无 -r」的删除
+            boolean wildcard = hasWildcard(t);
+            String denyMsg = null;
             for (File f : matched) {
-                if (isJarFile(f) || (f.isDirectory() && containsProtected(f))) { blocked = true; break; }
+                if (isJarFile(f) || (f.isDirectory() && containsProtected(f))) {
+                    denyMsg = "§c[安全] 目标包含 .jar 或受保护配置（毁服操作），拒绝执行: ";
+                    break;
+                }
+                int lv = protectLevel(f);
+                // 命中路径：只读 → 仅允许「普通 rm 单个文件」（不得 -r / -f / 通配符 / 目录）
+                if (lv == 2 || (lv == 1 && (hasR || hasF || wildcard || f.isDirectory()))
+                        || (f.isDirectory() && containsProtectedPath(f))) {
+                    denyMsg = "§c[安全] 目标受保护（blackfile.json）：只读，只能逐个删除文件: ";
+                    break;
+                }
             }
-            if (blocked) {
-                sb.append("§c[安全] 目标包含 .jar 或受保护配置（毁服操作），拒绝执行: ").append(t).append('\n');
+            if (denyMsg != null) {
+                sb.append(denyMsg).append(t).append('\n');
                 continue;
             }
             for (File f : matched) {
@@ -1369,6 +1493,9 @@ public class LinuxShell {
         if (dst == null) return "§c路径越界: " + args.get(1);
         if (isUserJson(src)) return denyUserJson();
         if (isUserJson(dst)) return denyUserJson();
+        // blackfile.json：受保护源（移走=删）与受保护目标（写入）都拒绝
+        if (protectLevel(src) >= 1 || protectLevel(dst) >= 1
+                || containsProtectedPath(src) || containsProtectedPath(dst)) return denyProtected();
         if (!src.exists()) return "§c源不存在: " + args.get(0);
         if (dst.isDirectory()) dst = new File(dst, src.getName());
         if (src.equals(dst)) return "§e源与目标相同，无操作";
@@ -1403,6 +1530,8 @@ public class LinuxShell {
         if (dst == null) return "§c路径越界: " + args.get(1);
         if (isUserJson(src)) return denyUserJson();
         if (isUserJson(dst)) return denyUserJson();
+        // blackfile.json：受保护目标（写入）拒绝；源只读允许
+        if (protectLevel(dst) >= 1 || containsProtectedPath(dst)) return denyProtected();
         if (!src.exists()) return "§c源不存在: " + args.get(0);
         if (dst.isDirectory()) dst = new File(dst, src.getName());
         try {
