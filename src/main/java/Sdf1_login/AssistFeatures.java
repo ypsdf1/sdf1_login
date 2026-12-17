@@ -570,7 +570,8 @@ public class AssistFeatures implements Listener {
     /**
      * 半砖&楼梯放置时，自动修正朝向/高度与相邻方块一致。
      * ★ 不再"放下后再改"（会被服务端后续写入/邻居更新覆盖），改为：
-     *   取消原版放置 → 按修正后的 BlockData 自己放置（applyPhysics=false）→ 扣除手中物品。
+     *   取消原版放置 → 等 1 tick（服务端恢复原方块后）按修正数据自己放置（applyPhysics=false）
+     *   → 扣除手中物品。
      * ★ 优先参考玩家点击的方块（getBlockAgainst），没有再搜六方向邻居。
      * 楼梯：复制 half + facing（facing 相同时才复制 shape，否则用直梯避免内/外角错乱）；
      * 半砖：复制 type（上/下；双砖不复制，否则凭空变整块）。
@@ -623,23 +624,32 @@ public class AssistFeatures implements Listener {
         }
         if (corrected == null || corrected.equals(placedData)) return;
 
-        // ★ 取消原版放置，自己按修正后的方块数据放置（不触发物理更新，避免被覆盖）
+        // ★ 取消原版放置。注意：取消后服务端会在事件返回后把方块恢复原状，
+        //   所以不能在这里 setBlockData（会被恢复覆盖 → 方块直接消失、放不出来）。
+        //   延迟 1 tick，等恢复完成后再由我们自己按修正数据放置并扣除物品。
         e.setCancelled(true);
-        placed.setBlockData(corrected, false);
-
-        // 扣除手中 1 个物品（与原版一致；创造模式不扣）
-        if (p.getGameMode() != GameMode.CREATIVE) {
+        final org.bukkit.block.data.BlockData toPlace = corrected;
+        final Material placedMat = placedData.getMaterial();
+        final EquipmentSlot handSlot = e.getHand();
+        final Block target = placed;
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (!p.isOnline()) return;
+            // 目标位置必须已恢复为空（水/空气才放；有其他方块说明被别的插件占了）
+            Material at = target.getType();
+            if (!at.isAir() && at != Material.WATER) return;
             PlayerInventory inv = p.getInventory();
-            boolean off = e.getHand() == org.bukkit.inventory.EquipmentSlot.OFF_HAND;
-            ItemStack hand = off ? inv.getItemInOffHand() : inv.getItemInMainHand();
-            if (hand != null && hand.getType() != Material.AIR) {
+            ItemStack hand = handSlot == EquipmentSlot.OFF_HAND
+                    ? inv.getItemInOffHand() : inv.getItemInMainHand();
+            if (hand == null || hand.getType() != placedMat) return; // 玩家换手/换物品了，放弃
+            target.setBlockData(toPlace, false);
+            if (p.getGameMode() != GameMode.CREATIVE) {
                 ItemStack left = hand.clone();
                 left.setAmount(hand.getAmount() - 1);
                 if (left.getAmount() <= 0) left = new ItemStack(Material.AIR);
-                if (off) inv.setItemInOffHand(left);
+                if (handSlot == EquipmentSlot.OFF_HAND) inv.setItemInOffHand(left);
                 else inv.setItemInMainHand(left);
             }
-        }
+        });
     }
 
     // ================= 放置自动选材 =================
