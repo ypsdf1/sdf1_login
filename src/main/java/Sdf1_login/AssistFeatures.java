@@ -1,6 +1,7 @@
 package Sdf1_login;
 
 import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
@@ -568,38 +569,75 @@ public class AssistFeatures implements Listener {
     // ================= 自动修正方块角度 =================
     /**
      * 半砖&楼梯放置时，自动修正朝向/高度与相邻方块一致。
-     * 楼梯：复制相邻楼梯的 facing + shape + half（直/角/反转 + 上/下 + 方向）
-     * 半砖：复制相邻半砖的 type（上/下/双）
+     * ★ 不再"放下后再改"（会被服务端后续写入/邻居更新覆盖），改为：
+     *   取消原版放置 → 按修正后的 BlockData 自己放置（applyPhysics=false）→ 扣除手中物品。
+     * ★ 优先参考玩家点击的方块（getBlockAgainst），没有再搜六方向邻居。
+     * 楼梯：复制 half + facing（facing 相同时才复制 shape，否则用直梯避免内/外角错乱）；
+     * 半砖：复制 type（上/下；双砖不复制，否则凭空变整块）。
+     * ★ 用 HIGH 优先级，确保先于「放置自动选材」(HIGHEST) 执行。
      */
-    @EventHandler(priority = EventPriority.HIGHEST)
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onCorrectOrientation(org.bukkit.event.block.BlockPlaceEvent e) {
         if (!globalAutoCorrectOrient) return;
         Player p = e.getPlayer();
         if (!getSetting(p.getName(), "auto_correct_orient")) return;
+
         Block placed = e.getBlockPlaced();
         org.bukkit.block.data.BlockData placedData = placed.getBlockData();
-        BlockFace[] faces = {BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST, BlockFace.DOWN};
-        for (BlockFace face : faces) {
-            Block adj = placed.getRelative(face);
-            if (adj.getType() != placed.getType()) continue;
-            org.bukkit.block.data.BlockData adjData = adj.getBlockData();
-            // 楼梯：复制 facing + shape + half
-            if (placedData instanceof org.bukkit.block.data.type.Stairs
-                    && adjData instanceof org.bukkit.block.data.type.Stairs adjStairs) {
-                org.bukkit.block.data.type.Stairs placedStairs = (org.bukkit.block.data.type.Stairs) placedData;
-                placedStairs.setFacing(adjStairs.getFacing());
-                placedStairs.setShape(adjStairs.getShape());
-                placedStairs.setHalf(adjStairs.getHalf());
-                placed.setBlockData(placedStairs);
-                return;
+        boolean isStairs = placedData instanceof org.bukkit.block.data.type.Stairs;
+        boolean isSlab = placedData instanceof org.bukkit.block.data.type.Slab;
+        if (!isStairs && !isSlab) return;
+        if (isSlab && ((org.bukkit.block.data.type.Slab) placedData).getType()
+                == org.bukkit.block.data.type.Slab.Type.DOUBLE) return;
+
+        // 参考方块列表：先点击方块，再六方向邻居
+        List<Block> refs = new ArrayList<>();
+        refs.add(e.getBlockAgainst());
+        for (BlockFace face : new BlockFace[]{BlockFace.NORTH, BlockFace.SOUTH,
+                BlockFace.EAST, BlockFace.WEST, BlockFace.DOWN, BlockFace.UP}) {
+            refs.add(placed.getRelative(face));
+        }
+
+        org.bukkit.block.data.BlockData corrected = null;
+        for (Block ref : refs) {
+            if (ref == null || ref.equals(placed) || ref.getType() != placed.getType()) continue;
+            org.bukkit.block.data.BlockData adjData = ref.getBlockData();
+            if (isStairs && adjData instanceof org.bukkit.block.data.type.Stairs adj) {
+                org.bukkit.block.data.type.Stairs cur =
+                        (org.bukkit.block.data.type.Stairs) placedData.clone();
+                cur.setHalf(adj.getHalf());
+                cur.setFacing(adj.getFacing());
+                cur.setShape(cur.getFacing() == adj.getFacing() ? adj.getShape()
+                        : org.bukkit.block.data.type.Stairs.Shape.STRAIGHT);
+                corrected = cur;
+                break;
             }
-            // 半砖：复制 type (TOP/BOTTOM/DOUBLE)
-            if (placedData instanceof org.bukkit.block.data.type.Slab
-                    && adjData instanceof org.bukkit.block.data.type.Slab adjSlab) {
-                org.bukkit.block.data.type.Slab placedSlab = (org.bukkit.block.data.type.Slab) placedData;
-                placedSlab.setType(adjSlab.getType());
-                placed.setBlockData(placedSlab);
-                return;
+            if (isSlab && adjData instanceof org.bukkit.block.data.type.Slab adj
+                    && adj.getType() != org.bukkit.block.data.type.Slab.Type.DOUBLE) {
+                org.bukkit.block.data.type.Slab cur =
+                        (org.bukkit.block.data.type.Slab) placedData.clone();
+                cur.setType(adj.getType());
+                corrected = cur;
+                break;
+            }
+        }
+        if (corrected == null || corrected.equals(placedData)) return;
+
+        // ★ 取消原版放置，自己按修正后的方块数据放置（不触发物理更新，避免被覆盖）
+        e.setCancelled(true);
+        placed.setBlockData(corrected, false);
+
+        // 扣除手中 1 个物品（与原版一致；创造模式不扣）
+        if (p.getGameMode() != GameMode.CREATIVE) {
+            PlayerInventory inv = p.getInventory();
+            boolean off = e.getHand() == org.bukkit.inventory.EquipmentSlot.OFF_HAND;
+            ItemStack hand = off ? inv.getItemInOffHand() : inv.getItemInMainHand();
+            if (hand != null && hand.getType() != Material.AIR) {
+                ItemStack left = hand.clone();
+                left.setAmount(hand.getAmount() - 1);
+                if (left.getAmount() <= 0) left = new ItemStack(Material.AIR);
+                if (off) inv.setItemInOffHand(left);
+                else inv.setItemInMainHand(left);
             }
         }
     }
@@ -615,6 +653,7 @@ public class AssistFeatures implements Listener {
     public void onAutoPickPlace(org.bukkit.event.block.BlockPlaceEvent e) {
         Player p = e.getPlayer();
         checkAutoRestock(p); // ★ 被动触发：放置方块后检查补货（不管自动选材开不开）
+        if (e.isCancelled()) return; // 角度矫正已取消原版放置并自行放置，不能再放一次
         if (!globalAutoPickPlace) return;
         if (!getSetting(p.getName(), "auto_pick_place")) return;
         ItemStack hand = e.getItemInHand();
