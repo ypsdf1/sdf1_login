@@ -457,6 +457,11 @@ public class LinuxShell {
             }
         }
         stages.add(cur);
+        // ★ 管道 = 子 shell：cd 对会话目录/OLDPWD 的修改不得泄漏到外层（真 bash 行为）。
+        //   cd 123 | rm 456.txt → rm 仍在原目录执行，且执行完仍在原目录。
+        boolean pipeline = stages.size() > 1;
+        File savedCwd = pipeline ? cwdSessions.get(sessionKey) : null;
+        File savedPrev = pipeline ? prevDirSessions.get(sessionKey) : null;
         String pipedInput = null;
         String result = null;
         boolean asyncRedirectHandled = false; // curl 异步模式自行写文件，runOne 不再写
@@ -473,6 +478,12 @@ public class LinuxShell {
             }
             if (result == null) result = "";
             pipedInput = result;
+        }
+        // ★ 恢复管道外的会话目录（管道内的 cd 只影响子 shell）
+        if (pipeline) {
+            if (savedCwd != null) cwdSessions.put(sessionKey, savedCwd);
+            if (savedPrev != null) prevDirSessions.put(sessionKey, savedPrev);
+            else prevDirSessions.remove(sessionKey);
         }
         if (redirectTarget == null || asyncRedirectHandled) return result;
         // ★ 把命令输出写入目标文件
