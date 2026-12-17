@@ -10,6 +10,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.player.PlayerChatEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerItemDamageEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
@@ -570,15 +571,28 @@ public class AssistFeatures implements Listener {
     /**
      * 每条聊天消息加 [HH:mm:ss] 前缀。
      * 双层开关：全局配置文件 + 玩家级 DB（玩家自己控制显不显示）。
+     * ★ Paper 26.x 弃用 AsyncPlayerChatEvent → 两个事件都监听，兜底。
      */
     @EventHandler(priority = EventPriority.LOWEST)
-    public void onChat(org.bukkit.event.player.AsyncPlayerChatEvent e) {
+    public void onChatAsync(org.bukkit.event.player.AsyncPlayerChatEvent e) {
         if (!globalChatTimestamp) return;
         Player p = e.getPlayer();
         if (!getSetting(p.getName(), "chat_timestamp")) return;
         java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss");
         String ts = "[" + sdf.format(new java.util.Date()) + "] ";
         e.setMessage(ts + e.getMessage());
+        plugin.getLogger().info("[辅助功能][DEBUG] AsyncPlayerChatEvent 时间戳已加: " + p.getName());
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onChatSync(org.bukkit.event.player.PlayerChatEvent e) {
+        if (!globalChatTimestamp) return;
+        Player p = e.getPlayer();
+        if (!getSetting(p.getName(), "chat_timestamp")) return;
+        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss");
+        String ts = "[" + sdf.format(new java.util.Date()) + "] ";
+        e.setMessage(ts + e.getMessage());
+        plugin.getLogger().info("[辅助功能][DEBUG] PlayerChatEvent 时间戳已加: " + p.getName());
     }
 
     // ================= 放置自动选材 =================
