@@ -567,8 +567,9 @@ public class AssistFeatures implements Listener {
 
     // ================= 自动修正方块角度 =================
     /**
-     * 半砖&楼梯放置时，自动修正朝向与相邻方块一致。
-     * 比如旁边是正向楼梯，但因为角度问题放出来放反了 → 插件自动矫正。
+     * 半砖&楼梯放置时，自动修正朝向/高度与相邻方块一致。
+     * 楼梯：复制相邻楼梯的 facing + shape + half（直/角/反转 + 上/下 + 方向）
+     * 半砖：复制相邻半砖的 type（上/下/双）
      */
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onCorrectOrientation(org.bukkit.event.block.BlockPlaceEvent e) {
@@ -576,26 +577,28 @@ public class AssistFeatures implements Listener {
         Player p = e.getPlayer();
         if (!getSetting(p.getName(), "auto_correct_orient")) return;
         Block placed = e.getBlockPlaced();
-        org.bukkit.block.data.type.Stairs stairs = placed.getBlockData() instanceof org.bukkit.block.data.type.Stairs
-                ? (org.bukkit.block.data.type.Stairs) placed.getBlockData() : null;
-        if (stairs == null) {
-            // 半砖检查
-            org.bukkit.block.data.type.Slab slab = placed.getBlockData() instanceof org.bukkit.block.data.type.Slab
-                    ? (org.bukkit.block.data.type.Slab) placed.getBlockData() : null;
-            if (slab == null) return;
-        }
-        // 找相邻同材质楼梯/半砖，读取其朝向
+        org.bukkit.block.data.BlockData placedData = placed.getBlockData();
         BlockFace[] faces = {BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST, BlockFace.DOWN};
         for (BlockFace face : faces) {
             Block adj = placed.getRelative(face);
             if (adj.getType() != placed.getType()) continue;
-            if (adj.getBlockData() instanceof org.bukkit.block.data.type.Stairs adjStairs) {
-                stairs.setFacing(adjStairs.getFacing());
-                placed.setBlockData(stairs);
+            org.bukkit.block.data.BlockData adjData = adj.getBlockData();
+            // 楼梯：复制 facing + shape + half
+            if (placedData instanceof org.bukkit.block.data.type.Stairs
+                    && adjData instanceof org.bukkit.block.data.type.Stairs adjStairs) {
+                org.bukkit.block.data.type.Stairs placedStairs = (org.bukkit.block.data.type.Stairs) placedData;
+                placedStairs.setFacing(adjStairs.getFacing());
+                placedStairs.setShape(adjStairs.getShape());
+                placedStairs.setHalf(adjStairs.getHalf());
+                placed.setBlockData(placedStairs);
                 return;
             }
-            if (adj.getBlockData() instanceof org.bukkit.block.data.type.Slab adjSlab) {
-                // 半砖无朝向，跳过
+            // 半砖：复制 type (TOP/BOTTOM/DOUBLE)
+            if (placedData instanceof org.bukkit.block.data.type.Slab
+                    && adjData instanceof org.bukkit.block.data.type.Slab adjSlab) {
+                org.bukkit.block.data.type.Slab placedSlab = (org.bukkit.block.data.type.Slab) placedData;
+                placedSlab.setType(adjSlab.getType());
+                placed.setBlockData(placedSlab);
                 return;
             }
         }
