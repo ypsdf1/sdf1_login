@@ -266,6 +266,7 @@ public class AssistFeatures implements Listener {
         if (raw == 13) { toggle(p, "land_restore"); return; }
         if (raw == 15) { toggle(p, "tool_swap"); return; }
         if (raw == 17) { toggle(p, "potion_renew"); return; }
+        if (raw == 19) { toggle(p, "chat_timestamp"); return; }
         if (raw == 21) { toggle(p, "auto_pick_place"); return; }
         if (raw == 23) { toggle(p, "auto_restock"); return; }
         if (raw == 49) { plugin.getGui().openMain(p); return; }
@@ -284,6 +285,7 @@ public class AssistFeatures implements Listener {
             case "fall_elytra": return "摔落自动穿鞘翅";
             case "land_restore": return "落地自动换回胸甲";
             case "potion_renew": return "药水自动续费";
+            case "chat_timestamp": return "聊天时间戳";
             case "auto_pick_place": return "放置自动选材";
             case "auto_restock": return "自动补货";
             default: return "自动更换低耐久工具";
@@ -567,12 +569,13 @@ public class AssistFeatures implements Listener {
     // ================= 聊天时间戳 =================
     /**
      * 每条聊天消息加 [HH:mm:ss] 前缀。
-     * ★ Paper 26.x 弃用 AsyncPlayerChatEvent，但 Main.java 仍在用且能触发——
-     *   保留 AsyncPlayerChatEvent（与 Main.java 一致），全局开关直接生效。
+     * 双层开关：全局配置文件 + 玩家级 DB（玩家自己控制显不显示）。
      */
     @EventHandler(priority = EventPriority.LOWEST)
     public void onChat(org.bukkit.event.player.AsyncPlayerChatEvent e) {
         if (!globalChatTimestamp) return;
+        Player p = e.getPlayer();
+        if (!getSetting(p.getName(), "chat_timestamp")) return;
         java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss");
         String ts = "[" + sdf.format(new java.util.Date()) + "] ";
         e.setMessage(ts + e.getMessage());
@@ -731,11 +734,8 @@ public class AssistFeatures implements Listener {
                 "手持工具剩余<10%时，背包同款满耐久自动对调", "tool_swap"));
         g.setItem(17, mkToggle(p, Material.POTION, "§a§l药水自动续费",
                 "药水剩余≤总时长20%时，扣背包最短时长药水续费\n喷溅/普通/滞留均可", "potion_renew"));
-        g.setItem(19, mkItem(Material.CLOCK, "§a§l聊天时间戳（配置文件）",
-                "每条聊天消息加[HH:mm:ss]前缀",
-                "§7此功能在配置文件中开启",
-                "§7编辑 辅助功能/配置文件.md",
-                "§7将 聊天时间戳 改为 是"));
+        g.setItem(19, mkToggle(p, Material.CLOCK, "§a§l聊天时间戳",
+                "每条聊天消息加[HH:mm:ss]前缀\n需配置文件开启+玩家开关", "chat_timestamp"));
         g.setItem(21, mkToggle(p, Material.STONE, "§a§l放置自动选材",
                 "放置方块时匹配相邻材质\n自动从背包选同材质物品对调", "auto_pick_place"));
         g.setItem(23, mkToggle(p, Material.BREAD, "§a§l自动补货",
