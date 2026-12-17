@@ -59,8 +59,6 @@ public class AssistFeatures implements Listener {
     private final Map<String, Boolean> pluginEquipped = new ConcurrentHashMap<>();
     /** 上一 tick 着地状态（纵身一跃/落地检测） */
     private final Map<String, Boolean> wasOnGround = new ConcurrentHashMap<>();
-    /** 起跳 Y 坐标（离地≥5格才触发鞘翅切换） */
-    private final Map<String, Double> jumpStartY = new ConcurrentHashMap<>();
     /** 已触发鞘翅切换（防重复） */
     private final Map<String, Boolean> elytraTriggered = new ConcurrentHashMap<>();
     /** 调试：只打印一次扫描记录 */
@@ -194,6 +192,10 @@ public class AssistFeatures implements Listener {
     }
 
     // ================= 鞘翅流程 =================
+    /**
+     * ★ 触发条件：空中时「离地高度≥5」（脚下连续 5 格可通过），起跳/走出悬崖的瞬间就切换，
+     *   而不是等坠落 5 格后才切。坠落一段后已失去滑翔能力，晚切等于白费一个图腾、多死一次。
+     */
     @EventHandler
     public void onMove(PlayerMoveEvent e) {
         Player p = e.getPlayer();
@@ -201,28 +203,31 @@ public class AssistFeatures implements Listener {
         boolean now = p.isOnGround();
         Boolean prev = wasOnGround.put(name, now);
         if (prev == null) return;
-        // 纵身一跃：离地瞬间记录起跳 Y（非鞘翅滑翔）
-        if (prev && !now && !p.isFlying() && globalElytra
-                && getSetting(name, "fall_elytra")) {
-            jumpStartY.put(name, e.getFrom().getY());
+        // 落地：还原胸甲，清空本次腾空状态
+        if (now) {
+            if (!prev && globalElytra) onLand(p);
             elytraTriggered.remove(name);
+            return;
         }
-        // 下落过程中：离地≥5格才触发鞘翅切换（小跳不触发）
-        if (!now && !p.isFlying() && globalElytra
-                && getSetting(name, "fall_elytra")
-                && !elytraTriggered.containsKey(name)) {
-            Double startY = jumpStartY.get(name);
-            if (startY != null && e.getTo().getY() <= startY - 5.0) {
-                onFallStart(p);
-                elytraTriggered.put(name, true);
-            }
+        // 空中：飞行中 / 未开启 / 本次腾空已处理过 → 不处理
+        if (p.isFlying() || !globalElytra || !getSetting(name, "fall_elytra")) return;
+        if (elytraTriggered.containsKey(name)) return;
+        // ★ 离地高度≥5 立即切换（不等坠落 5 格）
+        if (hasClearDrop(e.getTo(), 5)) {
+            onFallStart(p);
+            elytraTriggered.put(name, true);
         }
-        // 落地
-        if (!prev && now && globalElytra) {
-            jumpStartY.remove(name);
-            elytraTriggered.remove(name);
-            onLand(p);
+    }
+
+    /** 从 loc 所在方块往下连续 need 格是否全部可通过（即离地高度≥need） */
+    private static boolean hasClearDrop(org.bukkit.Location loc, int need) {
+        org.bukkit.World w = loc.getWorld();
+        if (w == null) return false;
+        int bx = loc.getBlockX(), by = loc.getBlockY(), bz = loc.getBlockZ();
+        for (int i = 0; i < need; i++) {
+            if (!w.getBlockAt(bx, by - i, bz).isPassable()) return false;
         }
+        return true;
     }
 
     private void onFallStart(Player p) {
@@ -760,7 +765,6 @@ public class AssistFeatures implements Listener {
         String name = e.getPlayer().getName();
         pluginEquipped.remove(name);
         wasOnGround.remove(name);
-        jumpStartY.remove(name);
         elytraTriggered.remove(name);
         activePotions.remove(name);
         // 清理该玩家的触发去重键（防 Map 无限增长）
