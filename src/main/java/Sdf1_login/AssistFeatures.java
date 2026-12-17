@@ -39,8 +39,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *   2) 工具自动切换：手持低耐久工具（剩余<10%）→ 背包同款满耐久（剩余≥90%）对调。
  *   3) 药水自动续费：墙钟校正（游戏内到期但墙钟未到→补buff；墙钟到期→抹除）；
  *      墙钟剩余<总时长的20%→扣背包最短时长药水续费（续费时长=扣除药水的实际时长）。
- *   4) 伪潜行：站在方块边缘走路不会自然掉下（水平移动无支撑→取消移动拦下；
- *      跳跃/挖脚下方块不干预）。
+ *   4) 聊天时间戳：每条聊天消息加 [HH;mm:ss] 前缀。
+ *   5) 放置自动选材：放置方块时匹配相邻方块材质，自动从背包选同材质物品与手持物品对调。
+ *   6) 自动补货：手持物品数量≤5时，扫背包找同物品更多数量对调（独立于工具切换）。
  *   玩家级开关存 辅助功能/辅助功能.db；
  *   全局前提读 辅助功能/配置文件.md（各项开启才生效）。
  */
@@ -66,7 +67,9 @@ public class AssistFeatures implements Listener {
     private volatile boolean globalElytra = false;
     private volatile boolean globalTool = false;
     private volatile boolean globalPotion = false;
-    private volatile boolean globalFakeSneak = false;
+    private volatile boolean globalChatTimestamp = false;
+    private volatile boolean globalAutoPickPlace = false;
+    private volatile boolean globalAutoRestock = false;
 
     public AssistFeatures(Main plugin) {
         this.plugin = plugin;
@@ -95,10 +98,14 @@ public class AssistFeatures implements Listener {
                         + " land_restore INTEGER NOT NULL DEFAULT 1,"
                         + " tool_swap INTEGER NOT NULL DEFAULT 1,"
                         + " potion_renew INTEGER NOT NULL DEFAULT 1,"
-                        + " fake_sneak INTEGER NOT NULL DEFAULT 1)");
+                        + " chat_timestamp INTEGER NOT NULL DEFAULT 1,"
+                        + " auto_pick_place INTEGER NOT NULL DEFAULT 1,"
+                        + " auto_restock INTEGER NOT NULL DEFAULT 1)");
                 // 老库补列（已存在则忽略）
                 try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN potion_renew INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
-                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN fake_sneak INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
+                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN chat_timestamp INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
+                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_pick_place INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
+                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_restock INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
             }
         } catch (Exception e) {
             plugin.getLogger().warning("[辅助功能] DB初始化失败: " + e.getMessage());
@@ -145,7 +152,9 @@ public class AssistFeatures implements Listener {
             globalElytra = false;
             globalTool = false;
             globalPotion = false;
-            globalFakeSneak = false;
+            globalChatTimestamp = false;
+            globalAutoPickPlace = false;
+            globalAutoRestock = false;
             String md = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
             // ★ 只解析第一张表（配置区域开始→结束），第二张是文档表（默认值列会污染真实配置）
             java.util.Map<String, String> kv = new java.util.LinkedHashMap<>();
@@ -171,9 +180,12 @@ public class AssistFeatures implements Listener {
                     || r.equals("替换") || r.equals("对调"));
             String pot = kv.get("药水自动续费");
             globalPotion = pot != null && (pot.equals("是") || pot.equals("开") || pot.equals("true") || pot.equals("1"));
-            // ★ 伪潜行：配置键「是否启用伪潜行」
-            String fs = kv.get("是否启用伪潜行");
-            globalFakeSneak = fs != null && (fs.equals("是") || fs.equals("开") || fs.equals("true") || fs.equals("1"));
+            String ct = kv.get("聊天时间戳");
+            globalChatTimestamp = ct != null && (ct.equals("是") || ct.equals("开") || ct.equals("true") || ct.equals("1"));
+            String ap = kv.get("放置自动选材");
+            globalAutoPickPlace = ap != null && (ap.equals("是") || ap.equals("开") || ap.equals("true") || ap.equals("1"));
+            String ar = kv.get("是否启用自动补货");
+            globalAutoRestock = ar != null && (ar.equals("是") || ar.equals("开") || ar.equals("true") || ar.equals("1"));
         } catch (Exception e) {
             plugin.getLogger().warning("[辅助功能] 配置文件读取失败: " + e.getMessage());
         }
@@ -252,7 +264,9 @@ public class AssistFeatures implements Listener {
         if (raw == 13) { toggle(p, "land_restore"); return; }
         if (raw == 15) { toggle(p, "tool_swap"); return; }
         if (raw == 17) { toggle(p, "potion_renew"); return; }
-        if (raw == 19) { toggle(p, "fake_sneak"); return; }
+        if (raw == 19) { toggle(p, "chat_timestamp"); return; }
+        if (raw == 21) { toggle(p, "auto_pick_place"); return; }
+        if (raw == 23) { toggle(p, "auto_restock"); return; }
         if (raw == 49) { plugin.getGui().openMain(p); return; }
     }
 
@@ -269,7 +283,9 @@ public class AssistFeatures implements Listener {
             case "fall_elytra": return "摔落自动穿鞘翅";
             case "land_restore": return "落地自动换回胸甲";
             case "potion_renew": return "药水自动续费";
-            case "fake_sneak": return "伪潜行";
+            case "chat_timestamp": return "聊天时间戳";
+            case "auto_pick_place": return "放置自动选材";
+            case "auto_restock": return "自动补货";
             default: return "自动更换低耐久工具";
         }
     }
@@ -547,52 +563,104 @@ public class AssistFeatures implements Listener {
         onToolUse(e.getPlayer());
     }
 
-    // ================= 伪潜行 =================
-    /** 插件主动设的潜行标记（只解除插件自己设的，不干扰玩家手动潜行） */
-    private final Map<String, Boolean> weSetSneak = new ConcurrentHashMap<>();
-
+    // ================= 聊天时间戳 =================
     /**
-     * 伪潜行：玩家走到方块边缘不会掉下去——水平移动且目标脚下无支撑时
-     * 取消移动（setCancelled），玩家原地不动 + 设潜行状态。
-     * ★ 之前用 setSneaking(true) 拦不住——移动已经发生，玩家已经掉下去了。
-     * ★ 只在「从有支撑→无支撑」时干预；玩家已经在空中（fromBelow 也空）则不干预（让其自然下落）。
-     * 跳跃（向上移动）/挖脚下方块不干预。
+     * 每条聊天消息加 [HH;mm:ss] 前缀。
+     * Paper 26: AsyncPlayerChatEvent。
      */
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onSneakMove(PlayerMoveEvent e) {
-        if (!globalFakeSneak) return;
+    @EventHandler
+    public void onChat(org.bukkit.event.player.AsyncPlayerChatEvent e) {
+        if (!globalChatTimestamp) return;
         Player p = e.getPlayer();
-        if (!getSetting(p.getName(), "fake_sneak")) return;
-        // 只在水平移动时判定（纯垂直移动=跳跃/下落，不干预）
-        if (e.getFrom().getX() == e.getTo().getX() && e.getFrom().getZ() == e.getTo().getZ()) return;
-        if (e.getTo().getY() > e.getFrom().getY() + 0.01) return; // 向上=跳跃，放行
-        // 只在「从有支撑→无支撑」时干预；已在空中则不干预
-        Block fromBelow = e.getFrom().getBlock().getRelative(BlockFace.DOWN);
-        if (!fromBelow.getType().isBlock()) return; // 已经在空中，不干预
-        Block toBelow = e.getTo().getBlock().getRelative(BlockFace.DOWN);
-        if (!toBelow.getType().isBlock()) {
-            // 无支撑 → 取消移动 + 强制回弹位置 + 设潜行
-            e.setCancelled(true);
-            e.setTo(e.getFrom()); // Paper 26 兜底：强制位置回弹
-            if (!p.isSneaking()) {
-                p.setSneaking(true);
-                weSetSneak.put(p.getName(), true);
-            }
-        } else {
-            // 有支撑 → 放行，解除插件设的潜行
-            if (weSetSneak.remove(p.getName(), Boolean.TRUE)) {
-                if (p.isSneaking()) p.setSneaking(false);
-            }
-        }
+        if (!getSetting(p.getName(), "chat_timestamp")) return;
+        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH;mm:ss");
+        String ts = "[" + sdf.format(new java.util.Date()) + "]";
+        e.setMessage(ts + e.getMessage());
     }
 
+    // ================= 放置自动选材 =================
+    /**
+     * 放置方块时匹配相邻方块材质，自动从背包选同材质物品与手持物品对调。
+     * 玩家手持石头放置 → 相邻是圆石 → 背包有圆石 → 对调：手持变圆石，背包变石头。
+     * 背包没有 → 放行交给原版。
+     */
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onAutoPickPlace(org.bukkit.event.block.BlockPlaceEvent e) {
+        if (!globalAutoPickPlace) return;
+        Player p = e.getPlayer();
+        if (!getSetting(p.getName(), "auto_pick_place")) return;
+        ItemStack hand = e.getItemInHand();
+        if (hand == null) return;
+        Material handMat = hand.getType();
+        if (!handMat.isBlock()) return;
+        Block placed = e.getBlockPlaced();
+        // 检查相邻方块的材质（下方+四面）
+        Material adjMat = null;
+        for (BlockFace face : new BlockFace[]{BlockFace.DOWN, BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST}) {
+            Block adj = placed.getRelative(face);
+            if (adj.getType().isBlock() && adj.getType() != handMat) {
+                adjMat = adj.getType();
+                break;
+            }
+        }
+        if (adjMat == null) return; // 相邻没有不同材质的方块 → 放行
+        // 背包找同材质物品（数量>0）
+        PlayerInventory inv = p.getInventory();
+        int bestSlot = -1;
+        int bestAmt = 0;
+        for (int s = 0; s < inv.getSize(); s++) {
+            if (s >= 36 && s <= 43) continue; // armor/offhand
+            ItemStack it = inv.getItem(s);
+            if (it == null || it.getType() != adjMat || it.getAmount() <= 0) continue;
+            if (it.getAmount() > bestAmt) { bestAmt = it.getAmount(); bestSlot = s; }
+        }
+        if (bestSlot < 0) return; // 背包没有 → 放行交给原版
+        // 对调：手持拿背包的同材质物品，背包放手持的方块
+        ItemStack adjItem = inv.getItem(bestSlot);
+        inv.setItem(bestSlot, hand);
+        inv.setItemInMainHand(adjItem);
+        plugin.getLogger().info("[辅助功能] " + p.getName() + " 放置选材: 手持" + handMat.name()
+                + " ↔ 背包" + adjMat.name() + " 槽" + bestSlot);
+    }
+
+    // ================= 自动补货 =================
+    /**
+     * 手持物品数量≤5时，扫背包找同物品更多数量对调。
+     * 独立于工具切换（工具切换只看耐久，这里看数量）。
+     * 触发：PlayerItemDamageEvent（耐久消耗）+ 任何物品使用。
+     */
+    @EventHandler
+    public void onAutoRestock(org.bukkit.event.player.PlayerItemDamageEvent e) {
+        if (!globalAutoRestock) return;
+        Player p = e.getPlayer();
+        if (!getSetting(p.getName(), "auto_restock")) return;
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        if (hand == null || hand.getAmount() > 5) return; // 只处理≤5的
+        Material m = hand.getType();
+        // 背包找同材质且数量更多的槽位
+        PlayerInventory inv = p.getInventory();
+        int bestSlot = -1;
+        int bestAmt = hand.getAmount();
+        for (int s = 0; s < inv.getSize(); s++) {
+            if (s >= 36 && s <= 43) continue; // armor/offhand
+            ItemStack it = inv.getItem(s);
+            if (it == null || it.getType() != m || it.getAmount() <= bestAmt) continue;
+            bestSlot = s;
+            bestAmt = it.getAmount();
+        }
+        if (bestSlot < 0) return; // 背包没有更多的
+        ItemStack more = inv.getItem(bestSlot);
+        inv.setItem(bestSlot, hand);
+        inv.setItemInMainHand(more);
+        plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动补货: " + m.name()
+                + " 手持" + hand.getAmount() + " ↔ 背包" + more.getAmount());
+    }
 
     @EventHandler
     public void onQuit(PlayerQuitEvent e) {
         String name = e.getPlayer().getName();
         pluginEquipped.remove(name);
         wasOnGround.remove(name);
-        weSetSneak.remove(name);
         jumpStartY.remove(name);
         elytraTriggered.remove(name);
         activePotions.remove(name);
@@ -639,8 +707,12 @@ public class AssistFeatures implements Listener {
                 "手持工具剩余<10%时，背包同款满耐久自动对调", "tool_swap"));
         g.setItem(17, mkToggle(p, Material.POTION, "§a§l药水自动续费",
                 "药水剩余≤总时长20%时，扣背包最短时长药水续费\n喷溅/普通/滞留均可", "potion_renew"));
-        g.setItem(19, mkToggle(p, Material.SLIME_BLOCK, "§a§l伪潜行",
-                "站在方块边缘走路不会自然掉下\n跳跃/挖脚下方块不受影响", "fake_sneak"));
+        g.setItem(19, mkToggle(p, Material.CLOCK, "§a§l聊天时间戳",
+                "每条聊天消息加[HH;mm:ss]前缀", "chat_timestamp"));
+        g.setItem(21, mkToggle(p, Material.STONE, "§a§l放置自动选材",
+                "放置方块时匹配相邻材质\n自动从背包选同材质物品对调", "auto_pick_place"));
+        g.setItem(23, mkToggle(p, Material.BREAD, "§a§l自动补货",
+                "手持物品≤5时扫背包\n找同物品更多数量对调", "auto_restock"));
         ItemStack back = new ItemStack(Material.ARROW);
         ItemMeta bm = back.getItemMeta();
         bm.setDisplayName("§c返回主菜单");
