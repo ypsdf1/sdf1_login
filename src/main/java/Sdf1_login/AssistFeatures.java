@@ -41,8 +41,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *   2) 工具自动切换：手持低耐久工具（剩余<10%）→ 背包同款满耐久（剩余≥90%）对调。
  *   3) 药水自动续费：墙钟校正（游戏内到期但墙钟未到→补buff；墙钟到期→抹除）；
  *      墙钟剩余<总时长的20%→扣背包最短时长药水续费（续费时长=扣除药水的实际时长）。
- *   4) 聊天时间戳：每条聊天消息加 [HH;mm:ss] 前缀。
- *   5) 放置自动选材：放置方块时匹配相邻方块材质，自动从背包选同材质物品与手持物品对调。
+ *   4) 放置自动选材：放置方块时匹配相邻方块材质，自动从背包选同材质物品与手持物品对调。
+ *   5) 自动修正方块角度：楼梯/半砖放置时自动修正朝向与相邻方块一致。
  *   6) 自动补货：手持物品数量≤5时，扫背包找同物品更多数量对调（独立于工具切换）。
  *   玩家级开关存 辅助功能/辅助功能.db；
  *   全局前提读 辅助功能/配置文件.md（各项开启才生效）。
@@ -50,32 +50,6 @@ import java.util.concurrent.ConcurrentHashMap;
 public class AssistFeatures implements Listener {
 
     public static final String TITLE = "§b§l辅助功能";
-
-    /** 聊天时间戳静态标志（供 broadcast 包装方法读取） */
-    private static volatile boolean staticChatTimestamp = false;
-
-    /**
-     * ★ 广播包装：时间戳开启时自动加 [HH:mm:ss] 前缀。
-     * 替代 AssistFeatures.broadcast()——所有插件内部广播统一走这里。
-     * 静态方法：任何类无需实例引用即可调用。
-     */
-    public static void broadcast(String msg) {
-        if (staticChatTimestamp) {
-            java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss");
-            msg = "[" + sdf.format(new java.util.Date()) + "] " + msg;
-        }
-        Bukkit.broadcastMessage(msg);
-    }
-
-    /** Component 重载（Adventure API 广播） */
-    public static void broadcast(net.kyori.adventure.text.Component msg) {
-        if (staticChatTimestamp) {
-            java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss");
-            String ts = "[" + sdf.format(new java.util.Date()) + "] ";
-            msg = net.kyori.adventure.text.Component.text(ts).append(msg);
-        }
-        Bukkit.broadcast(msg);
-    }
 
     private final Main plugin;
     private Connection conn;
@@ -95,8 +69,8 @@ public class AssistFeatures implements Listener {
     private volatile boolean globalElytra = false;
     private volatile boolean globalTool = false;
     private volatile boolean globalPotion = false;
-    private volatile boolean globalChatTimestamp = false;
     private volatile boolean globalAutoPickPlace = false;
+    private volatile boolean globalAutoCorrectOrient = false;
     private volatile boolean globalAutoRestock = false;
 
     public AssistFeatures(Main plugin) {
@@ -126,13 +100,13 @@ public class AssistFeatures implements Listener {
                         + " land_restore INTEGER NOT NULL DEFAULT 1,"
                         + " tool_swap INTEGER NOT NULL DEFAULT 1,"
                         + " potion_renew INTEGER NOT NULL DEFAULT 1,"
-                        + " chat_timestamp INTEGER NOT NULL DEFAULT 0,"
                         + " auto_pick_place INTEGER NOT NULL DEFAULT 1,"
+                        + " auto_correct_orient INTEGER NOT NULL DEFAULT 1,"
                         + " auto_restock INTEGER NOT NULL DEFAULT 1)");
                 // 老库补列（已存在则忽略）
                 try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN potion_renew INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
-                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN chat_timestamp INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
                 try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_pick_place INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
+                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_correct_orient INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
                 try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_restock INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
             }
         } catch (Exception e) {
@@ -149,7 +123,7 @@ public class AssistFeatures implements Listener {
                 if (rs.next()) return rs.getInt(1) != 0;
             }
         } catch (SQLException ignored) {}
-        return !"chat_timestamp".equals(col); // 默认：聊天时间戳关，其余开
+        return true; // 默认全开
     }
 
     private void setSetting(String playerName, String col, boolean v) {
@@ -180,8 +154,6 @@ public class AssistFeatures implements Listener {
             globalElytra = false;
             globalTool = false;
             globalPotion = false;
-            globalChatTimestamp = false;
-            staticChatTimestamp = false;
             globalAutoPickPlace = false;
             globalAutoRestock = false;
             String md = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
@@ -209,11 +181,10 @@ public class AssistFeatures implements Listener {
                     || r.equals("替换") || r.equals("对调"));
             String pot = kv.get("药水自动续费");
             globalPotion = pot != null && (pot.equals("是") || pot.equals("开") || pot.equals("true") || pot.equals("1"));
-            String ct = kv.get("聊天时间戳");
-            globalChatTimestamp = ct != null && (ct.equals("是") || ct.equals("开") || ct.equals("true") || ct.equals("1"));
-            staticChatTimestamp = globalChatTimestamp;
             String ap = kv.get("放置自动选材");
             globalAutoPickPlace = ap != null && (ap.equals("是") || ap.equals("开") || ap.equals("true") || ap.equals("1"));
+            String ao = kv.get("自动矫正");
+            globalAutoCorrectOrient = ao != null && (ao.equals("是") || ao.equals("开") || ao.equals("true") || ao.equals("1"));
             String ar = kv.get("自动补货");
             globalAutoRestock = ar != null && (ar.equals("是") || ar.equals("开") || ar.equals("true") || ar.equals("1"));
         } catch (Exception e) {
@@ -294,7 +265,7 @@ public class AssistFeatures implements Listener {
         if (raw == 13) { toggle(p, "land_restore"); return; }
         if (raw == 15) { toggle(p, "tool_swap"); return; }
         if (raw == 17) { toggle(p, "potion_renew"); return; }
-        if (raw == 19) { toggle(p, "chat_timestamp"); return; }
+        if (raw == 19) { toggle(p, "auto_correct_orient"); return; }
         if (raw == 21) { toggle(p, "auto_pick_place"); return; }
         if (raw == 23) { toggle(p, "auto_restock"); return; }
         if (raw == 49) { plugin.getGui().openMain(p); return; }
@@ -313,7 +284,7 @@ public class AssistFeatures implements Listener {
             case "fall_elytra": return "摔落自动穿鞘翅";
             case "land_restore": return "落地自动换回胸甲";
             case "potion_renew": return "药水自动续费";
-            case "chat_timestamp": return "聊天时间戳";
+            case "auto_correct_orient": return "自动修正方块角度";
             case "auto_pick_place": return "放置自动选材";
             case "auto_restock": return "自动补货";
             default: return "自动更换低耐久工具";
@@ -594,22 +565,40 @@ public class AssistFeatures implements Listener {
         checkAutoRestock(e.getPlayer()); // ★ 被动触发：工具使用后检查补货
     }
 
-    // ================= 聊天时间戳 =================
+    // ================= 自动修正方块角度 =================
     /**
-     * 每条聊天消息加 [HH:mm:ss] 前缀——在玩家名前面，不是消息内容里。
-     * ★ setMessage 改的是消息内容（显示为 "玩家名: [HH:mm:ss] 消息"）；
-     *   setFormat 改的是整行格式（显示为 "[HH:mm:ss] 玩家名: 消息"）。
-     * 双层开关：全局配置文件 + 玩家级 DB（玩家自己控制显不显示）。
+     * 半砖&楼梯放置时，自动修正朝向与相邻方块一致。
+     * 比如旁边是正向楼梯，但因为角度问题放出来放反了 → 插件自动矫正。
      */
-    @EventHandler(priority = EventPriority.LOWEST)
-    public void onChat(org.bukkit.event.player.AsyncPlayerChatEvent e) {
-        if (!globalChatTimestamp) return;
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onCorrectOrientation(org.bukkit.event.block.BlockPlaceEvent e) {
+        if (!globalAutoCorrectOrient) return;
         Player p = e.getPlayer();
-        if (!getSetting(p.getName(), "chat_timestamp")) return;
-        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss");
-        String ts = "[" + sdf.format(new java.util.Date()) + "] ";
-        e.setFormat(ts + "%1$s: %2$s");
-        plugin.getLogger().info("[辅助功能][DEBUG] 聊天时间戳: " + p.getName() + " format=" + ts + "%1$s: %2$s");
+        if (!getSetting(p.getName(), "auto_correct_orient")) return;
+        Block placed = e.getBlockPlaced();
+        org.bukkit.block.data.type.Stairs stairs = placed.getBlockData() instanceof org.bukkit.block.data.type.Stairs
+                ? (org.bukkit.block.data.type.Stairs) placed.getBlockData() : null;
+        if (stairs == null) {
+            // 半砖检查
+            org.bukkit.block.data.type.Slab slab = placed.getBlockData() instanceof org.bukkit.block.data.type.Slab
+                    ? (org.bukkit.block.data.type.Slab) placed.getBlockData() : null;
+            if (slab == null) return;
+        }
+        // 找相邻同材质楼梯/半砖，读取其朝向
+        BlockFace[] faces = {BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST, BlockFace.DOWN};
+        for (BlockFace face : faces) {
+            Block adj = placed.getRelative(face);
+            if (adj.getType() != placed.getType()) continue;
+            if (adj.getBlockData() instanceof org.bukkit.block.data.type.Stairs adjStairs) {
+                stairs.setFacing(adjStairs.getFacing());
+                placed.setBlockData(stairs);
+                return;
+            }
+            if (adj.getBlockData() instanceof org.bukkit.block.data.type.Slab adjSlab) {
+                // 半砖无朝向，跳过
+                return;
+            }
+        }
     }
 
     // ================= 放置自动选材 =================
@@ -765,8 +754,8 @@ public class AssistFeatures implements Listener {
                 "手持工具剩余<10%时，背包同款满耐久自动对调", "tool_swap"));
         g.setItem(17, mkToggle(p, Material.POTION, "§a§l药水自动续费",
                 "药水剩余≤总时长20%时，扣背包最短时长药水续费\n喷溅/普通/滞留均可", "potion_renew"));
-        g.setItem(19, mkToggle(p, Material.CLOCK, "§a§l聊天时间戳",
-                "每条聊天消息加[HH:mm:ss]前缀\n需配置文件开启+玩家开关", "chat_timestamp"));
+        g.setItem(19, mkToggle(p, Material.STONE_SLAB, "§a§l自动修正方块角度",
+                "楼梯/半砖放置时自动修正朝向\n与相邻方块一致", "auto_correct_orient"));
         g.setItem(21, mkToggle(p, Material.STONE, "§a§l放置自动选材",
                 "放置方块时匹配相邻材质\n自动从背包选同材质物品对调", "auto_pick_place"));
         g.setItem(23, mkToggle(p, Material.BREAD, "§a§l自动补货",

@@ -1238,7 +1238,7 @@ public class AIChatManager {
 
             // 发送回复
             if (broadcast) {
-                AssistFeatures.broadcast("§d§l[AI] §f" + reply);
+                Bukkit.broadcastMessage("§d§l[AI] §f" + reply);
             } else if (player != null) {
                 player.sendMessage("§d§l[AI] §f" + reply);
             }
@@ -3302,7 +3302,7 @@ public class AIChatManager {
                 String reply = parseChatResponse(response.body());
                 if (reply != null) {
                     reply = sanitizeReply(reply, null);
-                    AssistFeatures.broadcast("§d§l[AI] §f" + reply);
+                    Bukkit.broadcastMessage("§d§l[AI] §f" + reply);
                     recordIssue("[自动] " + prompt.substring(0, Math.min(100, prompt.length())), reply,
                             "system", defaultModelFull, 200, null);
                     lastAiReplyTime = System.currentTimeMillis();

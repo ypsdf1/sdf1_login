@@ -716,7 +716,7 @@ public class PVPManager implements Listener {
     }
 
     private void broadcastWithSound(String msg, Sound sound) {
-        AssistFeatures.broadcast(msg);
+        Bukkit.broadcastMessage(msg);
         for (Player p : Bukkit.getOnlinePlayers()) {
             p.playSound(p.getLocation(), sound, 1.0f, 1.0f);
         }

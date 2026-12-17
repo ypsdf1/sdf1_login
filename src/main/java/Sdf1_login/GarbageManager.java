@@ -1082,7 +1082,7 @@ public class GarbageManager implements Listener {
         plugin.getLogger().info(
                 msg.replaceAll("§[0-9a-fk-orA-FK-OR]", ""));
         // 同步打印到聊天栏
-        AssistFeatures.broadcast(msg);
+        Bukkit.broadcastMessage(msg);
     }
 
 

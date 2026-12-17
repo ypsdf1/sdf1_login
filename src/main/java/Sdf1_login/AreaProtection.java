@@ -13536,7 +13536,7 @@ public class AreaProtection implements Listener {
                         .replace("{area}", ac.name)
                         .replace("{count}", String.valueOf(totalRemoved))
                         .replace("{items}", confiscatedNames);
-                AssistFeatures.broadcast("§c§l[区域防护] §f" + ann);
+                Bukkit.broadcastMessage("§c§l[区域防护] §f" + ann);
             }
             for (String cmd : ac.punishCommands) {
                 String finalCmd = cmd

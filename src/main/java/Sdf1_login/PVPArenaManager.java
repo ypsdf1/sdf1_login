@@ -3412,7 +3412,7 @@ public class PVPArenaManager implements Listener {
     // ===== 全服击杀播报（移植自 PVPManager） =====
     private void broadcastWithSound(String msg,
                                     org.bukkit.Sound sound) {
-        AssistFeatures.broadcast(msg);
+        Bukkit.broadcastMessage(msg);
         for (Player p : Bukkit.getOnlinePlayers()) {
             p.playSound(p.getLocation(), sound,
                     1.0f, 1.0f);
