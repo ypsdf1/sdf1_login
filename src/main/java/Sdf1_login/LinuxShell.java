@@ -228,19 +228,21 @@ public class LinuxShell {
             String s = el.getAsString().trim();
             if (s.isEmpty()) continue;
             File f = new File(pluginsRoot, s.replace('/', File.separatorChar));
-            try { out.add(f.getCanonicalPath()); } catch (IOException ignored) { }
+            // ★ 统一小写存储：黑名单匹配大小写不敏感（Linux 路径区分大小写，配置常手写错大小写）
+            try { out.add(f.getCanonicalPath().toLowerCase(Locale.ENGLISH)); } catch (IOException ignored) { }
         }
         return out.size();
     }
 
     /**
      * 命中级别：2=受保护文件（禁删禁写），1=受保护路径内（只读），0=不受保护。
+     * ★ 大小写不敏感匹配。
      */
     private int protectLevel(File f) {
         try {
-            String cp = f.getCanonicalPath();
+            String cp = f.getCanonicalPath().toLowerCase(Locale.ENGLISH);
             // 黑名单自身永远受保护（否则删掉它 = 关闭全部保护）
-            if (cp.equals(blackfileJson.getCanonicalPath())) return 2;
+            if (cp.equals(blackfileJson.getCanonicalPath().toLowerCase(Locale.ENGLISH))) return 2;
             if (protectedFiles.isEmpty() && protectedPaths.isEmpty()) return 0;
             if (protectedFiles.contains(cp)) return 2;
             for (String pp : protectedPaths) {
@@ -250,11 +252,11 @@ public class LinuxShell {
         return 0;
     }
 
-    /** f 是否为受保护文件/路径的祖先目录（递归删父目录也要拦） */
+    /** f 是否为受保护文件/路径的祖先目录（递归删父目录也要拦）；大小写不敏感 */
     private boolean containsProtectedPath(File f) {
         if (protectedFiles.isEmpty() && protectedPaths.isEmpty()) return false;
         try {
-            String cp = f.getCanonicalPath();
+            String cp = f.getCanonicalPath().toLowerCase(Locale.ENGLISH);
             for (String pp : protectedPaths) {
                 if (pp.startsWith(cp + File.separator)) return true;
             }
