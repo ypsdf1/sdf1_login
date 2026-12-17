@@ -465,6 +465,7 @@ public class LinuxShell {
         String pipedInput = null;
         String result = null;
         boolean asyncRedirectHandled = false; // curl 异步模式自行写文件，runOne 不再写
+        File stageCwd = cwd; // 管道内：cd 的目录变化对后续 stage 生效（本行结束后仍会恢复）
         for (int si = 0; si < stages.size(); si++) {
             List<String> stage = stages.get(si);
             List<String> st = stage;
@@ -472,12 +473,14 @@ public class LinuxShell {
             if (st.isEmpty()) continue;
             // ★ 管道链中（输出要喂给后一 stage）或接收管道输入 → 必须同步；其余 curl 走异步不卡主线程
             boolean chained = pipedInput != null || si < stages.size() - 1;
-            result = executeOne(cwd, sessionKey, st, sender, pipedInput, redirectTarget, chained, appendMode);
+            result = executeOne(stageCwd, sessionKey, st, sender, pipedInput, redirectTarget, chained, appendMode);
             if (result == null && st.get(0).equals("curl") && !chained && redirectTarget != null) {
                 asyncRedirectHandled = true; // 异步 curl 已自行处理重定向写文件
             }
             if (result == null) result = "";
             pipedInput = result;
+            // ★ 同一行内 cd 后的 stage 用新目录（cd X | cp a b 可用）；行末再恢复会话目录
+            if (pipeline) stageCwd = cwdSessions.getOrDefault(sessionKey, stageCwd);
         }
         // ★ 恢复管道外的会话目录（管道内的 cd 只影响子 shell）
         if (pipeline) {
@@ -989,7 +992,11 @@ public class LinuxShell {
             switch (cmd) {
                 case "pwd":   return cmdPwd(sessionKey);
                 case "ls":    return cmdLs(cwd, rest);
-                case "cd":    return cmdCd(cwd, sessionKey, rest);
+                case "cd": {
+                    String cdOut = cmdCd(cwd, sessionKey, rest);
+                    // ★ 管道里 cd 不输出（真 bash：成功的 cd 无输出），避免把路径字符串喂给 grep 等
+                    return chained ? "" : cdOut;
+                }
                 case "mkdir": return cmdMkdir(cwd, rest);
                 case "rmdir": return cmdRmdir(cwd, rest);
                 case "touch": return cmdTouch(cwd, rest);
