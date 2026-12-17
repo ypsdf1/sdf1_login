@@ -8,7 +8,9 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerItemDamageEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -98,7 +100,7 @@ public class AssistFeatures implements Listener {
                         + " land_restore INTEGER NOT NULL DEFAULT 1,"
                         + " tool_swap INTEGER NOT NULL DEFAULT 1,"
                         + " potion_renew INTEGER NOT NULL DEFAULT 1,"
-                        + " chat_timestamp INTEGER NOT NULL DEFAULT 1,"
+                        + " chat_timestamp INTEGER NOT NULL DEFAULT 0,"
                         + " auto_pick_place INTEGER NOT NULL DEFAULT 1,"
                         + " auto_restock INTEGER NOT NULL DEFAULT 1)");
                 // 老库补列（已存在则忽略）
@@ -121,7 +123,7 @@ public class AssistFeatures implements Listener {
                 if (rs.next()) return rs.getInt(1) != 0;
             }
         } catch (SQLException ignored) {}
-        return true; // 默认全开
+        return !"chat_timestamp".equals(col); // 默认：聊天时间戳关，其余开
     }
 
     private void setSetting(String playerName, String col, boolean v) {
@@ -184,7 +186,7 @@ public class AssistFeatures implements Listener {
             globalChatTimestamp = ct != null && (ct.equals("是") || ct.equals("开") || ct.equals("true") || ct.equals("1"));
             String ap = kv.get("放置自动选材");
             globalAutoPickPlace = ap != null && (ap.equals("是") || ap.equals("开") || ap.equals("true") || ap.equals("1"));
-            String ar = kv.get("是否启用自动补货");
+            String ar = kv.get("自动补货");
             globalAutoRestock = ar != null && (ar.equals("是") || ar.equals("开") || ar.equals("true") || ar.equals("1"));
         } catch (Exception e) {
             plugin.getLogger().warning("[辅助功能] 配置文件读取失败: " + e.getMessage());
@@ -561,36 +563,39 @@ public class AssistFeatures implements Listener {
     @EventHandler
     public void onItemDamage(PlayerItemDamageEvent e) {
         onToolUse(e.getPlayer());
+        checkAutoRestock(e.getPlayer()); // ★ 被动触发：工具使用后检查补货
     }
 
     // ================= 聊天时间戳 =================
     /**
-     * 每条聊天消息加 [HH;mm:ss] 前缀。
+     * 每条聊天消息加 [HH:mm:ss] 前缀。
      * Paper 26: AsyncPlayerChatEvent。
      */
-    @EventHandler
+    @EventHandler(priority = EventPriority.LOWEST)
     public void onChat(org.bukkit.event.player.AsyncPlayerChatEvent e) {
         if (!globalChatTimestamp) return;
         Player p = e.getPlayer();
         if (!getSetting(p.getName(), "chat_timestamp")) return;
-        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH;mm:ss");
-        String ts = "[" + sdf.format(new java.util.Date()) + "]";
+        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss");
+        String ts = "[" + sdf.format(new java.util.Date()) + "] ";
         e.setMessage(ts + e.getMessage());
     }
 
     // ================= 放置自动选材 =================
     /**
      * 放置方块时匹配相邻方块材质，自动从背包选同材质物品与手持物品对调。
-     * 玩家手持石头放置 → 相邻是圆石 → 背包有圆石 → 对调：手持变圆石，背包变石头。
+     * ★ 必须在放置前对调：取消原版放置 → 对调手持↔背包 → 手动放置方块。
+     *   否则方块已放下去再对调 = 多出一个方块（玩家白赚一个）。
      * 背包没有 → 放行交给原版。
      */
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onAutoPickPlace(org.bukkit.event.block.BlockPlaceEvent e) {
-        if (!globalAutoPickPlace) return;
         Player p = e.getPlayer();
+        checkAutoRestock(p); // ★ 被动触发：放置方块后检查补货（不管自动选材开不开）
+        if (!globalAutoPickPlace) return;
         if (!getSetting(p.getName(), "auto_pick_place")) return;
         ItemStack hand = e.getItemInHand();
-        if (hand == null) return;
+        if (hand == null || hand.getAmount() <= 0) return;
         Material handMat = hand.getType();
         if (!handMat.isBlock()) return;
         Block placed = e.getBlockPlaced();
@@ -615,10 +620,21 @@ public class AssistFeatures implements Listener {
             if (it.getAmount() > bestAmt) { bestAmt = it.getAmount(); bestSlot = s; }
         }
         if (bestSlot < 0) return; // 背包没有 → 放行交给原版
+        // ★ 取消原版放置
+        e.setCancelled(true);
         // 对调：手持拿背包的同材质物品，背包放手持的方块
         ItemStack adjItem = inv.getItem(bestSlot);
         inv.setItem(bestSlot, hand);
         inv.setItemInMainHand(adjItem);
+        // 手动放置方块（用对调后的手持物品）
+        placed.setType(adjMat, false);
+        // 消耗手持物品 1 个
+        if (adjItem.getAmount() > 1) {
+            adjItem.setAmount(adjItem.getAmount() - 1);
+            inv.setItemInMainHand(adjItem);
+        } else {
+            inv.setItemInMainHand(null);
+        }
         plugin.getLogger().info("[辅助功能] " + p.getName() + " 放置选材: 手持" + handMat.name()
                 + " ↔ 背包" + adjMat.name() + " 槽" + bestSlot);
     }
@@ -627,15 +643,14 @@ public class AssistFeatures implements Listener {
     /**
      * 手持物品数量≤5时，扫背包找同物品更多数量对调。
      * 独立于工具切换（工具切换只看耐久，这里看数量）。
-     * 触发：PlayerItemDamageEvent（耐久消耗）+ 任何物品使用。
+     * ★ 用定时扫描（每2秒）：PlayerItemDamageEvent 只对有耐久物品触发，
+     *   面包/食物等无耐久物品永远不触发 → 必须定时扫。
      */
-    @EventHandler
-    public void onAutoRestock(org.bukkit.event.player.PlayerItemDamageEvent e) {
+    private void checkAutoRestock(Player p) {
         if (!globalAutoRestock) return;
-        Player p = e.getPlayer();
         if (!getSetting(p.getName(), "auto_restock")) return;
         ItemStack hand = p.getInventory().getItemInMainHand();
-        if (hand == null || hand.getAmount() > 5) return; // 只处理≤5的
+        if (hand == null || hand.getAmount() > 5 || hand.getAmount() <= 0) return;
         Material m = hand.getType();
         // 背包找同材质且数量更多的槽位
         PlayerInventory inv = p.getInventory();
@@ -654,6 +669,18 @@ public class AssistFeatures implements Listener {
         inv.setItemInMainHand(more);
         plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动补货: " + m.name()
                 + " 手持" + hand.getAmount() + " ↔ 背包" + more.getAmount());
+    }
+
+    /** ★ 被动触发1：食物消耗（PlayerItemConsumeEvent） */
+    @EventHandler
+    public void onConsume(org.bukkit.event.player.PlayerItemConsumeEvent e) {
+        checkAutoRestock(e.getPlayer());
+    }
+
+    /** ★ 被动触发2：方块破坏（BlockBreakEvent） */
+    @EventHandler
+    public void onBreak(org.bukkit.event.block.BlockBreakEvent e) {
+        checkAutoRestock(e.getPlayer());
     }
 
     @EventHandler
