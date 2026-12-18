@@ -608,6 +608,8 @@ public class AssistFeatures implements Listener {
         if (!(e.getEntity() instanceof Player p)) return;
         org.bukkit.potion.PotionEffect eff = e.getNewEffect();
         if (eff == null || eff.getDuration() <= 0) return; // 瞬间效果（治疗等）跳过
+        // ★ 瞬间效果（瞬间治疗/瞬间伤害）本身没有持续时间，永远不参与续费
+        if (eff.getType().isInstant()) return;
         // ★ 基础开关 + 进阶配置里该效果类型（正面/中性/负面）的开关，两个都开才管理
         if (!renewAllowed(eff.getType())) return;
         long addMs = eff.getDuration() * 50L; // tick→ms
@@ -682,7 +684,7 @@ public class AssistFeatures implements Listener {
             if (!playerOn) continue;
             // ★ 续费阈值：剩余时间 ≤ 总时长的 20%（不固定 30s，短时长药水也能正确触发）
             if (rec.expireWallMs - now <= rec.totalDurationMs * 0.2) {
-                int slot = findShortestPotion(p.getInventory());
+                int slot = findShortestPotion(p.getInventory(), rec.type);
                 if (slot < 0) continue; // 背包没有 → 放手（到期自然消失）
                 ItemStack potion = p.getInventory().getItem(slot);
                 org.bukkit.potion.PotionEffect eff = readPotionEffect(potion);
@@ -699,7 +701,7 @@ public class AssistFeatures implements Listener {
                 // ★ 标题栏通知：扣除xx药水(等级)1瓶，续费xx秒，到期时间还剩xx秒
                 long remainAfter = rec.expireWallMs - now;
                 p.sendMessage("§a[辅助功能] §f扣除" + potionCn(eff.getType())
-                        + "(等级" + (rec.amplifier + 1) + ")1瓶，续费" + (durMs / 1000) + "秒，"
+                        + "(等级" + (eff.getAmplifier() + 1) + ")1瓶，续费" + (durMs / 1000) + "秒，"
                         + "到期时间还剩" + (remainAfter / 1000) + "秒");
                 plugin.getLogger().info("[辅助功能] " + name + " 药水续费: " + potionCn(rec.type)
                         + " 扣" + (durMs / 1000) + "s药水(剩" + (amt - 1) + "瓶) 续费" + (durMs / 1000) + "s"
@@ -709,13 +711,18 @@ public class AssistFeatures implements Listener {
         if (changed && list.isEmpty()) activePotions.remove(name);
     }
 
-    /** 背包找时长最短的任意种类药水（喷溅/普通/滞留均可） */
-    private static int findShortestPotion(Inventory inv) {
+    /**
+     * 背包找「与当前续费效果同款、时长最短」的药水（喷溅/普通/滞留均可）。
+     * ★ 必须同款：原来取任意最短药水，会给迅捷续费却扣掉瞬间治疗/中毒，
+     *   既浪费药水又误导提示（提示里显示的是被扣的那瓶）。
+     */
+    private static int findShortestPotion(Inventory inv, org.bukkit.potion.PotionEffectType type) {
+        if (type == null) return -1;
         int bestSlot = -1;
         int bestDur = Integer.MAX_VALUE;
         for (int s = 0; s < inv.getSize(); s++) {
             org.bukkit.potion.PotionEffect eff = readPotionEffect(inv.getItem(s));
-            if (eff == null) continue;
+            if (eff == null || !eff.getType().getKey().equals(type.getKey())) continue;
             int d = eff.getDuration();
             if (d > 0 && d < bestDur) { bestDur = d; bestSlot = s; }
         }
