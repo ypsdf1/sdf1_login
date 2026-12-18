@@ -3075,6 +3075,12 @@ public class Main extends JavaPlugin
             creditManager.tryDailyLoginRestore(p);
         }
 
+        // ★ 豁免规则：第三方 OAuth 授权成功 → 按配置免人机验证
+        //   （人机验证/验证码题库.md → 豁免规则.oauth授权成功，内部自行判断类型与开关）
+        if (chatFilter != null) {
+            chatFilter.exemptAfterOAuth(name, registerType);
+        }
+
     }
 
     /**
@@ -7444,9 +7450,9 @@ public class Main extends JavaPlugin
                     e.setCancelled(true);
                     return;
                 } else if (checkResult == ChatFilterManager.VerificationResult.FAILED) {
-                    // ★ 答错了 → 清除缓存 + 重新出题（不加入verifiedPlayers）
+                    // ★ 答错了 → 清除缓存，但保留原题让玩家重答
+                    //   （换题会导致「看着旧题答新题」，永远答不对）
                     chatFilter.clearPendingMessages(p.getName());
-                    chatFilter.generateMathVerification(p.getName());
                     p.sendMessage("§c§l[验证码] §c回答错误，请重新回答");
                     e.setCancelled(true);
                     return;

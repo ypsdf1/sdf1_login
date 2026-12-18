@@ -100,20 +100,32 @@ public class ChatFilterManager {
 
     /** ★ 解禁后强制重新人机验证名单（2026-10-08：解禁≠解除人机验证） */
     private final Set<String> reverifyRequired = ConcurrentHashMap.newKeySet();
+
+    /** ★ 人机验证题库与配置（人机验证/验证码题库.md，支持热更新） */
+    private final VerificationBank verificationBank = new VerificationBank();
+
+    /** 题库访问器（配置查询 / 其它模块判豁免规则时使用） */
+    public VerificationBank getVerificationBank() {
+        return verificationBank;
+    }
     
     /** 验证码数据存储（public供Main.java访问清理） */
     public final Map<String, VerificationData> verificationData = new ConcurrentHashMap<>();
     
     /** 验证码类型对外公开 */
     public enum VerificationType {
-        MATH, // 数学题
-        GUI   // GUI物品选择
+        MATH,   // 数学题
+        GUI,    // GUI物品选择
+        CUSTOM  // 自定义题库（人机验证/验证码题库.md 的表格题目）
     }
     
     static class VerificationData {
         long createTime;
         int a, b, op; // 0=加法, 1=减法, 2=乘法, 3=除法（均为99以内小学运算）
         String guiTargets; // GUI模式下需要选择的物品名列表（"|"分隔）
+        List<Material> guiItems; // GUI展示用物品（生成时定好，展示时不再随机，保证与目标一致）
+        String customQuestion; // 自定义题库：题面
+        String customAnswer;   // 自定义题库：标准答案（原文，比较时再归一化）
         VerificationType type; // 验证码类型
         boolean completed;
         
@@ -138,13 +150,12 @@ public class ChatFilterManager {
         TIMEOUT            // 超时未作答（不放行，自动重新出题）
     }
 
-    /** 验证码答案缓存，供外部判断是否为答案 */
+    /** 验证码答案缓存，供外部判断是否为答案（只判不消费，绝不改验证码状态） */
     public boolean isPendingVerificationAnswer(String playerName, String msg) {
         VerificationData vd = verificationData.get(playerName);
         if (vd == null || vd.completed) return false;
-        // 尝试作为答案检查
-        VerificationResult result = checkMathAnswer(playerName, msg);
-        return result != VerificationResult.FAILED; // 通过或进行中都是有效的答案输入
+        if (vd.type == VerificationType.GUI) return false;
+        return isAnswerCorrect(vd, msg);
     }
 
     /**
@@ -152,6 +163,14 @@ public class ChatFilterManager {
      */
     public VerificationResult checkNewPlayerVerification(Player p) {
         String name = p.getName();
+
+        // ★ 题库配置可能被管理员热改：判定前按 mtime 指纹重载（未变则零开销）
+        verificationBank.loadIfChanged(plugin);
+
+        // ★ 三类题库全部关闭（或都为空 / 基岩版只剩GUI）→ 根本出不了题，必须放行，不能把玩家卡死
+        if (!verificationBank.hasAnyChallenge(!isBedrockPlayer(p))) {
+            return VerificationResult.VERIFIED;
+        }
 
         // ★ 解禁 ≠ 解除人机验证（2026-10-08）：解禁后必须重新过人机验证才能发言。
         //   该分支优先级最高——连 verifiedPlayers 与正版OAuth豁免也压过。
@@ -181,7 +200,8 @@ public class ChatFilterManager {
         }
 
         // ★ 联控：已通过正版 OAuth 验证（提交时已过人机验证）→ 豁免游戏内验证码
-        if (((Main) plugin).isVerifiedPremiumPlayer(name)) {
+        //   是否豁免由 人机验证/验证码题库.md → 豁免规则.正版验证通过 控制
+        if (verificationBank.isExemptPremium() && ((Main) plugin).isVerifiedPremiumPlayer(name)) {
             verifiedPlayers.add(name);
             verificationData.remove(name);
             return VerificationResult.VERIFIED;
@@ -218,29 +238,71 @@ public class ChatFilterManager {
     private static final ThreadLocal<Random> sharedRandom = ThreadLocal.withInitial(Random::new);
     
     /**
-     * 生成随机验证码：加 / 减 / 乘 / 除 / GUI 五种每次随机抽一种。
+     * 生成随机验证码：GUI / 数学题 / 自定义题库 三类，按 验证码题库.md 的比例抽取。
      * ★ 算术题统一为小学水平「99以内加减乘除」（和/积≤99、减法不为负、除法整除）。
+     *
+     * ★ 同一玩家同时只允许存在一道「活着的题」：聊天事件是异步的，两条消息可能并发进来。
+     *   用 verificationData.compute 原子地「有活题就复用、没有才新建」，保证玩家看到的题面
+     *   与校验用的数据永远是同一道。旧实现两条消息各出一题、后一题覆盖前一题，
+     *   玩家按先看到的题作答就被判错（9×9 答 81 提示错误即此因）。
      *
      * ★ 出题前必须先关掉可能还开着的旧验证码GUI：旧GUI 的 InventoryCloseEvent
      *   会清 verificationData，让它先跑完，否则刚生成的新题会被清掉（点哪儿都没用）。
      */
     public void generateMathVerification(String playerName) {
-        Random rand = sharedRandom.get();
+        verificationBank.loadIfChanged(plugin);
         Player online = org.bukkit.Bukkit.getPlayer(playerName);
         if (online != null) {
             closeVerificationGuiIfOpen(online);
         }
+        boolean guiAllowed = online == null || !isBedrockPlayer(online);
+        // ★ 基岩版特性：没法用聊天框唤醒GUI验证码 → 基岩版不出 GUI
+        if (!verificationBank.hasAnyChallenge(guiAllowed)) {
+            return; // 三类题库全关/全空 → checkNewPlayerVerification 已放行，这里不出题
+        }
 
-        int kind = rand.nextInt(5); // 0加 1减 2乘 3除 4GUI
-        // ★ 基岩版特性：没法用聊天框唤醒GUI验证码 → 基岩版固定出算术题
-        if (kind == 4 && online != null && isBedrockPlayer(online)) {
-            kind = rand.nextInt(4); // 0加 1减 2乘 3除
-        }
-        if (kind == 4) {
-            generateGUIChallenge(playerName, rand);
+        Random rand = sharedRandom.get();
+        final VerificationData[] created = new VerificationData[1];
+        verificationData.compute(playerName, (k, old) -> {
+            if (old != null && !old.completed && !old.isExpired()) {
+                return old; // ★ 已有活题 → 绝不覆盖
+            }
+            VerificationData nd = buildChallenge(rand, guiAllowed);
+            created[0] = nd;
+            return nd;
+        });
+
+        VerificationData vd = created[0];
+        if (vd == null) return;
+        if (vd.type == VerificationType.GUI) {
+            showGuiChallenge(playerName, vd);
         } else {
-            generateMathChallenge(playerName, kind, rand);
+            showChatChallenge(playerName, vd);
         }
+    }
+
+    /** 按比例抽一道题并构造数据（纯数据，不触发任何 Bukkit 调度） */
+    private VerificationData buildChallenge(Random rand, boolean guiAllowed) {
+        VerificationBank.Kind kind = verificationBank.pickKind(rand, guiAllowed);
+        if (kind == null) return null;
+        switch (kind) {
+            case GUI:
+                return buildGUIChallenge(rand);
+            case MATH:
+                return buildMathChallenge(rand.nextInt(4), rand);
+            default:
+                return buildCustomChallenge(rand);
+        }
+    }
+
+    /** 自定义题库：从 验证码题库.md 表格里随机抽一题 */
+    private VerificationData buildCustomChallenge(Random rand) {
+        String[] qa = verificationBank.randomQuestion(rand);
+        if (qa == null) return buildMathChallenge(rand.nextInt(4), rand); // 题库刚好为空 → 降级数学题
+        VerificationData vd = new VerificationData(0, 0, 0, VerificationType.CUSTOM);
+        vd.customQuestion = qa[0];
+        vd.customAnswer = qa[1];
+        return vd;
     }
 
     /** ★ 基岩版玩家判定：UUID特征 + Geyser/Floodgate API 兜底 */
@@ -269,10 +331,10 @@ public class ChatFilterManager {
     }
     
     /**
-     * 生成数学题验证码（op: 0加 1减 2乘 3除）
+     * 构造数学题数据（op: 0加 1减 2乘 3除）
      * ★ 小学水平「99以内加减乘除」：加法和≤99、减法不出现负数、乘法积≤99、除法整除且被除数≤99
      */
-    private void generateMathChallenge(String playerName, int op, Random rand) {
+    private VerificationData buildMathChallenge(int op, Random rand) {
         int a, b;
 
         switch (op) {
@@ -295,23 +357,33 @@ public class ChatFilterManager {
                 break;
         }
 
-        VerificationData vd = new VerificationData(a, b, op, VerificationType.MATH);
-        verificationData.put(playerName, vd);
+        return new VerificationData(a, b, op, VerificationType.MATH);
+    }
 
-        String opSymbol = switch (op) {
+    /**
+     * 聊天框答题（数学题 / 自定义题库）。
+     * ★ 题面一律取自已存下的 VerificationData：显示与判卷用同一份数据，不可能对不上。
+     */
+    private void showChatChallenge(String playerName, VerificationData vd) {
+        final String text = vd.type == VerificationType.CUSTOM
+                ? vd.customQuestion
+                : vd.a + " " + opSymbol(vd.op) + " " + vd.b + " = ?";
+        org.bukkit.Bukkit.getScheduler().runTask(plugin, () -> {
+            Player p = org.bukkit.Bukkit.getPlayer(playerName);
+            if (p != null && p.isOnline()) {
+                p.sendMessage("§e§l[验证码] §f请回答: §e" + text);
+                p.sendMessage("§7(30秒内输入答案，超时会自动换新题)");
+            }
+        });
+    }
+
+    private static String opSymbol(int op) {
+        return switch (op) {
             case 0 -> "+";
             case 1 -> "-";
             case 2 -> "×";
             default -> "÷";
         };
-
-        org.bukkit.Bukkit.getScheduler().runTask(plugin, () -> {
-            Player p = org.bukkit.Bukkit.getPlayer(playerName);
-            if (p != null && p.isOnline()) {
-                p.sendMessage("§e§l[验证码] §f请回答: §e" + a + " " + opSymbol + " " + b + " = ?");
-                p.sendMessage("§7(30秒内输入答案，超时会自动换新题)");
-            }
-        });
     }
     
     /** 中文物品名映射表 */
@@ -377,8 +449,8 @@ public class ChatFilterManager {
         return MATERIAL_CN.getOrDefault(upper, materialName.replace("_", " "));
     }
 
-    /** 生成GUI验证码：N个物品+1个正确答案，30秒超时 */
-    private void generateGUIChallenge(String playerName, Random rand) {
+    /** 构造GUI验证码数据：N个物品+1个正确答案（展示在主线程另行打开） */
+    private VerificationData buildGUIChallenge(Random rand) {
         // 丰富物品池，保证足够多样性
         Material[] materials = {Material.STONE, Material.COBBLESTONE, Material.GRAVEL, 
                                Material.SAND, Material.CLAY_BALL, Material.REDSTONE, 
@@ -401,7 +473,6 @@ public class ChatFilterManager {
         
         // 随机选1个正确答案
         Material correctItem = materials[rand.nextInt(materials.length)];
-        String chineseName = toChineseName(correctItem.name());
         
         // 选N-1个干扰项（5~10个物品，其中1个正确，其余干扰）
         int totalItems = 5 + rand.nextInt(6); // 5~10
@@ -420,15 +491,25 @@ public class ChatFilterManager {
         // 随机打乱物品位置
         Collections.shuffle(itemsToPlace, rand);
         
-        // 存储：正确答案的Material名（用英文做校验），显示用中文名
+        // 存储：正确答案的Material名（用英文做校验），显示用中文名；
+        // ★ 展示用物品清单一并存下，展示时不再随机，保证玩家看到的选项与目标一致
         VerificationData vd = new VerificationData(0, 0, 0, VerificationType.GUI);
         vd.guiTargets = correctItem.name(); // 校验用英文
-        vd.type = VerificationType.GUI;
-        verificationData.put(playerName, vd);
+        vd.guiItems = itemsToPlace;
+        return vd;
+    }
+
+    /** 在主线程打开GUI点选验证码：物品清单取自已存的 VerificationData */
+    private void showGuiChallenge(String playerName, VerificationData vd) {
+        final String chineseName = toChineseName(vd.guiTargets);
+        final List<Material> itemsToPlace =
+                vd.guiItems != null ? vd.guiItems : new ArrayList<>();
         
         org.bukkit.Bukkit.getScheduler().runTask(plugin, () -> {
             Player p = org.bukkit.Bukkit.getPlayer(playerName);
             if (p != null && p.isOnline()) {
+                // ★ 题目已被换掉/已关闭 → 不再打开，避免GUI与校验数据不一致
+                if (verificationData.get(playerName) != vd) return;
                 try {
                     // 在GUI标题中明确显示中文目标物品名
                     Inventory inv = Bukkit.createInventory(null, 27, "§e§l点击" + chineseName + "完成验证");
@@ -441,7 +522,7 @@ public class ChatFilterManager {
                     
                     // 随机打乱物品放置位置（避开边框slot 0-8, 18-26, 9,14,19）
                     List<Integer> availableSlots = Arrays.asList(9, 10, 11, 13, 14, 15, 17, 19, 20, 21);
-                    Collections.shuffle(availableSlots, rand);
+                    Collections.shuffle(availableSlots, new java.util.Random());
                     
                     int itemIdx = 0;
                     for (int slot : availableSlots) {
@@ -455,8 +536,9 @@ public class ChatFilterManager {
                     p.openInventory(inv);
                 } catch (Exception ex) {
                     plugin.getLogger().warning("[验证码] GUI挑战生成失败: " + ex.getMessage());
-                    // 降级为数学题（随机抽一种运算）
-                    generateMathChallenge(playerName, rand.nextInt(4), rand);
+                    // 降级为数学题：先丢弃本题再重新出题（否则「有活题不覆盖」的守卫会挡住）
+                    verificationData.remove(playerName, vd);
+                    generateMathVerification(playerName);
                 }
             }
         });
@@ -479,24 +561,23 @@ public class ChatFilterManager {
     public VerificationResult checkAnswer(String playerName, String answerStr) {
         VerificationData vd = verificationData.get(playerName);
         if (vd == null) return VerificationResult.VERIFIED;
-        
+
         // ★ 超时不放行：清旧题并重新出题
         if (vd.isExpired()) {
             verificationData.remove(playerName);
             generateMathVerification(playerName);
             return VerificationResult.TIMEOUT;
         }
-        
-        if (vd.type == VerificationType.MATH) {
-            return checkMathAnswer(playerName, answerStr);
+
+        // GUI验证码：聊天输入不作为答案，等待GUI点击；数学题/自定义题库都交给判卷
+        if (vd.type == VerificationType.GUI) {
+            return VerificationResult.PENDING;
         }
-        
-        // GUI验证码 — 聊天输入不作为答案，返回PENDING等待GUI点击
-        return VerificationResult.PENDING;
+        return checkMathAnswer(playerName, answerStr);
     }
 
     /**
-     * 检查玩家回答是否正确
+     * 判卷并发放通过：数学题（99以内加减乘除）与自定义题库共用。
      * @deprecated 使用 checkAnswer 代替
      */
     @Deprecated
@@ -511,39 +592,56 @@ public class ChatFilterManager {
             return VerificationResult.TIMEOUT;
         }
 
-        if (vd.type == VerificationType.MATH) {
-            try {
-                int ans = Integer.parseInt(answerStr.trim());
-                int expected;
-                switch (vd.op) {
-                    case 0 -> expected = vd.a + vd.b;
-                    case 1 -> expected = vd.a - vd.b;
-                    case 2 -> expected = vd.a * vd.b;
-                    default -> expected = vd.a / vd.b; // 生成时保证整除（a % b == 0）
-                }
-                
-                if (ans == expected) {
-                    vd.completed = true;
-                    verificationData.remove(playerName);
-                    verifiedPlayers.add(playerName); // 永久记录 - 验证通过
-                    reverifyRequired.remove(playerName); // 解禁重验已通过
-                    return VerificationResult.VERIFIED;
-                } else {
-                    // ★ 回答错误 → 不清除验证码也不加入verifiedPlayers，让玩家重新答题
-                    return VerificationResult.FAILED;
-                }
-            } catch (NumberFormatException e) {
-                // 非数字答案 → 同样不放行，重新答题
-                return VerificationResult.FAILED;
-            }
+        if (vd.type == VerificationType.GUI) {
+            return (answerStr == null || answerStr.isEmpty())
+                    ? VerificationResult.PENDING
+                    : VerificationResult.FAILED;
         }
-        
-        // GUI验证码 — answerStr 为空时表示未回答
-        if (answerStr == null || answerStr.isEmpty()) {
-            return VerificationResult.PENDING;
+
+        if (isAnswerCorrect(vd, answerStr)) {
+            vd.completed = true;
+            verificationData.remove(playerName);
+            verifiedPlayers.add(playerName); // 永久记录 - 验证通过
+            reverifyRequired.remove(playerName); // 解禁重验已通过
+            return VerificationResult.VERIFIED;
         }
-        
+        // ★ 回答错误 → 保留原题、不换题（换题会让玩家看着旧题答新题，答对也判错）
         return VerificationResult.FAILED;
+    }
+
+    /**
+     * 判卷：数学题比较归一化后的整数；自定义题库比较归一化后的文字。
+     * 纯判定，不改任何状态（isPendingVerificationAnswer 也复用本方法）。
+     */
+    private boolean isAnswerCorrect(VerificationData vd, String answerStr) {
+        if (vd == null || answerStr == null) return false;
+        if (vd.type == VerificationType.MATH) {
+            Integer ans = VerificationBank.parseMathAnswer(answerStr);
+            if (ans == null) return false;
+            int expected = switch (vd.op) {
+                case 0 -> vd.a + vd.b;
+                case 1 -> vd.a - vd.b;
+                case 2 -> vd.a * vd.b;
+                default -> vd.b == 0 ? Integer.MIN_VALUE : vd.a / vd.b; // 生成时保证整除
+            };
+            return ans == expected;
+        }
+        if (vd.type == VerificationType.CUSTOM) {
+            String user = VerificationBank.normalizeText(answerStr);
+            String expected = VerificationBank.normalizeText(vd.customAnswer);
+            if (user.isEmpty() || expected.isEmpty()) return false;
+            if (user.equals(expected)) return true;
+            // 文字题放宽：一方包含另一方（至少3个字），如「警告封号」vs「警告封号等」
+            if (Math.min(user.length(), expected.length()) >= 3
+                    && (user.contains(expected) || expected.contains(user))) {
+                return true;
+            }
+            // 纯数字答案允许带单位：答案 7 ← 「7天」
+            return expected.matches("\\d+")
+                    && user.startsWith(expected)
+                    && !user.substring(expected.length()).matches(".*\\d.*");
+        }
+        return false;
     }
     
     /**
@@ -580,7 +678,8 @@ public class ChatFilterManager {
             return VerificationResult.VERIFIED;
         }
         
-        // 点击错误物品 → 消息拦截
+        // 点击错误物品 → 丢弃本题（上层会重新出题），避免「GUI已关闭但题还在」把玩家卡死
+        verificationData.remove(name, vd);
         return VerificationResult.FAILED;
     }
 
@@ -853,6 +952,9 @@ public class ChatFilterManager {
 
         // 从消息.txt读取chat_开头的消息
         loadMessages();
+
+        // ★ 人机验证题库与开关/比例/豁免规则（人机验证/验证码题库.md，按 mtime 指纹热更新）
+        verificationBank.loadIfChanged(plugin);
     }
 
     /**
@@ -1467,6 +1569,21 @@ public class ChatFilterManager {
         verifiedPlayers.remove(name);
         verificationData.remove(name);
         pendingMessages.remove(name);
+    }
+
+    /**
+     * ★ 豁免规则：第三方 OAuth 授权登录成功（人机验证/验证码题库.md → 豁免规则.oauth授权成功）。
+     *   只在 autoLogin 成功之后调用；命中则免掉本次运行期内的人机验证。
+     *   解禁重验（reverifyRequired）优先级最高，豁免也压不过。
+     */
+    public void exemptAfterOAuth(String playerName, String registerType) {
+        if (playerName == null || !VerificationBank.isOAuthType(registerType)) return;
+        verificationBank.loadIfChanged(plugin);
+        if (!verificationBank.isExemptOAuth()) return;
+        if (reverifyRequired.contains(playerName)) return;
+        verifiedPlayers.add(playerName);
+        verificationData.remove(playerName);
+        plugin.getLogger().info("[验证码] OAuth(" + registerType + ") 授权成功，按豁免规则免人机验证: " + playerName);
     }
 
     // ========== 禁言持久化（重启后仍生效） ==========

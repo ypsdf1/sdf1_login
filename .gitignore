@@ -183,9 +183,12 @@ test.*
 # 辅助功能可入库
 !/src/main/resources/辅助功能
 !/src/main/resources/辅助功能/**
+# 验证码开始实时
+!/src/main/resources/人机验证
+!/src/main/resources/人机验证/**
 
 # 临时 commit message 文件（120批教训：勿入库）
 .gitcommit_msg_*
 
 # 敏感凭证（禁入git）
-account.jsonorg/
+account.json
