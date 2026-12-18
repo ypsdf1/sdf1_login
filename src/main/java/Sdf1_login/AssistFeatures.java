@@ -333,6 +333,18 @@ public class AssistFeatures implements Listener {
         return base;
     }
 
+    /**
+     * 进阶配置里是否至少有一类药水被授权：
+     * 正面/中性/负面 任一开启，或自定义里有 true。全关 = 服务端禁用该功能。
+     */
+    private boolean potionRenewAnyEnabled() {
+        if (potionRenewPositive || potionRenewNeutral || potionRenewNegative) return true;
+        for (Boolean b : potionRenewCustom.values()) {
+            if (b != null && b) return true;
+        }
+        return false;
+    }
+
     private static String normPotionKey(String s) {
         if (s == null) return "";
         return s.trim().toLowerCase(java.util.Locale.ROOT)
@@ -442,7 +454,7 @@ public class AssistFeatures implements Listener {
             case "fall_elytra":
             case "land_restore": return globalElytra;
             case "tool_swap": return globalTool;
-            case "potion_renew": return globalPotion;
+            case "potion_renew": return globalPotion && potionRenewAnyEnabled();
             case "auto_correct_orient": return globalAutoCorrectOrient;
             case "auto_pick_place": return globalAutoPickPlace;
             case "auto_restock": return globalAutoRestock;
