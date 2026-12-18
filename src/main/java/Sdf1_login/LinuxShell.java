@@ -467,6 +467,7 @@ public class LinuxShell {
         String pipedInput = null;
         String result = null;
         boolean asyncRedirectHandled = false; // curl 异步模式自行写文件，runOne 不再写
+        boolean deferredOutput = false; // ping/curl 异步：输出稍后由异步任务发送，不能提示“无输出”
         File stageCwd = cwd; // 管道内：cd 的目录变化对后续 stage 生效（本行结束后仍会恢复）
         for (int si = 0; si < stages.size(); si++) {
             List<String> stage = stages.get(si);
@@ -475,10 +476,18 @@ public class LinuxShell {
             if (st.isEmpty()) continue;
             // ★ 管道链中（输出要喂给后一 stage）或接收管道输入 → 必须同步；其余 curl 走异步不卡主线程
             boolean chained = pipedInput != null || si < stages.size() - 1;
-            result = executeOne(stageCwd, sessionKey, st, sender, pipedInput, redirectTarget, chained, appendMode);
-            if (result == null && st.get(0).equals("curl") && !chained && redirectTarget != null) {
-                asyncRedirectHandled = true; // 异步 curl 已自行处理重定向写文件
+            // ★ 末段且无重定向时才允许“空结果提示”（提示文本不能写进重定向文件）
+            boolean hintable = si == stages.size() - 1 && redirectTarget == null;
+            String raw = executeOne(stageCwd, sessionKey, st, sender, pipedInput, redirectTarget, chained, appendMode, hintable);
+            if (raw == null) {
+                String c0 = st.get(0);
+                // ping/curl 异步执行、clear 有意静默：都不算“无响应”
+                if (c0.equals("ping") || c0.equals("curl") || c0.equals("clear")) deferredOutput = true;
+                if (c0.equals("curl") && !chained && redirectTarget != null) {
+                    asyncRedirectHandled = true; // 异步 curl 已自行处理重定向写文件
+                }
             }
+            result = raw;
             if (result == null) result = "";
             pipedInput = result;
             // ★ 同一行内 cd 后的 stage 用新目录（cd X | cp a b 可用）；行末再恢复会话目录
@@ -489,6 +498,11 @@ public class LinuxShell {
             if (savedCwd != null) cwdSessions.put(sessionKey, savedCwd);
             if (savedPrev != null) prevDirSessions.put(sessionKey, savedPrev);
             else prevDirSessions.remove(sessionKey);
+        }
+        // ★ 全程无输出 → 明确回一句，避免玩家把“没有输出”当成卡死
+        if (!deferredOutput && (redirectTarget == null || asyncRedirectHandled)
+                && (result == null || result.isEmpty())) {
+            return "§7(无输出)";
         }
         if (redirectTarget == null || asyncRedirectHandled) return result;
         // ★ 把命令输出写入目标文件
@@ -986,7 +1000,8 @@ public class LinuxShell {
     }
 
     private String executeOne(File cwd, String sessionKey, List<String> t, CommandSender sender,
-                              String pipedInput, String redirectTarget, boolean chained, boolean appendMode) {
+                              String pipedInput, String redirectTarget, boolean chained, boolean appendMode,
+                              boolean hintable) {
         if (t.isEmpty()) return null;
         String cmd = t.get(0);
         List<String> rest = t.subList(1, t.size());
@@ -1009,7 +1024,7 @@ public class LinuxShell {
                 case "tail":  return cmdTail(cwd, rest);
                 case "echo":  return cmdEcho(rest);
                 case "nslookup": return cmdNslookup(rest);
-                case "grep":   return cmdGrep(cwd, rest, pipedInput);
+                case "grep":   return cmdGrep(cwd, rest, pipedInput, hintable);
                 case "ping":  return cmdPing(sender, rest, redirectTarget);
                 case "sha256":
                 case "sha512":
@@ -1775,8 +1790,8 @@ public class LinuxShell {
      * -t 长ping（风险操作）不支持；次数可用 -n 或 -c 指定，上限 100。
      * 异步执行，避免阻塞主线程（超时 2s × 4 包最坏 8s）。
      */
-    /** grep [-i] [-n] [-v] [-c] [-r] <模式> <文件>：行内搜索，-r 递归目录 */
-    private String cmdGrep(File cwd, List<String> args, String pipedInput) {
+    /** grep [-i] [-n] [-v] [-c] [-r] <模式> <文件>：行内搜索，-r 递归目录；hintable=末段可回“无匹配”提示 */
+    private String cmdGrep(File cwd, List<String> args, String pipedInput, boolean hintable) {
         // ★ 组合 flag 解析：-in / -ni / -vcn 等（逐字符判定）
         boolean ignoreCase = false, lineNo = false, invert = false, countOnly = false, recursive = false;
         String pattern = null;
@@ -1842,6 +1857,8 @@ public class LinuxShell {
                 lineNumber++;
             }
             if (countOnly) return String.valueOf(matched);
+            // ★ 无匹配时明确提示（仅末段）：否则玩家只看到“没反应”，误以为卡死
+            if (matched == 0) return hintable ? "§7(grep: 无匹配行)" : "";
             return sb.toString().trim();
         }
         for (File f : targets) {
@@ -1862,7 +1879,7 @@ public class LinuxShell {
             }
         }
         if (countOnly) return "§f" + matched + " 处匹配";
-        if (matched == 0) return null;
+        if (matched == 0) return hintable ? "§7(grep: 无匹配行)" : null;
         return sb.toString().trim();
     }
 
