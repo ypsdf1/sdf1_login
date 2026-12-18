@@ -287,22 +287,38 @@ public class AssistFeatures implements Listener {
         if (!e.getView().getTitle().equals(TITLE)) return;
         e.setCancelled(true);
         int raw = e.getRawSlot();
-        if (raw == 11) { toggle(p, "fall_elytra"); return; }
-        if (raw == 13) { toggle(p, "land_restore"); return; }
-        if (raw == 15) { toggle(p, "tool_swap"); return; }
-        if (raw == 17) { toggle(p, "potion_renew"); return; }
-        if (raw == 19) { toggle(p, "auto_correct_orient"); return; }
-        if (raw == 21) { toggle(p, "auto_pick_place"); return; }
-        if (raw == 23) { toggle(p, "auto_restock"); return; }
         if (raw == 49) { plugin.getGui().openMain(p); return; }
+        for (ToggleDef t : TOGGLES) {
+            if (t.slot() == raw) { toggle(p, t.col()); return; }
+        }
     }
 
     private void toggle(Player p, String col) {
         reloadGlobal(); // 开关切换时顺手刷新全局前提
+        // ★ 服务端总开关关着：不允许玩家开启，GUI 同步显示禁用状态
+        if (!globalOf(col)) {
+            p.sendMessage("§c[辅助功能] " + labelOf(col) + " 已被服务端禁用，无法开启");
+            openAssistGui(p);
+            return;
+        }
         boolean cur = getSetting(p.getName(), col);
         setSetting(p.getName(), col, !cur);
         p.sendMessage("§a[辅助功能] " + labelOf(col) + "：§e" + (!cur ? "开" : "关"));
         openAssistGui(p);
+    }
+
+    /** 功能对应的服务端总开关（配置文件.md 前提开关） */
+    private boolean globalOf(String col) {
+        switch (col) {
+            case "fall_elytra":
+            case "land_restore": return globalElytra;
+            case "tool_swap": return globalTool;
+            case "potion_renew": return globalPotion;
+            case "auto_correct_orient": return globalAutoCorrectOrient;
+            case "auto_pick_place": return globalAutoPickPlace;
+            case "auto_restock": return globalAutoRestock;
+            default: return true;
+        }
     }
 
     private static String labelOf(String col) {
@@ -847,6 +863,7 @@ public class AssistFeatures implements Listener {
     public void startPotionScanner() {
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             reloadGlobal(); // mtime 守卫：未变零开销——改完配置文件 1s 内生效，无需重启
+            syncOpenGuis(); // 已打开的辅助功能 GUI 与服务端总开关同步
             // TPS 实测：游戏 tick 增量 / 墙钟增量（每次扫描都更新——20tick周期在200tps下仅100ms，
             // 若加 dm>500 门槛则永远测不到 → measuredTps 停在20 → 补buff按20tps换算缩水1/10）
             long t = Bukkit.getCurrentTick();
@@ -864,22 +881,29 @@ public class AssistFeatures implements Listener {
     }
 
     // ================= 辅助功能 GUI =================
+    /** 一个开关项：槽位 / 图标 / 名称 / 说明 / 数据库列 */
+    private record ToggleDef(int slot, Material icon, String name, String desc, String col) {}
+
+    private static final java.util.List<ToggleDef> TOGGLES = java.util.List.of(
+            new ToggleDef(11, Material.ELYTRA, "§a§l摔落自动穿鞘翅",
+                    "摔落时自动穿上鞘翅（胸甲入包对调）", "fall_elytra"),
+            new ToggleDef(13, Material.IRON_CHESTPLATE, "§a§l落地自动换回胸甲",
+                    "落地后把鞘翅换回胸甲", "land_restore"),
+            new ToggleDef(15, Material.DIAMOND_SWORD, "§a§l自动更换低耐久工具",
+                    "手持工具剩余<10%时，背包同款满耐久自动对调", "tool_swap"),
+            new ToggleDef(17, Material.POTION, "§a§l药水自动续费",
+                    "药水剩余≤总时长20%时，扣背包最短时长药水续费\n喷溅/普通/滞留均可", "potion_renew"),
+            new ToggleDef(19, Material.STONE_SLAB, "§a§l自动修正方块角度",
+                    "楼梯/半砖放置时自动修正朝向\n与相邻方块一致", "auto_correct_orient"),
+            new ToggleDef(21, Material.STONE, "§a§l放置自动选材",
+                    "放置方块时匹配相邻材质\n自动从背包选同材质物品对调", "auto_pick_place"),
+            new ToggleDef(23, Material.BREAD, "§a§l自动补货",
+                    "手持物品≤5时扫背包\n找同物品更多数量对调", "auto_restock"));
+
     public void openAssistGui(Player p) {
+        reloadGlobal(); // GUI 反映最新总开关
         Inventory g = Bukkit.createInventory(null, 54, TITLE);
-        g.setItem(11, mkToggle(p, Material.ELYTRA, "§a§l摔落自动穿鞘翅",
-                "摔落时自动穿上鞘翅（胸甲入包对调）", "fall_elytra"));
-        g.setItem(13, mkToggle(p, Material.IRON_CHESTPLATE, "§a§l落地自动换回胸甲",
-                "落地后把鞘翅换回胸甲", "land_restore"));
-        g.setItem(15, mkToggle(p, Material.DIAMOND_SWORD, "§a§l自动更换低耐久工具",
-                "手持工具剩余<10%时，背包同款满耐久自动对调", "tool_swap"));
-        g.setItem(17, mkToggle(p, Material.POTION, "§a§l药水自动续费",
-                "药水剩余≤总时长20%时，扣背包最短时长药水续费\n喷溅/普通/滞留均可", "potion_renew"));
-        g.setItem(19, mkToggle(p, Material.STONE_SLAB, "§a§l自动修正方块角度",
-                "楼梯/半砖放置时自动修正朝向\n与相邻方块一致", "auto_correct_orient"));
-        g.setItem(21, mkToggle(p, Material.STONE, "§a§l放置自动选材",
-                "放置方块时匹配相邻材质\n自动从背包选同材质物品对调", "auto_pick_place"));
-        g.setItem(23, mkToggle(p, Material.BREAD, "§a§l自动补货",
-                "手持物品≤5时扫背包\n找同物品更多数量对调", "auto_restock"));
+        for (ToggleDef t : TOGGLES) g.setItem(t.slot(), mkToggle(p, t));
         ItemStack back = new ItemStack(Material.ARROW);
         ItemMeta bm = back.getItemMeta();
         bm.setDisplayName("§c返回主菜单");
@@ -888,16 +912,45 @@ public class AssistFeatures implements Listener {
         p.openInventory(g);
     }
 
-    private ItemStack mkToggle(Player p, Material icon, String name, String desc, String col) {
-        boolean on = getSetting(p.getName(), col);
-        ItemStack it = new ItemStack(icon);
+    /**
+     * 已打开的 GUI 与服务端总开关同步（1s 轮询里调用）：
+     * 总开关被关掉后，槽位立即变为禁用样式，并提示玩家一次。
+     */
+    public void syncOpenGuis() {
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            org.bukkit.inventory.InventoryView view = p.getOpenInventory();
+            if (!TITLE.equals(view.getTitle())) continue;
+            Inventory top = view.getTopInventory();
+            for (ToggleDef t : TOGGLES) {
+                ItemStack want = mkToggle(p, t);
+                ItemStack cur = top.getItem(t.slot());
+                if (cur != null && cur.equals(want)) continue;
+                top.setItem(t.slot(), want);
+                if (!globalOf(t.col())) {
+                    p.sendMessage("§c[辅助功能] " + labelOf(t.col()) + " 已被服务端禁用");
+                }
+            }
+        }
+    }
+
+    private ItemStack mkToggle(Player p, ToggleDef t) {
+        boolean on = getSetting(p.getName(), t.col());
+        boolean global = globalOf(t.col());
+        ItemStack it = new ItemStack(t.icon());
         ItemMeta im = it.getItemMeta();
-        im.setDisplayName(name);
         List<String> lore = new ArrayList<>();
-        lore.add(desc);
+        lore.add(t.desc());
         lore.add("");
-        lore.add("§7当前状态: " + (on ? "§a开" : "§c关"));
-        lore.add("§a左键切换");
+        if (global) {
+            im.setDisplayName(t.name());
+            lore.add("§7当前状态: " + (on ? "§a开" : "§c关"));
+            lore.add("§a左键切换");
+        } else {
+            im.setDisplayName("§7§l" + t.name().replaceAll("§.", ""));
+            lore.add("§7当前状态: §c关 §8(服务端禁用)");
+            lore.add("§c该辅助功能已被服务器关闭");
+            lore.add("§8个人开关保留: " + (on ? "开" : "关"));
+        }
         im.setLore(lore);
         it.setItemMeta(im);
         return it;
