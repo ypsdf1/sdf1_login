@@ -605,7 +605,10 @@ public class ChatFilterManager {
             reverifyRequired.remove(playerName); // 解禁重验已通过
             return VerificationResult.VERIFIED;
         }
-        // ★ 回答错误 → 保留原题、不换题（换题会让玩家看着旧题答新题，答对也判错）
+        // ★ 回答错误 → 丢弃旧题并重新抽题（不加入 verifiedPlayers）：
+        //   旧题必须移除，否则「有活题不覆盖」的守卫会让新题永远出不来，玩家卡死。
+        verificationData.remove(playerName, vd);
+        generateMathVerification(playerName);
         return VerificationResult.FAILED;
     }
 
