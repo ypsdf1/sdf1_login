@@ -311,9 +311,11 @@ public class AssistFeatures implements Listener {
     /**
      * 这个效果类型是否被授权续费：
      * 正面/中性/负面 按分类取开关（3 选 1），自定义里命中名字的优先。
+     * ★ 自定义键支持等级后缀：如 "中毒2" 只匹配中毒 II，不带数字则匹配该药水所有等级。
      */
-    private boolean renewAllowed(org.bukkit.potion.PotionEffectType type) {
+    private boolean renewAllowed(org.bukkit.potion.PotionEffectType type, int amplifier) {
         if (type == null) return false;
+        int level = amplifier + 1; // amplifier 0 = I 级
         boolean base;
         switch (type.getCategory()) {
             case BENEFICIAL: base = potionRenewPositive; break;
@@ -325,12 +327,26 @@ public class AssistFeatures implements Listener {
         String cn = normPotionKey(potionCn(type));
         String id = normPotionKey(type.getKey().getKey());
         String en = normPotionKey(type.getName());
+        Boolean allLevels = null; // 不带等级后缀的键：匹配所有等级
         for (Map.Entry<String, Boolean> en3 : custom.entrySet()) {
             String k = normPotionKey(en3.getKey());
             if (k.isEmpty()) continue;
-            if (k.equals(cn) || k.equals(id) || k.equals(en)) return en3.getValue();
+            int cut = k.length();
+            while (cut > 0 && Character.isDigit(k.charAt(cut - 1))) cut--;
+            int wantLevel = 0;
+            if (cut > 0 && cut < k.length()) {
+                try {
+                    wantLevel = Integer.parseInt(k.substring(cut));
+                } catch (NumberFormatException ignored) {
+                    wantLevel = 0;
+                }
+                k = k.substring(0, cut);
+            }
+            if (!(k.equals(cn) || k.equals(id) || k.equals(en))) continue;
+            if (wantLevel == 0) allLevels = en3.getValue();
+            else if (wantLevel == level) return en3.getValue(); // 指定等级优先
         }
-        return base;
+        return allLevels != null ? allLevels : base;
     }
 
     /**
@@ -611,7 +627,7 @@ public class AssistFeatures implements Listener {
         // ★ 瞬间效果（瞬间治疗/瞬间伤害）本身没有持续时间，永远不参与续费
         if (eff.getType().isInstant()) return;
         // ★ 基础开关 + 进阶配置里该效果类型（正面/中性/负面）的开关，两个都开才管理
-        if (!renewAllowed(eff.getType())) return;
+        if (!renewAllowed(eff.getType(), eff.getAmplifier())) return;
         long addMs = eff.getDuration() * 50L; // tick→ms
         String name = p.getName();
         List<PotionRecord> list = activePotions.computeIfAbsent(name, k -> new ArrayList<>());
@@ -667,7 +683,7 @@ public class AssistFeatures implements Listener {
                 continue;
             }
             // ★ 类型未授权（进阶配置里正面/中性/负面没开这一档）→ 不补 buff、不续费，到期自然清除
-            if (!renewAllowed(rec.type)) continue;
+            if (!renewAllowed(rec.type, rec.amplifier)) continue;
             // 游戏内没了但墙钟未到 → 按实测 TPS 换算补 buff（一次补满墙钟剩余，实打实）
             // ★ 构造器顺序是 (type, duration, amplifier)——duration 在前！
             if (!p.hasPotionEffect(rec.type)) {

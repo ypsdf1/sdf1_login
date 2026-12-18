@@ -352,8 +352,8 @@ public class LinuxShell {
     private String shellHelpText() {
         return "§e可用指令: "
                 + "ls [-la] [路径] | pwd | cd <路径> | mkdir [-p] <目录> | rmdir <目录> | "
-                + "touch <文件> | rm [-rf] <目标> | mv <源> <目标> | cp <源> <目标> | "
-                + "cat <文件> | tail [-n 行数] <文件> | echo <文本> | nslookup <域名> | grep [-i] [-n] [-v] [-c] [-r] <模式> <文件> | "
+                + "touch <文件> | rm [-rfi] <目标> [y] | mv <源> <目标> | cp [-r] <源> <目标> | "
+                + "cat <文件> | less [-n 行数] <文件> [页码] | tail [-n 行数] <文件> | echo <文本> | nslookup <域名> | grep [-i] [-n] [-v] [-c] [-r] <模式> <文件> | "
                 + "sha256|sha512|md5|sha1 [-model 算法] <文件> [期望哈希]";
     }
 
@@ -1021,6 +1021,8 @@ public class LinuxShell {
                 case "mv":    return cmdMv(cwd, rest);
                 case "cp":    return cmdCp(cwd, rest);
                 case "cat":   return cmdCat(cwd, rest, pipedInput);
+                case "less":
+                case "more":  return cmdLess(cwd, rest, pipedInput);
                 case "tail":  return cmdTail(cwd, rest);
                 case "echo":  return cmdEcho(rest);
                 case "nslookup": return cmdNslookup(rest);
@@ -1425,18 +1427,19 @@ public class LinuxShell {
 
     /** rm — 安全规则最重的指令 */
     private String cmdRm(File cwd, List<String> args) {
-        boolean hasR = false, hasF = false;
+        boolean hasR = false, hasF = false, hasI = false;
         List<String> targets = new ArrayList<>();
         for (String a : args) {
-            if (a.startsWith("-")) {
+            if (a.startsWith("-") && a.length() > 1) {
                 String flags = a.substring(1);
-                if (flags.contains("r")) hasR = true;
+                if (flags.contains("r") || flags.contains("R")) hasR = true;
                 if (flags.contains("f")) hasF = true;
+                if (flags.contains("i")) hasI = true;
                 continue;
             }
             targets.add(a);
         }
-        if (targets.isEmpty()) return "§c用法: rm [-rf] <目标>";
+        if (targets.isEmpty()) return "§c用法: rm [-rfi] <目标>";
         // 规则1: rm -rf /* → 无条件直接拒
         boolean targetsRoot = targets.stream().anyMatch(t -> t.equals("/") || t.equals("/*") || t.equals(".") || t.equals("./"));
         if (hasR && hasF && targetsRoot) {
@@ -1447,6 +1450,15 @@ public class LinuxShell {
             if (t.endsWith(".jar") || t.equals("*.jar") || t.contains("*.jar") || t.toLowerCase(Locale.ENGLISH).endsWith(".jar")) {
                 return "§c[安全] 拒绝删除 .jar 文件（毁服操作）: " + t;
             }
+        }
+        // ★ rm -i（询问后删除）：插件 shell 没有交互式 stdin，约定为
+        //   「命令里额外给出独立的 y 才执行删除」，其余任何参数组合都只提示、不删除。
+        if (hasI) {
+            if (!targets.remove("y")) {
+                return "§e询问后删除: 未删除 [" + String.join(" ", targets) + "]。"
+                        + "确认请加 y（如 rm -i " + String.join(" ", targets) + " y），其它输入视为取消";
+            }
+            if (targets.isEmpty()) return "§c用法: rm [-rfi] <目标> [y]";
         }
         StringBuilder sb = new StringBuilder();
         for (String t : targets) {
@@ -1535,17 +1547,23 @@ public class LinuxShell {
     }
 
     private String cmdMv(File cwd, List<String> args) {
-        if (args.size() < 2) return "§c用法: mv <源> <目标>";
-        File src = resolve(cwd, args.get(0));
-        File dst = resolve(cwd, args.get(1));
-        if (src == null) return "§c路径越界: " + args.get(0);
-        if (dst == null) return "§c路径越界: " + args.get(1);
+        // ★ 选项（-f/-i/-n 等）不能当成路径：mv -f a b 的 -f 是选项不是源
+        List<String> paths = new ArrayList<>();
+        for (String a : args) {
+            if (a.startsWith("-") && a.length() > 1) continue;
+            paths.add(a);
+        }
+        if (paths.size() < 2) return "§c用法: mv <源> <目标>";
+        File src = resolve(cwd, paths.get(0));
+        File dst = resolve(cwd, paths.get(1));
+        if (src == null) return "§c路径越界: " + paths.get(0);
+        if (dst == null) return "§c路径越界: " + paths.get(1);
         if (isUserJson(src)) return denyUserJson();
         if (isUserJson(dst)) return denyUserJson();
         // blackfile.json：受保护源（移走=删）与受保护目标（写入）都拒绝
         if (protectLevel(src) >= 1 || protectLevel(dst) >= 1
                 || containsProtectedPath(src) || containsProtectedPath(dst)) return denyProtected();
-        if (!src.exists()) return "§c源不存在: " + args.get(0);
+        if (!src.exists()) return "§c源不存在: " + paths.get(0);
         if (dst.isDirectory()) dst = new File(dst, src.getName());
         if (src.equals(dst)) return "§e源与目标相同，无操作";
         try {
@@ -1557,43 +1575,70 @@ public class LinuxShell {
                 Files.copy(src.toPath(), dst.toPath(),
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 if (!src.delete()) {
-                    return "§a已复制到: " + args.get(1) + " §e（源删除失败，请手动删除: " + args.get(0) + "）";
+                    return "§a已复制到: " + paths.get(1) + " §e（源删除失败，请手动删除: " + paths.get(0) + "）";
                 }
             }
             // ★ 移动后验证：源必须消失，否则视为失败（删掉副本避免残留）
             if (src.exists()) {
                 Files.deleteIfExists(dst.toPath());
-                return "§c移动失败: 源文件仍存在（已清理副本: " + args.get(1) + "）";
+                return "§c移动失败: 源文件仍存在（已清理副本: " + paths.get(1) + "）";
             }
-            return "§a已移动: " + args.get(0) + " → " + args.get(1);
+            return "§a已移动: " + paths.get(0) + " → " + paths.get(1);
         } catch (Exception e) {
             return "§c移动失败: " + e.getMessage();
         }
     }
 
     private String cmdCp(File cwd, List<String> args) {
-        if (args.size() < 2) return "§c用法: cp <源> <目标>";
-        File src = resolve(cwd, args.get(0));
-        File dst = resolve(cwd, args.get(1));
-        if (src == null) return "§c路径越界: " + args.get(0);
-        if (dst == null) return "§c路径越界: " + args.get(1);
-        if (isUserJson(src)) return denyUserJson();
-        if (isUserJson(dst)) return denyUserJson();
-        // blackfile.json：受保护目标（写入）拒绝；源只读允许
-        if (protectLevel(dst) >= 1 || containsProtectedPath(dst)) return denyProtected();
-        if (!src.exists()) return "§c源不存在: " + args.get(0);
-        if (dst.isDirectory()) dst = new File(dst, src.getName());
-        try {
-            if (src.isDirectory()) {
-                copyTree(src, dst);
-            } else {
-                Files.copy(src.toPath(), dst.toPath(),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        // ★ 选项解析：cp -r Php pHp 里的 -r 是选项，不能当成源路径
+        boolean hasR = false;
+        List<String> paths = new ArrayList<>();
+        for (String a : args) {
+            if (a.startsWith("-") && a.length() > 1) {
+                String flags = a.substring(1);
+                if (flags.contains("r") || flags.contains("R") || flags.contains("a")) hasR = true;
+                continue;
             }
-            return "§a已复制: " + args.get(0) + " → " + args.get(1);
-        } catch (IOException e) {
-            return "§c复制失败: " + e.getMessage();
+            paths.add(a);
         }
+        if (paths.size() < 2) return "§c用法: cp [-r] <源> <目标>";
+        String dstArg = paths.get(paths.size() - 1);
+        List<String> srcs = paths.subList(0, paths.size() - 1);
+        File dstBase = resolve(cwd, dstArg);
+        if (dstBase == null) return "§c路径越界: " + dstArg;
+        if (isUserJson(dstBase)) return denyUserJson();
+        // blackfile.json：受保护目标（写入）拒绝；源只读允许
+        if (protectLevel(dstBase) >= 1 || containsProtectedPath(dstBase)) return denyProtected();
+        if (srcs.size() > 1 && !dstBase.isDirectory()) return "§c目标不是目录: " + dstArg;
+        StringBuilder sb = new StringBuilder();
+        for (String s : srcs) {
+            File src = resolve(cwd, s);
+            if (src == null) { sb.append("§c路径越界: ").append(s).append('\n'); continue; }
+            if (isUserJson(src)) { sb.append(denyUserJson()).append('\n'); continue; }
+            if (!src.exists()) { sb.append("§c源不存在: ").append(s).append('\n'); continue; }
+            // ★ 与专业 bash 一致：目录必须带 -r / -R
+            if (src.isDirectory() && !hasR) { sb.append("§c目录需 -r: ").append(s).append('\n'); continue; }
+            File dst = dstBase.isDirectory() ? new File(dstBase, src.getName()) : dstBase;
+            if (isUserJson(dst)) { sb.append(denyUserJson()).append('\n'); continue; }
+            if (protectLevel(dst) >= 1 || containsProtectedPath(dst)) { sb.append(denyProtected()).append('\n'); continue; }
+            try {
+                // ★ 目标在源目录内 → 递归复制会无限套娃，直接拒绝
+                String sp = src.getCanonicalPath(), dp = dst.getCanonicalPath();
+                if (src.isDirectory() && (dp.equals(sp) || dp.startsWith(sp + File.separator))) {
+                    sb.append("§c目标在源目录内，拒绝复制: ").append(s).append('\n'); continue;
+                }
+                if (src.isDirectory()) {
+                    copyTree(src, dst);
+                } else {
+                    Files.copy(src.toPath(), dst.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+                sb.append("§a已复制: ").append(s).append(" → ").append(dstArg).append('\n');
+            } catch (IOException e) {
+                sb.append("§c复制失败: ").append(e.getMessage()).append('\n');
+            }
+        }
+        return sb.toString().trim();
     }
 
     private void copyTree(File src, File dst) throws IOException {
@@ -1700,7 +1745,127 @@ public class LinuxShell {
         return sb.toString().trim();
     }
 
-    /** nslookup <域名>：DNS 解析 + 反向解析 */
+    /**
+     * less [选项] <文件> [页码]：聊天里的分页查看。
+     * 插件 shell 没有交互式 stdin，无法按键翻页，所以用参数控制：
+     *   less 文件            第 1 页（默认每页 20 行）
+     *   less 文件 3          第 3 页
+     *   less -n 40 文件      每页 40 行
+     *   less +120 文件       从第 120 行开始
+     *   less -N 文件         带行号
+     *   cat 文件 | less      查看管道输入
+     */
+    private String cmdLess(File cwd, List<String> args, String pipedInput) {
+        int pageSize = 20;
+        int page = 1;
+        int startLine = -1;
+        boolean showNo = false;
+        List<String> paths = new ArrayList<>();
+        for (int i = 0; i < args.size(); i++) {
+            String a = args.get(i);
+            if (a.equals("-n") && i + 1 < args.size()) {
+                try {
+                    pageSize = Integer.parseInt(args.get(++i));
+                } catch (NumberFormatException e) {
+                    return "§c无效行数: " + args.get(i);
+                }
+                pageSize = Math.max(1, Math.min(200, pageSize));
+                continue;
+            }
+            if (a.startsWith("+") && a.length() > 1) {
+                try {
+                    startLine = Math.max(1, Integer.parseInt(a.substring(1)));
+                } catch (NumberFormatException e) {
+                    return "§c无效行号: " + a;
+                }
+                continue;
+            }
+            if (a.startsWith("-") && a.length() > 1) {
+                if (a.contains("N")) showNo = true;
+                continue; // -S / -R / -X 等无副作用选项忽略
+            }
+            paths.add(a);
+        }
+        // 末尾纯数字参数 = 页码（less 文件 2）
+        if (paths.size() >= 2) {
+            String last = paths.get(paths.size() - 1);
+            if (last.matches("\\d+")) {
+                page = Math.max(1, Integer.parseInt(last));
+                paths.remove(paths.size() - 1);
+            }
+        }
+        String text;
+        String label;
+        if (paths.isEmpty()) {
+            if (pipedInput == null) {
+                return "§c用法: less [-n 每页行数] [-N] <文件> [页码]（或 cat 文件 | less）";
+            }
+            text = pipedInput;
+            label = null;
+        } else {
+            File f = resolve(cwd, paths.get(0));
+            if (f == null) return "§c路径越界: " + paths.get(0);
+            // user.json 保护：与 cat 一致，统一回「文件不存在」
+            if (isUserJson(f)) return "§c文件不存在: " + paths.get(0);
+            if (!f.exists()) return "§c文件不存在: " + paths.get(0);
+            if (f.isDirectory()) return "§c不是文件: " + paths.get(0);
+            try {
+                byte[] data = Files.readAllBytes(f.toPath());
+                if (isBinaryBytes(data)) {
+                    return "§c二进制文件，拒绝输出内容（可用 sha256 校验哈希）: " + f.getName();
+                }
+                text = new String(data, java.nio.charset.StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                return "§c读取失败: " + f.getName() + " " + e.getMessage();
+            }
+            label = paths.get(0);
+        }
+        List<String> lines = splitLines(text);
+        if (lines.isEmpty()) return "§e空文件: " + (label == null ? "（管道输入）" : label);
+        int total = lines.size();
+        int totalPages = (total + pageSize - 1) / pageSize;
+        int from;
+        if (startLine > 0) {
+            from = Math.min(startLine - 1, total - 1);
+        } else {
+            if (page > totalPages) return "§e超出范围: 共 " + totalPages + " 页（" + total + " 行）";
+            from = (page - 1) * pageSize;
+        }
+        int to = Math.min(from + pageSize, total);
+        StringBuilder sb = new StringBuilder();
+        for (int i = from; i < to; i++) {
+            if (showNo) sb.append(String.format("%6d  ", i + 1));
+            sb.append(lines.get(i)).append('\n');
+        }
+        int curPage = from / pageSize + 1;
+        sb.append("§7-- 第 ").append(curPage).append('/').append(totalPages).append(" 页 · 行 ")
+                .append(from + 1).append('-').append(to).append('/').append(total).append(" · ");
+        if (label == null) {
+            sb.append("管道输入不可翻页，需要翻页请先存成文件");
+        } else if (curPage < totalPages) {
+            sb.append("下一页: less ").append(label).append(' ').append(curPage + 1);
+        } else {
+            sb.append("已到末尾");
+        }
+        sb.append(" --");
+        return sb.toString();
+    }
+
+    /** 文本按行切（兼容 \n 与 \r\n），保留空行 */
+    private static List<String> splitLines(String text) {
+        List<String> lines = new ArrayList<>();
+        int start = 0;
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) == '\n') {
+                int end = i;
+                if (end > start && text.charAt(end - 1) == '\r') end--;
+                lines.add(text.substring(start, end));
+                start = i + 1;
+            }
+        }
+        if (start < text.length()) lines.add(text.substring(start));
+        return lines;
+    }
     private String cmdNslookup(List<String> args) {
         if (args.isEmpty()) return "§c用法: nslookup <域名> [DNS服务器]";
         String host = args.get(0);
