@@ -93,6 +93,10 @@ public class AssistFeatures implements Listener {
             File dbFile = new File(dbDir(), "辅助功能.db");
             conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + dbFile.getAbsolutePath());
             try (Statement st = conn.createStatement()) {
+                // ★ WAL + 忙等待：多连接（/reload 旧实例未关）时写不再直接 SQLITE_BUSY 丢数据
+                st.executeUpdate("PRAGMA journal_mode=WAL");
+                st.executeUpdate("PRAGMA synchronous=FULL");
+                st.executeUpdate("PRAGMA busy_timeout=5000");
                 st.executeUpdate("CREATE TABLE IF NOT EXISTS assist_settings ("
                         + " player_name TEXT PRIMARY KEY,"
                         + " fall_elytra INTEGER NOT NULL DEFAULT 1,"
@@ -113,6 +117,16 @@ public class AssistFeatures implements Listener {
         }
     }
 
+    /** 插件卸载时关闭连接（否则 /reload 后旧连接仍占锁，新实例写入会丢） */
+    public void close() {
+        if (conn == null) return;
+        try {
+            conn.close();
+        } catch (SQLException ignored) {
+        }
+        conn = null;
+    }
+
     private boolean getSetting(String playerName, String col) {
         if (conn == null) return true;
         try (PreparedStatement ps = conn.prepareStatement(
@@ -127,13 +141,19 @@ public class AssistFeatures implements Listener {
 
     private void setSetting(String playerName, String col, boolean v) {
         if (conn == null) return;
+        // ★ UPSERT：只改目标列。原来的 INSERT OR REPLACE 会先删行再插入，
+        //   未列出的列全部回落默认值(1) → 玩家每切一个开关，其它开关被静默重置，
+        //   重启后看到的就是“开关回弹”。
         try (PreparedStatement ps = conn.prepareStatement(
-                "INSERT OR REPLACE INTO assist_settings(player_name, " + col + ") "
-                        + "VALUES(?, ?)")) {
+                "INSERT INTO assist_settings(player_name, " + col + ") VALUES(?, ?) "
+                        + "ON CONFLICT(player_name) DO UPDATE SET " + col + "=excluded." + col)) {
             ps.setString(1, playerName);
             ps.setInt(2, v ? 1 : 0);
             ps.executeUpdate();
-        } catch (SQLException ignored) {}
+        } catch (SQLException e) {
+            plugin.getLogger().warning("[辅助功能] 保存开关失败 " + playerName + "." + col
+                    + ": " + e.getMessage());
+        }
     }
 
     // ================= 全局配置（配置文件.md 前提开关） =================
@@ -724,15 +744,28 @@ public class AssistFeatures implements Listener {
      *   面包/食物等无耐久物品永远不触发 → 必须定时扫。
      */
     private void checkAutoRestock(Player p) {
+        checkAutoRestock(p, null);
+    }
+
+    /**
+     * @param consumed 刚被消耗的材质（食物事件延迟一 tick 调用时传入）：
+     *                 手持已空则继续补同种食物（无限食物）；玩家已换手则放弃。
+     */
+    private void checkAutoRestock(Player p, Material consumed) {
         if (!globalAutoRestock) return;
         if (!getSetting(p.getName(), "auto_restock")) return;
-        ItemStack hand = p.getInventory().getItemInMainHand();
-        if (hand == null || hand.getAmount() > 5 || hand.getAmount() <= 0) return;
-        Material m = hand.getType();
-        // 背包找同材质且数量更多的槽位
         PlayerInventory inv = p.getInventory();
+        ItemStack hand = inv.getItemInMainHand();
+        boolean empty = hand == null || hand.getAmount() <= 0;
+        if (!empty && consumed != null && hand.getType() != consumed) return; // 玩家已换手
+        Material m = empty ? consumed : hand.getType();
+        if (m == null) return;
+        // 空手只在吃完食物后补同种食物；药水等不自动补（同 Material 不同效果会拿错）
+        if (empty && !m.isEdible()) return;
+        if (!empty && hand.getAmount() > 5) return;
+        // 背包找同材质且数量更多的槽位
         int bestSlot = -1;
-        int bestAmt = hand.getAmount();
+        int bestAmt = empty ? 0 : hand.getAmount();
         for (int s = 0; s < inv.getSize(); s++) {
             if (s >= 36 && s <= 43) continue; // armor/offhand
             ItemStack it = inv.getItem(s);
@@ -742,16 +775,23 @@ public class AssistFeatures implements Listener {
         }
         if (bestSlot < 0) return; // 背包没有更多的
         ItemStack more = inv.getItem(bestSlot);
-        inv.setItem(bestSlot, hand);
+        int oldAmt = empty ? 0 : hand.getAmount();
+        inv.setItem(bestSlot, empty ? null : hand);
         inv.setItemInMainHand(more);
         plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动补货: " + m.name()
-                + " 手持" + hand.getAmount() + " ↔ 背包" + more.getAmount());
+                + " 手持" + oldAmt + " ↔ 背包" + more.getAmount());
     }
 
     /** ★ 被动触发1：食物消耗（PlayerItemConsumeEvent） */
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onConsume(org.bukkit.event.player.PlayerItemConsumeEvent e) {
-        checkAutoRestock(e.getPlayer());
+        Player p = e.getPlayer();
+        Material consumed = e.getItem().getType();
+        // ★ 必须等原版把消耗流程走完（扣数量、结算饱食度/药水效果）再对调：
+        //   在事件里直接改手持槽，原版随后扣的是刚换进来的那组 → 数量错乱。
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (p.isOnline()) checkAutoRestock(p, consumed);
+        });
     }
 
     /** ★ 被动触发2：方块破坏（BlockBreakEvent） */
