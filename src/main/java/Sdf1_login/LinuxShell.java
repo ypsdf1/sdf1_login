@@ -1216,6 +1216,19 @@ public class LinuxShell {
         return "/plugins" + self.substring(root.length());
     }
 
+    /**
+     * 回显路径：按用户输入的形态输出（输入绝对 → 绝对；输入相对 → 相对 cwd），分隔符统一 /。
+     * bash 里 ls 的通配符展开后打印的是路径，而不是文件名。
+     */
+    private String displayPath(File cwd, File f, String asTyped) {
+        String abs = toShellPath(f).replace('\\', '/');
+        if (asTyped.startsWith("/") || asTyped.startsWith("~")) return abs;
+        String base = toShellPath(cwd).replace('\\', '/');
+        if (abs.equals(base)) return ".";
+        if (abs.startsWith(base + "/")) return abs.substring(base.length() + 1);
+        return abs;
+    }
+
     private String cmdLs(File cwd, List<String> args) {
         boolean longFmt = args.contains("-l") || args.contains("-la") || args.contains("-al");
         boolean showAll = args.contains("-a") || args.contains("-la") || args.contains("-al");
@@ -1242,14 +1255,15 @@ public class LinuxShell {
                     if (isUserJson(f)) continue;  // user.json 永不列出
                     if (!f.exists()) continue;   // 不存在的不输出
                     any = true;
+                    String shown = displayPath(cwd, f, target);
                     if (longFmt) {
                         String perm = f.isDirectory() ? "drwxr-xr-x" : "-rw-r--r--";
                         sb.append(perm).append(' ')
                                 .append(String.format("%8d", f.length())).append(' ')
                                 .append(fmtTime(f.lastModified())).append(' ')
-                                .append(f.getName()).append('\n');
+                                .append(shown).append('\n');
                     } else {
-                        sb.append(f.isDirectory() ? "§e" : "§f").append(f.getName())
+                        sb.append(f.isDirectory() ? "§e" : "§f").append(shown)
                                 .append(f.isDirectory() ? "/" : "").append("  ");
                     }
                 }
@@ -1264,10 +1278,10 @@ public class LinuxShell {
             if (f.isDirectory()) {
                 dir = f;
             } else {
-                // bash 对文件 ls：只回显文件名
+                // bash 对文件 ls：原样回显参数（不是 basename）
                 return longFmt
-                        ? "-rw-r--r-- " + String.format("%8d", f.length()) + " " + fmtTime(f.lastModified()) + " " + f.getName()
-                        : f.getName();
+                        ? "-rw-r--r-- " + String.format("%8d", f.length()) + " " + fmtTime(f.lastModified()) + " " + target
+                        : target;
             }
         }
         // ★ bash 目录（含白名单配置）→ 静默，不透露内容存在

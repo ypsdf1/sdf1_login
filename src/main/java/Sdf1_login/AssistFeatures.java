@@ -723,12 +723,20 @@ public class AssistFeatures implements Listener {
         Material handMat = hand.getType();
         if (!handMat.isBlock()) { restockNextTick(p); return; }
         Block placed = e.getBlockPlaced();
-        // 检查相邻方块的材质（下方+四面）
+        // ★ 邻居优先级：先看玩家点击的那个方块（树干侧面 → 树干），再水平四向，最后头顶/脚下。
+        //   原来 DOWN 排第一，站在地面/平台上时永远先匹配脚下，树干旁边的方块永远选不到木头。
+        List<Block> refs = new ArrayList<>();
+        refs.add(e.getBlockAgainst());
+        for (BlockFace face : new BlockFace[]{BlockFace.NORTH, BlockFace.SOUTH,
+                BlockFace.EAST, BlockFace.WEST, BlockFace.UP, BlockFace.DOWN}) {
+            refs.add(placed.getRelative(face));
+        }
         Material adjMat = null;
-        for (BlockFace face : new BlockFace[]{BlockFace.DOWN, BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST}) {
-            Block adj = placed.getRelative(face);
-            if (adj.getType().isBlock() && adj.getType() != handMat) {
-                adjMat = adj.getType();
+        for (Block ref : refs) {
+            if (ref == null || ref.equals(placed)) continue;
+            Material rm = ref.getType();
+            if (rm.isBlock() && rm != handMat) {
+                adjMat = rm;
                 break;
             }
         }
