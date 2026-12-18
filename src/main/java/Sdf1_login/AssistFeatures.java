@@ -71,6 +71,15 @@ public class AssistFeatures implements Listener {
     private volatile boolean globalAutoCorrectOrient = false;
     private volatile boolean globalAutoRestock = false;
 
+    // ===== 进阶配置（配置文件.md 的 json 块）：药水续费按效果类型分别授权 =====
+    // ★ 基础配置的「药水自动续费」+ 这里对应类型（正面/中性/负面 3 选 1）全开才续费。
+    //   默认只续正面效果（json 缺失/解析失败时也走这个默认）。
+    private volatile boolean potionRenewPositive = true;
+    private volatile boolean potionRenewNeutral = false;
+    private volatile boolean potionRenewNegative = false;
+    /** 自定义覆盖：键=药水名（中文名/英文名/ID 均可），值=true 续费 / false 不续费 */
+    private volatile Map<String, Boolean> potionRenewCustom = new ConcurrentHashMap<>();
+
     public AssistFeatures(Main plugin) {
         this.plugin = plugin;
         initDb();
@@ -205,9 +214,130 @@ public class AssistFeatures implements Listener {
             globalAutoCorrectOrient = ao != null && (ao.equals("是") || ao.equals("开") || ao.equals("true") || ao.equals("1"));
             String ar = kv.get("自动补货");
             globalAutoRestock = ar != null && (ar.equals("是") || ar.equals("开") || ar.equals("true") || ar.equals("1"));
+            // ★ 进阶配置 json 块（药水续费按效果类型授权）
+            parsePotionAdvanced(md);
         } catch (Exception e) {
             plugin.getLogger().warning("[辅助功能] 配置文件读取失败: " + e.getMessage());
         }
+    }
+
+    /**
+     * 解析进阶配置 json 块：药水续费的「模式」。
+     * 正面/中性/负面 3 选 1 + 自定义覆盖；缺省或解析失败 = 只续正面效果。
+     */
+    private void parsePotionAdvanced(String md) {
+        boolean pos = true, neu = false, neg = false;
+        Map<String, Boolean> custom = new java.util.LinkedHashMap<>();
+        int i = md.indexOf("```json");
+        int j = i < 0 ? -1 : md.indexOf("```", i + 7);
+        if (j > i) {
+            String json = md.substring(i + 7, j).trim();
+            try {
+                com.google.gson.JsonObject root =
+                        com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+                com.google.gson.JsonObject mode = root;
+                if (root.has("模式") && root.get("模式").isJsonObject()) {
+                    mode = root.getAsJsonObject("模式");
+                }
+                pos = jsonBool(mode, "正面自动续费", pos);
+                neu = jsonBool(mode, "中性自动续费", neu);
+                neg = jsonBool(mode, "负面自动续费", neg);
+                if (mode.has("自定义") && mode.get("自定义").isJsonObject()) {
+                    for (Map.Entry<String, com.google.gson.JsonElement> en
+                            : mode.getAsJsonObject("自定义").entrySet()) {
+                        if (en.getKey().equals("说明")) continue;
+                        Boolean b = jsonBoolOrNull(en.getValue());
+                        if (b != null) custom.put(en.getKey(), b);
+                    }
+                }
+            } catch (Exception ex) {
+                plugin.getLogger().warning("[辅助功能] 进阶配置解析失败，按默认（只续正面效果）: " + ex.getMessage());
+            }
+        }
+        potionRenewPositive = pos;
+        potionRenewNeutral = neu;
+        potionRenewNegative = neg;
+        potionRenewCustom = custom;
+    }
+
+    private static boolean jsonBool(com.google.gson.JsonObject obj, String key, boolean def) {
+        if (obj == null || !obj.has(key)) return def;
+        Boolean b = jsonBoolOrNull(obj.get(key));
+        return b == null ? def : b;
+    }
+
+    /** true/false、"true"/"false"、1/0、是/否、开/关 都认；其它返回 null */
+    private static Boolean jsonBoolOrNull(com.google.gson.JsonElement el) {
+        if (el == null || el.isJsonNull() || !el.isJsonPrimitive()) return null;
+        com.google.gson.JsonPrimitive p = el.getAsJsonPrimitive();
+        if (p.isBoolean()) return p.getAsBoolean();
+        if (p.isNumber()) return p.getAsInt() != 0;
+        String s = p.getAsString().trim();
+        if (s.equalsIgnoreCase("true") || s.equals("1") || s.equals("是") || s.equals("开")) return true;
+        if (s.equalsIgnoreCase("false") || s.equals("0") || s.equals("否") || s.equals("关")) return false;
+        return null;
+    }
+
+    /** 药水效果中文名（原版 zh_cn 译名；未收录的回退英文名） */
+    private static final Map<String, String> POTION_CN = Map.ofEntries(
+            Map.entry("speed", "迅捷"), Map.entry("slowness", "缓慢"),
+            Map.entry("haste", "急迫"), Map.entry("mining_fatigue", "挖掘疲劳"),
+            Map.entry("strength", "力量"), Map.entry("instant_health", "瞬间治疗"),
+            Map.entry("instant_damage", "瞬间伤害"), Map.entry("jump_boost", "跳跃提升"),
+            Map.entry("nausea", "反胃"), Map.entry("regeneration", "生命恢复"),
+            Map.entry("resistance", "抗性提升"), Map.entry("fire_resistance", "防火"),
+            Map.entry("water_breathing", "水下呼吸"), Map.entry("invisibility", "隐身"),
+            Map.entry("blindness", "失明"), Map.entry("night_vision", "夜视"),
+            Map.entry("hunger", "饥饿"), Map.entry("weakness", "虚弱"),
+            Map.entry("poison", "中毒"), Map.entry("wither", "凋零"),
+            Map.entry("health_boost", "生命提升"), Map.entry("absorption", "伤害吸收"),
+            Map.entry("saturation", "饱和"), Map.entry("glowing", "发光"),
+            Map.entry("levitation", "飘浮"), Map.entry("luck", "幸运"),
+            Map.entry("unluck", "霉运"), Map.entry("slow_falling", "缓慢下落"),
+            Map.entry("conduit_power", "潮涌能量"), Map.entry("dolphins_grace", "海豚的恩惠"),
+            Map.entry("bad_omen", "不祥之兆"), Map.entry("hero_of_the_village", "村庄英雄"),
+            Map.entry("darkness", "黑暗"), Map.entry("trial_omen", "试炼之兆"),
+            Map.entry("raid_omen", "袭击之兆"), Map.entry("wind_charged", "风爆"),
+            Map.entry("weaving", "编织"), Map.entry("oozing", "渗浆"),
+            Map.entry("infested", "寄生"), Map.entry("breath_of_the_nautilus", "鹦鹉螺之息"),
+            Map.entry("density", "密度"), Map.entry("breach", "破甲"));
+
+    private static String potionCn(org.bukkit.potion.PotionEffectType t) {
+        if (t == null) return "未知";
+        String cn = POTION_CN.get(t.getKey().getKey());
+        return cn != null ? cn : t.getName();
+    }
+
+    /**
+     * 这个效果类型是否被授权续费：
+     * 正面/中性/负面 按分类取开关（3 选 1），自定义里命中名字的优先。
+     */
+    private boolean renewAllowed(org.bukkit.potion.PotionEffectType type) {
+        if (type == null) return false;
+        boolean base;
+        switch (type.getCategory()) {
+            case BENEFICIAL: base = potionRenewPositive; break;
+            case HARMFUL: base = potionRenewNegative; break;
+            default: base = potionRenewNeutral; break;
+        }
+        Map<String, Boolean> custom = potionRenewCustom;
+        if (custom.isEmpty()) return base;
+        String cn = normPotionKey(potionCn(type));
+        String id = normPotionKey(type.getKey().getKey());
+        String en = normPotionKey(type.getName());
+        for (Map.Entry<String, Boolean> en3 : custom.entrySet()) {
+            String k = normPotionKey(en3.getKey());
+            if (k.isEmpty()) continue;
+            if (k.equals(cn) || k.equals(id) || k.equals(en)) return en3.getValue();
+        }
+        return base;
+    }
+
+    private static String normPotionKey(String s) {
+        if (s == null) return "";
+        return s.trim().toLowerCase(java.util.Locale.ROOT)
+                .replace("药水", "").replace("potion", "")
+                .replace("_", "").replace("-", "").replace(" ", "");
     }
 
     // ================= 鞘翅流程 =================
@@ -466,6 +596,8 @@ public class AssistFeatures implements Listener {
         if (!(e.getEntity() instanceof Player p)) return;
         org.bukkit.potion.PotionEffect eff = e.getNewEffect();
         if (eff == null || eff.getDuration() <= 0) return; // 瞬间效果（治疗等）跳过
+        // ★ 基础开关 + 进阶配置里该效果类型（正面/中性/负面）的开关，两个都开才管理
+        if (!renewAllowed(eff.getType())) return;
         long addMs = eff.getDuration() * 50L; // tick→ms
         String name = p.getName();
         List<PotionRecord> list = activePotions.computeIfAbsent(name, k -> new ArrayList<>());
@@ -474,7 +606,7 @@ public class AssistFeatures implements Listener {
                 r.expireWallMs += addMs;
                 r.totalDurationMs += addMs;
                 if (eff.getAmplifier() > r.amplifier) r.amplifier = eff.getAmplifier();
-                plugin.getLogger().info("[辅助功能] " + name + " 喝药加时: " + eff.getType().getName()
+                plugin.getLogger().info("[辅助功能] " + name + " 喝药加时: " + potionCn(eff.getType())
                         + " +" + (addMs / 1000) + "s amp=" + r.amplifier
                         + " totalDuration=" + (r.totalDurationMs / 1000) + "s");
                 return;
@@ -482,7 +614,7 @@ public class AssistFeatures implements Listener {
         }
         list.add(new PotionRecord(eff.getType(), eff.getAmplifier(),
                 System.currentTimeMillis() + addMs, addMs));
-        plugin.getLogger().info("[辅助功能] " + name + " 喝药记录: " + eff.getType().getName()
+        plugin.getLogger().info("[辅助功能] " + name + " 喝药记录: " + potionCn(eff.getType())
                 + " 游戏内" + eff.getDuration() + "tick → 墙钟" + (addMs / 1000) + "s"
                 + " totalDuration=" + (addMs / 1000) + "sthreshold=" + (addMs / 1000 * 0.2) + "s");
     }
@@ -504,7 +636,7 @@ public class AssistFeatures implements Listener {
             debugLoggedRenew = true;
             for (PotionRecord rec : list) {
                 plugin.getLogger().info("[辅助功能][DEBUG] " + name + " 扫描记录: "
-                        + rec.type.getName() + " amp=" + rec.amplifier
+                        + potionCn(rec.type) + " amp=" + rec.amplifier
                         + " expireIn=" + (rec.expireWallMs - System.currentTimeMillis()) / 1000 + "s"
                         + " totalDuration=" + rec.totalDurationMs / 1000 + "s"
                         + " threshold=" + (rec.totalDurationMs * 0.2 / 1000) + "s"
@@ -520,6 +652,8 @@ public class AssistFeatures implements Listener {
                 if (p.hasPotionEffect(rec.type)) p.removePotionEffect(rec.type); // 墙钟到期 → 强制抹除游戏内残留
                 continue;
             }
+            // ★ 类型未授权（进阶配置里正面/中性/负面没开这一档）→ 不补 buff、不续费，到期自然清除
+            if (!renewAllowed(rec.type)) continue;
             // 游戏内没了但墙钟未到 → 按实测 TPS 换算补 buff（一次补满墙钟剩余，实打实）
             // ★ 构造器顺序是 (type, duration, amplifier)——duration 在前！
             if (!p.hasPotionEffect(rec.type)) {
@@ -529,7 +663,7 @@ public class AssistFeatures implements Listener {
                 p.addPotionEffect(new org.bukkit.potion.PotionEffect(
                         rec.type, dur, rec.amplifier));
                 boolean after = p.hasPotionEffect(rec.type);
-                plugin.getLogger().info("[辅助功能] " + name + " 补buff: " + rec.type.getName()
+                plugin.getLogger().info("[辅助功能] " + name + " 补buff: " + potionCn(rec.type)
                         + " amp=" + rec.amplifier + " 墙钟剩" + (remainMs / 1000) + "s → " + dur
                         + "tick(tps=" + (int) measuredTps + ") 补后复查=" + after);
             }
@@ -552,10 +686,10 @@ public class AssistFeatures implements Listener {
                 changed = true;
                 // ★ 标题栏通知：扣除xx药水(等级)1瓶，续费xx秒，到期时间还剩xx秒
                 long remainAfter = rec.expireWallMs - now;
-                p.sendMessage("§a[辅助功能] §f扣除" + eff.getType().getName()
+                p.sendMessage("§a[辅助功能] §f扣除" + potionCn(eff.getType())
                         + "(等级" + (rec.amplifier + 1) + ")1瓶，续费" + (durMs / 1000) + "秒，"
                         + "到期时间还剩" + (remainAfter / 1000) + "秒");
-                plugin.getLogger().info("[辅助功能] " + name + " 药水续费: " + rec.type.getName()
+                plugin.getLogger().info("[辅助功能] " + name + " 药水续费: " + potionCn(rec.type)
                         + " 扣" + (durMs / 1000) + "s药水(剩" + (amt - 1) + "瓶) 续费" + (durMs / 1000) + "s"
                         + " 到期剩" + (remainAfter / 1000) + "s");
             }
