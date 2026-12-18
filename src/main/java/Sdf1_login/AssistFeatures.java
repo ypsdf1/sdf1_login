@@ -603,8 +603,13 @@ public class AssistFeatures implements Listener {
     /** ★ 耐久变化瞬间触发（挖掘/耕地/任何消耗途径全覆盖，最精准钩子） */
     @EventHandler
     public void onItemDamage(PlayerItemDamageEvent e) {
-        onToolUse(e.getPlayer());
-        checkAutoRestock(e.getPlayer()); // ★ 被动触发：工具使用后检查补货
+        // ★ 不能在事件里改手持槽：原版随后还要结算耐久/消耗，扣的是被换走的那组
+        Player p = e.getPlayer();
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (!p.isOnline()) return;
+            onToolUse(p);
+            checkAutoRestock(p);
+        });
     }
 
     // ================= 自动修正方块角度 =================
@@ -675,14 +680,16 @@ public class AssistFeatures implements Listener {
         final Block target = placed;
         Bukkit.getScheduler().runTask(plugin, () -> {
             if (!p.isOnline()) return;
-            // 目标位置必须已恢复为空（水/空气才放；有其他方块说明被别的插件占了）
+            // 目标位置必须已恢复（空气/水/可替换方块才放；有其他方块说明被别的插件占了）
             Material at = target.getType();
-            if (!at.isAir() && at != Material.WATER) return;
+            if (!at.isAir() && at != Material.WATER && !target.isReplaceable()) return;
             PlayerInventory inv = p.getInventory();
             ItemStack hand = handSlot == EquipmentSlot.OFF_HAND
                     ? inv.getItemInOffHand() : inv.getItemInMainHand();
             if (hand == null || hand.getType() != placedMat) return; // 玩家换手/换物品了，放弃
+            int before = hand.getAmount();
             target.setBlockData(toPlace, false);
+            if (target.getType() != placedMat) return; // 没放成功就不扣
             if (p.getGameMode() != GameMode.CREATIVE) {
                 ItemStack left = hand.clone();
                 left.setAmount(hand.getAmount() - 1);
@@ -690,6 +697,9 @@ public class AssistFeatures implements Listener {
                 if (handSlot == EquipmentSlot.OFF_HAND) inv.setItemInOffHand(left);
                 else inv.setItemInMainHand(left);
             }
+            // 与选材/补货的日志分开，方便事后核对「一次放置到底扣了几次」
+            plugin.getLogger().info("[辅助功能] " + p.getName() + " 角度矫正: 放置" + placedMat.name()
+                    + " 扣1 → 剩余" + Math.max(0, before - 1));
         });
     }
 
@@ -703,14 +713,15 @@ public class AssistFeatures implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onAutoPickPlace(org.bukkit.event.block.BlockPlaceEvent e) {
         Player p = e.getPlayer();
-        checkAutoRestock(p); // ★ 被动触发：放置方块后检查补货（不管自动选材开不开）
         if (e.isCancelled()) return; // 角度矫正已取消原版放置并自行放置，不能再放一次
-        if (!globalAutoPickPlace) return;
-        if (!getSetting(p.getName(), "auto_pick_place")) return;
+        if (!globalAutoPickPlace || !getSetting(p.getName(), "auto_pick_place")) {
+            restockNextTick(p);
+            return;
+        }
         ItemStack hand = e.getItemInHand();
-        if (hand == null || hand.getAmount() <= 0) return;
+        if (hand == null || hand.getAmount() <= 0) { restockNextTick(p); return; }
         Material handMat = hand.getType();
-        if (!handMat.isBlock()) return;
+        if (!handMat.isBlock()) { restockNextTick(p); return; }
         Block placed = e.getBlockPlaced();
         // 检查相邻方块的材质（下方+四面）
         Material adjMat = null;
@@ -721,7 +732,7 @@ public class AssistFeatures implements Listener {
                 break;
             }
         }
-        if (adjMat == null) return; // 相邻没有不同材质的方块 → 放行
+        if (adjMat == null) { restockNextTick(p); return; } // 相邻没有不同材质的方块 → 放行
         // 背包找同材质物品（数量>0）
         PlayerInventory inv = p.getInventory();
         int bestSlot = -1;
@@ -732,24 +743,52 @@ public class AssistFeatures implements Listener {
             if (it == null || it.getType() != adjMat || it.getAmount() <= 0) continue;
             if (it.getAmount() > bestAmt) { bestAmt = it.getAmount(); bestSlot = s; }
         }
-        if (bestSlot < 0) return; // 背包没有 → 放行交给原版
+        if (bestSlot < 0) { restockNextTick(p); return; } // 背包没有 → 放行交给原版
         // ★ 取消原版放置
         e.setCancelled(true);
-        // 对调：手持拿背包的同材质物品，背包放手持的方块
-        ItemStack adjItem = inv.getItem(bestSlot);
-        inv.setItem(bestSlot, hand);
-        inv.setItemInMainHand(adjItem);
-        // 手动放置方块（用对调后的手持物品）
-        placed.setType(adjMat, false);
-        // 消耗手持物品 1 个
-        if (adjItem.getAmount() > 1) {
-            adjItem.setAmount(adjItem.getAmount() - 1);
-            inv.setItemInMainHand(adjItem);
-        } else {
-            inv.setItemInMainHand(null);
-        }
-        plugin.getLogger().info("[辅助功能] " + p.getName() + " 放置选材: 手持" + handMat.name()
-                + " ↔ 背包" + adjMat.name() + " 槽" + bestSlot);
+        // ★ 不在事件里改手持槽：原版在事件返回后结算消耗，useItem 已指向被换到背包的那组，
+        //   结果是「一次放置扣两种方块」（木头+草方块同时 -1）。下一 tick 再对调并只扣一次。
+        final Material targetMat = adjMat;
+        final int slot = bestSlot;
+        final int handAmt = hand.getAmount();
+        final Block target = placed;
+        final EquipmentSlot handSlot = e.getHand();
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (!p.isOnline()) return;
+            Material at = target.getType();
+            if (!at.isAir() && at != Material.WATER && !target.isReplaceable()) return;
+            PlayerInventory pi = p.getInventory();
+            ItemStack now = handSlot == EquipmentSlot.OFF_HAND
+                    ? pi.getItemInOffHand() : pi.getItemInMainHand();
+            // 手持已经变了（换物品/被别的功能换走）→ 放弃，避免扣错组
+            if (now == null || now.getType() != handMat || now.getAmount() != handAmt) return;
+            ItemStack fromBag = pi.getItem(slot);
+            if (fromBag == null || fromBag.getType() != targetMat) return;
+            int fromAmt = fromBag.getAmount();
+            target.setType(targetMat, false);
+            if (target.getType() != targetMat) return; // 没放成功就不扣
+            ItemStack bagAfter = now.clone();
+            ItemStack handAfter = fromBag.clone();
+            int left = fromAmt - 1;
+            handAfter.setAmount(left);
+            pi.setItem(slot, bagAfter);
+            if (handSlot == EquipmentSlot.OFF_HAND) {
+                pi.setItemInOffHand(left > 0 ? handAfter : null);
+            } else {
+                pi.setItemInMainHand(left > 0 ? handAfter : null);
+            }
+            plugin.getLogger().info("[辅助功能] " + p.getName() + " 放置选材: 手持" + handMat.name()
+                    + "(" + handAmt + ") ↔ 背包" + targetMat.name() + " 槽" + slot
+                    + "(" + fromAmt + ") → 放置1个，槽内剩余" + left);
+            checkAutoRestock(p);
+        });
+    }
+
+    /** ★ 补货统一延后一 tick：事件里改手持槽会被原版随后的消耗结算扣到“被换走的那组” */
+    private void restockNextTick(Player p) {
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (p.isOnline()) checkAutoRestock(p);
+        });
     }
 
     // ================= 自动补货 =================
@@ -837,7 +876,7 @@ public class AssistFeatures implements Listener {
     /** ★ 被动触发2：方块破坏（BlockBreakEvent） */
     @EventHandler
     public void onBreak(org.bukkit.event.block.BlockBreakEvent e) {
-        checkAutoRestock(e.getPlayer());
+        restockNextTick(e.getPlayer());
     }
 
     @EventHandler
