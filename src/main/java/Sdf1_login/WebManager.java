@@ -79,6 +79,18 @@ public class WebManager {
     // ★ 全员下线暂停标志
     private volatile boolean timersBCPaused = false;  // 全员下线时暂停Timer B/C
     private volatile boolean timerAStopped = false;  // Timer A是否已停止（不应该停，但做兜底）
+    /** ★ 停机标志：shutdown() 一开始置 true，所有定时器/线程池任务据此不再接新活、不再注册新任务 */
+    private volatile boolean shuttingDown = false;
+
+    /**
+     * 插件已卸载或正在关闭。
+     * ★ 停机时定时器还在自调度 → 在已禁用的插件上注册任务会抛
+     *   IllegalPluginAccessException；存量任务继续查库又会撞上已关闭的数据库连接。
+     *   统一在入口处判掉。
+     */
+    private boolean halted() {
+        return shuttingDown || !plugin.isEnabled();
+    }
     // 默认配置
     private String webBaseUrl = "https://caoyuan.ypshidifu.cn/plugin";
     private boolean enabled = false;
@@ -627,6 +639,9 @@ public class WebManager {
             while (dbWorkerRunning.get()) {
                 try {
                     DbTask task = dbTaskQueue.take();
+                    if (shuttingDown) {
+                        break; // ★ 停机中：不再执行队列里的存量任务（否则会撞已关闭的 DB 连接）
+                    }
                     long waitMs = System.currentTimeMillis() - task.createdAt;
                     // 单任务硬预算10秒：上一个任务吃满预算时，等待到10秒出头属正常；
                     // 超过15秒才说明队列真积压了≥2层 → 阈值10→15秒，别拿正常等待刷告警
@@ -997,6 +1012,7 @@ public class WebManager {
         // ★ Web通信关闭闸（入队前拦一道，webExecutor 队列同样可能有存量任务）
         if (!isEnabled()) return;
         webExecutor.submit(() -> {
+            if (halted()) return; // ★ 停机中：队列里的存量任务不再执行（否则会撞已关闭的 DB 连接）
             try {
                 action.run();
             } catch (Exception e) {
@@ -1727,12 +1743,21 @@ public class WebManager {
     }
 
     public void shutdown() {
+        shuttingDown = true; // ★ 先立旗：定时器不再自调度，线程池里的存量任务也不再执行
         stop();
         stopDbWorker();
         // ★ 关闭Web线程池
         webExecutor.shutdownNow();
         httpSideExecutor.shutdownNow(); // 旁路线程池一并关停（daemon线程，不关也能退出）
         pollerExecutor.shutdownNow(); // 补单专用线程一并关停（daemon线程）
+        // ★ 等存量任务收尾（最多2秒）：Main.onDisable 之后才关数据库，
+        //   这里先排干，避免任务在 db.close() 之后还在查库 → database connection closed
+        try {
+            webExecutor.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS);
+            pollerExecutor.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
         // 关闭回调服务器
         if (callbackServer != null) {
             try {
@@ -2294,9 +2319,11 @@ public class WebManager {
      * SECRET_KEY 的 Java 调用不计数，随机节奏不会撞全局限流。
      */
     private void schedulePollerTick(long ticks) {
+        if (halted()) return; // ★ 停机中：不再注册新任务（避免 IllegalPluginAccessException）
         new BukkitRunnable() {
             @Override
             public void run() {
+                if (halted()) return; // ★ 停机中：不再执行、不再自调度
                 // 先按 0~5 秒随机自调度下一轮，再执行本轮：
                 // 即便 doGet 卡到超时，补单节奏也不会被单次慢请求拖垮
                 //（服务端有 flock 防并发，补单线程队列容量 1 防堆积）
@@ -2522,9 +2549,11 @@ public class WebManager {
      * ★ v19: 3个请求串行化执行（不再并行），每个间隔2-3秒，彻底避免PHP锁库
      */
     private void scheduleTimerA(long ticks) {
+        if (halted()) return; // ★ 停机中：不再注册新任务（避免 IllegalPluginAccessException）
         new BukkitRunnable() {
             @Override
             public void run() {
+                if (halted()) return; // ★ 停机中：不再执行、不再自调度
                 long now = System.currentTimeMillis();
                 synchronized (scheduleLock) { lastRunTimestamps[TIMER_A] = now; }
                 // ★★★ Web通信未启用时跳过所有轮询（支持运行时通过重载配置关闭）
@@ -2641,9 +2670,11 @@ public class WebManager {
      * ★ v19: 全员下线时自动暂停，PHP锁库时跳过
      */
     private void scheduleTimerB(long ticks) {
+        if (halted()) return; // ★ 停机中：不再注册新任务（避免 IllegalPluginAccessException）
         new BukkitRunnable() {
             @Override
             public void run() {
+                if (halted()) return; // ★ 停机中：不再执行、不再自调度
                 long now = System.currentTimeMillis();
                 synchronized (scheduleLock) { lastRunTimestamps[TIMER_B] = now; }
                 // ★★★ Web通信未启用时跳过所有轮询（支持运行时关闭）
@@ -2702,9 +2733,11 @@ public class WebManager {
      * ★ v19: 全员下线时自动暂停，PHP锁库时跳过
      */
     private void scheduleTimerC(long ticks) {
+        if (halted()) return; // ★ 停机中：不再注册新任务（避免 IllegalPluginAccessException）
         new BukkitRunnable() {
             @Override
             public void run() {
+                if (halted()) return; // ★ 停机中：不再执行、不再自调度
                 long now = System.currentTimeMillis();
                 synchronized (scheduleLock) { lastRunTimestamps[TIMER_C] = now; }
                 // ★★★ Web通信未启用时跳过所有轮询（支持运行时关闭）
@@ -2782,9 +2815,11 @@ public class WebManager {
      * ★ 只做syncLandData()，不与其他定时器共享任务队列
      */
     private void scheduleTimerD(long ticks) {
+        if (halted()) return; // ★ 停机中：不再注册新任务（避免 IllegalPluginAccessException）
         new BukkitRunnable() {
             @Override
             public void run() {
+                if (halted()) return; // ★ 停机中：不再执行、不再自调度
                 long now = System.currentTimeMillis();
                 synchronized (scheduleLock) { lastRunTimestamps[TIMER_D] = now; }
                 // ★★★ Web通信未启用时跳过所有轮询（支持运行时关闭）
@@ -2821,9 +2856,11 @@ public class WebManager {
      * ★ 拉取PHP发起的续费请求，随玩家离线自动关停
      */
     private void scheduleTimerE(long ticks) {
+        if (halted()) return; // ★ 停机中：不再注册新任务（避免 IllegalPluginAccessException）
         new BukkitRunnable() {
             @Override
             public void run() {
+                if (halted()) return; // ★ 停机中：不再执行、不再自调度
                 long now = System.currentTimeMillis();
                 synchronized (scheduleLock) { lastRunTimestamps[TIMER_E] = now; }
                 // ★★★ Web通信未启用时跳过所有轮询（支持运行时关闭）

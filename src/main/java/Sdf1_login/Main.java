@@ -1198,7 +1198,6 @@ public class Main extends JavaPlugin
             peaceModeTask.cancel();
             peaceModeTask = null;
         }
-        if (db != null) db.close();
         if (garbage != null) garbage.close();
         if (assistFeatures != null) assistFeatures.close();
         if (aiChatManager != null) aiChatManager.onDisable();
@@ -1250,6 +1249,10 @@ public class Main extends JavaPlugin
         if (webManager != null) {
             webManager.shutdown();
         }
+        // ★ DB 必须最后关：WebManager/各管理器的线程池里可能还有存量任务在查库，
+        //   先 close() 会让它们抛 "database connection closed"。
+        //   顺序：先停各管理器与线程池（shutdown 内部会等待存量任务排干）→ 最后关 DB。
+        if (db != null) db.close();
     }
 
     // ===== 任务94：根目录杂项归位（2026-10-08）；#99 quest_data.db 归任务面板 =====
