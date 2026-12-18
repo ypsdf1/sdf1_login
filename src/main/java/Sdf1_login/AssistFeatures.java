@@ -775,11 +775,17 @@ public class AssistFeatures implements Listener {
         }
         if (bestSlot < 0) return; // 背包没有更多的
         ItemStack more = inv.getItem(bestSlot);
+        int moreAmt = more.getAmount();
         int oldAmt = empty ? 0 : hand.getAmount();
         inv.setItem(bestSlot, empty ? null : hand);
         inv.setItemInMainHand(more);
+        // 日志打对调后的真实库存（不是对调前的镜像），事后可直接从日志判断是否真的换掉了
+        ItemStack afterHand = inv.getItemInMainHand();
+        ItemStack afterSlot = inv.getItem(bestSlot);
         plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动补货: " + m.name()
-                + " 手持" + oldAmt + " ↔ 背包" + more.getAmount());
+                + " 手持" + oldAmt + " ↔ 槽" + bestSlot + "(" + moreAmt + ")"
+                + " → 手持" + (afterHand == null ? 0 : afterHand.getAmount())
+                + " 槽" + bestSlot + "(" + (afterSlot == null ? 0 : afterSlot.getAmount()) + ")");
     }
 
     /** ★ 被动触发1：食物消耗（PlayerItemConsumeEvent） */
@@ -787,11 +793,29 @@ public class AssistFeatures implements Listener {
     public void onConsume(org.bukkit.event.player.PlayerItemConsumeEvent e) {
         Player p = e.getPlayer();
         Material consumed = e.getItem().getType();
+        int preAmount = e.getItem().getAmount();
+        // 副手食用：不动主手（否则会拿错槽位）
+        if (e.getHand() == EquipmentSlot.OFF_HAND) return;
         // ★ 必须等原版把消耗流程走完（扣数量、结算饱食度/药水效果）再对调：
         //   在事件里直接改手持槽，原版随后扣的是刚换进来的那组 → 数量错乱。
-        Bukkit.getScheduler().runTask(plugin, () -> {
-            if (p.isOnline()) checkAutoRestock(p, consumed);
-        });
+        Bukkit.getScheduler().runTask(plugin, () -> restockAfterConsume(p, consumed, preAmount, 0));
+    }
+
+    /**
+     * 下一 tick 再对调，并确认原版确实已扣数量：
+     * 手持仍是「刚吃的那组、数量没变」说明消耗还没结算（极端时序/创造模式），
+     * 再等一 tick 重试，最多 5 次后按现状处理，避免在错误时机改手持槽。
+     */
+    private void restockAfterConsume(Player p, Material consumed, int preAmount, int retries) {
+        if (!p.isOnline()) return;
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        int now = hand == null ? 0 : hand.getAmount();
+        if (retries < 5 && now == preAmount && (hand == null || hand.getType() == consumed)) {
+            Bukkit.getScheduler().runTask(plugin,
+                    () -> restockAfterConsume(p, consumed, preAmount, retries + 1));
+            return;
+        }
+        checkAutoRestock(p, consumed);
     }
 
     /** ★ 被动触发2：方块破坏（BlockBreakEvent） */
