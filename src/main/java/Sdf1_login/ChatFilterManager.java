@@ -630,6 +630,14 @@ public class ChatFilterManager {
             return ans == expected;
         }
         if (vd.type == VerificationType.CUSTOM) {
+            // ★ 判断题语义放宽：是/否、对/错、true/false、√/×、可以/不可以、行/不行……
+            //   两边都能判定成肯定/否定时，只比较语义；相反则直接判错（不再走包含匹配）。
+            //   放在 normalizeText 空判定之前：√/× 这类符号归一化后是空串。
+            Boolean expBool = VerificationBank.parseBooleanAnswer(vd.customAnswer);
+            Boolean userBool = VerificationBank.parseBooleanAnswer(answerStr);
+            if (expBool != null && userBool != null) {
+                return expBool.equals(userBool);
+            }
             String user = VerificationBank.normalizeText(answerStr);
             String expected = VerificationBank.normalizeText(vd.customAnswer);
             if (user.isEmpty() || expected.isEmpty()) return false;

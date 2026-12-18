@@ -330,4 +330,48 @@ public class VerificationBank {
         }
         return sb.toString();
     }
+
+    // ==================== 判断题：肯定/否定的多种说法 ====================
+
+    /** 肯定答案的各种说法（归一化后精确匹配） */
+    private static final Set<String> BOOL_TRUE = Set.of(
+            "是", "对", "正确", "真", "可以", "行", "能", "会", "有", "需要", "要",
+            "同意", "允许", "应该", "必须", "肯定",
+            "yes", "y", "true", "t", "ok", "okay", "right", "correct", "accept", "accepted");
+
+    /** 否定答案的各种说法（归一化后精确匹配） */
+    private static final Set<String> BOOL_FALSE = Set.of(
+            "否", "不", "错", "错误", "假", "不可以", "不行", "不能", "不会", "没有", "无",
+            "不同意", "不允许", "不应该", "不必", "不用", "不要", "不需要", "不可",
+            "no", "n", "false", "f", "wrong", "incorrect", "deny", "denied", "reject", "rejected");
+
+    /**
+     * 判断题答案语义归一化：是/否、对/错、true/false、√/×、可以/不可以、行/不行、能/不能……
+     * 命中任意一种都归一到 {@link Boolean#TRUE}/{@link Boolean#FALSE}；
+     * 无法判定返回 null（调用方按普通文字题处理，不改变原有判卷）。
+     */
+    public static Boolean parseBooleanAnswer(String raw) {
+        if (raw == null) return null;
+        String t = toHalfWidth(raw).trim().toLowerCase(Locale.ROOT);
+        if (t.isEmpty()) return null;
+        // 符号答案：normalizeText 会丢掉符号，先单独判定
+        String sym = t.replaceAll("[\\s。，、！!？?.]", "");
+        if (sym.matches("[√✓✔]+")) return Boolean.TRUE;
+        if (sym.matches("[×✗✘]+")) return Boolean.FALSE;
+        String s = normalizeText(t);
+        if (s.isEmpty()) return null;
+        // 语气词尾巴：是的 / 对的 / 可以呀 / 行吧
+        while (s.length() > 1 && "的呀啊吧呢嘛哦啦".indexOf(s.charAt(s.length() - 1)) >= 0) {
+            s = s.substring(0, s.length() - 1);
+        }
+        if (s.equals("不错")) return Boolean.TRUE; // 口语「不错」= 肯定，避免被「不」前缀误判
+        if (BOOL_FALSE.contains(s)) return Boolean.FALSE;
+        if (BOOL_TRUE.contains(s)) return Boolean.TRUE;
+        // 「不/没」+ 肯定词 → 否定：不是 / 不对 / 没有 / 不同意（未列举的组合同样生效）
+        if (s.length() > 1 && (s.charAt(0) == '不' || s.charAt(0) == '没')
+                && BOOL_TRUE.contains(s.substring(1))) {
+            return Boolean.FALSE;
+        }
+        return null;
+    }
 }
