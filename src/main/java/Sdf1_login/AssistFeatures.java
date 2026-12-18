@@ -1,7 +1,6 @@
 package Sdf1_login;
 
 import org.bukkit.Bukkit;
-import org.bukkit.GameMode;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
@@ -670,37 +669,13 @@ public class AssistFeatures implements Listener {
         }
         if (corrected == null || corrected.equals(placedData)) return;
 
-        // ★ 取消原版放置。注意：取消后服务端会在事件返回后把方块恢复原状，
-        //   所以不能在这里 setBlockData（会被恢复覆盖 → 方块直接消失、放不出来）。
-        //   延迟 1 tick，等恢复完成后再由我们自己按修正数据放置并扣除物品。
-        e.setCancelled(true);
-        final org.bukkit.block.data.BlockData toPlace = corrected;
-        final Material placedMat = placedData.getMaterial();
-        final EquipmentSlot handSlot = e.getHand();
-        final Block target = placed;
-        Bukkit.getScheduler().runTask(plugin, () -> {
-            if (!p.isOnline()) return;
-            // 目标位置必须已恢复（空气/水/可替换方块才放；有其他方块说明被别的插件占了）
-            Material at = target.getType();
-            if (!at.isAir() && at != Material.WATER && !target.isReplaceable()) return;
-            PlayerInventory inv = p.getInventory();
-            ItemStack hand = handSlot == EquipmentSlot.OFF_HAND
-                    ? inv.getItemInOffHand() : inv.getItemInMainHand();
-            if (hand == null || hand.getType() != placedMat) return; // 玩家换手/换物品了，放弃
-            int before = hand.getAmount();
-            target.setBlockData(toPlace, false);
-            if (target.getType() != placedMat) return; // 没放成功就不扣
-            if (p.getGameMode() != GameMode.CREATIVE) {
-                ItemStack left = hand.clone();
-                left.setAmount(hand.getAmount() - 1);
-                if (left.getAmount() <= 0) left = new ItemStack(Material.AIR);
-                if (handSlot == EquipmentSlot.OFF_HAND) inv.setItemInOffHand(left);
-                else inv.setItemInMainHand(left);
-            }
-            // 与选材/补货的日志分开，方便事后核对「一次放置到底扣了几次」
-            plugin.getLogger().info("[辅助功能] " + p.getName() + " 角度矫正: 放置" + placedMat.name()
-                    + " 扣1 → 剩余" + Math.max(0, before - 1));
-        });
+        // ★ 不取消原版放置，也不再手动扣物品。
+        //   取消会让客户端对自己那次放置的预测一直不落地：客户端继续显示默认朝向，
+        //   直到玩家再动一次那个位置才对齐（和「拆掉又回填」是同一类问题）。
+        //   原版已经把这个方块放好、扣好物品了，这里直接把朝向改成修正值即可。
+        placed.setBlockData(corrected, false);
+        plugin.getLogger().info("[辅助功能] " + p.getName() + " 角度矫正: "
+                + placedData.getMaterial().name() + " 朝向已按相邻方块修正");
     }
 
     // ================= 放置自动选材 =================
@@ -752,42 +727,55 @@ public class AssistFeatures implements Listener {
             if (it.getAmount() > bestAmt) { bestAmt = it.getAmount(); bestSlot = s; }
         }
         if (bestSlot < 0) { restockNextTick(p); return; } // 背包没有 → 放行交给原版
-        // ★ 取消原版放置
-        e.setCancelled(true);
-        // ★ 不在事件里改手持槽：原版在事件返回后结算消耗，useItem 已指向被换到背包的那组，
-        //   结果是「一次放置扣两种方块」（木头+草方块同时 -1）。下一 tick 再对调并只扣一次。
+        // ★ 不再取消原版放置。
+        //   取消会让客户端对自己那次放置的预测一直不落地：客户端继续显示原物品的方块，
+        //   直到玩家再动一次那个位置才对齐 → 看起来像「拆掉以后又回填了一个方块」（时序反了）。
+        //   放行原版：正常扣 1 个手持物品、正常下发方块；下一 tick 再把方块换成相邻材质，
+        //   并把多扣的 1 个手持物品退回、从背包扣 1 个目标材质（净效果与对调等价）。
         final Material targetMat = adjMat;
         final int slot = bestSlot;
         final int handAmt = hand.getAmount();
+        final ItemStack handSnapshot = hand.clone();
         final Block target = placed;
         final EquipmentSlot handSlot = e.getHand();
         Bukkit.getScheduler().runTask(plugin, () -> {
             if (!p.isOnline()) return;
-            Material at = target.getType();
-            if (!at.isAir() && at != Material.WATER && !target.isReplaceable()) return;
+            // 原版放下的必须还是手持物品，且方块还在原位（没被拆掉/替换）
+            if (target.getType() != handMat) return;
             PlayerInventory pi = p.getInventory();
             ItemStack now = handSlot == EquipmentSlot.OFF_HAND
                     ? pi.getItemInOffHand() : pi.getItemInMainHand();
-            // 手持已经变了（换物品/被别的功能换走）→ 放弃，避免扣错组
-            if (now == null || now.getType() != handMat || now.getAmount() != handAmt) return;
+            if (now != null && now.getType() != handMat) return; // 手持已经变了 → 放弃，避免扣错组
+            int nowAmt = now == null ? 0 : now.getAmount();
+            // 正常是 handAmt-1（原版扣了 1 个）；创造模式不扣，仍是 handAmt
+            boolean consumed = nowAmt == handAmt - 1;
+            if (!consumed && nowAmt != handAmt) return;
+            if (now == null && handAmt != 1) return;
             ItemStack fromBag = pi.getItem(slot);
             if (fromBag == null || fromBag.getType() != targetMat) return;
             int fromAmt = fromBag.getAmount();
             target.setType(targetMat, false);
-            if (target.getType() != targetMat) return; // 没放成功就不扣
-            ItemStack bagAfter = now.clone();
-            ItemStack handAfter = fromBag.clone();
+            if (target.getType() != targetMat) return; // 没换成功就不退不扣
+            if (consumed) { // 退回原版多扣的 1 个
+                if (now == null) {
+                    pi.setItem(handSlot, handSnapshot);
+                } else {
+                    ItemStack handAfter = now.clone();
+                    handAfter.setAmount(nowAmt + 1);
+                    pi.setItem(handSlot, handAfter);
+                }
+            }
             int left = fromAmt - 1;
-            handAfter.setAmount(left);
-            pi.setItem(slot, bagAfter);
-            if (handSlot == EquipmentSlot.OFF_HAND) {
-                pi.setItemInOffHand(left > 0 ? handAfter : null);
+            if (left > 0) {
+                ItemStack bagAfter = fromBag.clone();
+                bagAfter.setAmount(left);
+                pi.setItem(slot, bagAfter);
             } else {
-                pi.setItemInMainHand(left > 0 ? handAfter : null);
+                pi.setItem(slot, null);
             }
             plugin.getLogger().info("[辅助功能] " + p.getName() + " 放置选材: 手持" + handMat.name()
-                    + "(" + handAmt + ") ↔ 背包" + targetMat.name() + " 槽" + slot
-                    + "(" + fromAmt + ") → 放置1个，槽内剩余" + left);
+                    + "(" + handAmt + ") → 实际放置" + targetMat.name() + "1个，背包槽" + slot
+                    + "(" + fromAmt + ")→" + left);
             checkAutoRestock(p);
         });
     }
