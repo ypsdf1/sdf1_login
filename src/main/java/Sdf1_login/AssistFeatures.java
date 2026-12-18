@@ -756,26 +756,19 @@ public class AssistFeatures implements Listener {
             int fromAmt = fromBag.getAmount();
             target.setType(targetMat, false);
             if (target.getType() != targetMat) return; // 没换成功就不退不扣
-            if (consumed) { // 退回原版多扣的 1 个
-                if (now == null) {
-                    pi.setItem(handSlot, handSnapshot);
-                } else {
-                    ItemStack handAfter = now.clone();
-                    handAfter.setAmount(nowAmt + 1);
-                    pi.setItem(handSlot, handAfter);
-                }
-            }
+            // ★ 对调（保持原有手感）：手持换成刚放下去的材质（-1），背包收回原来那组
+            //   （原版已扣的 1 个在这里退回，净效果=0 个手持材质、-1 个目标材质）。
             int left = fromAmt - 1;
-            if (left > 0) {
-                ItemStack bagAfter = fromBag.clone();
-                bagAfter.setAmount(left);
-                pi.setItem(slot, bagAfter);
-            } else {
-                pi.setItem(slot, null);
-            }
+            ItemStack handAfter = fromBag.clone();
+            handAfter.setAmount(left);
+            ItemStack bagAfter = now == null ? handSnapshot.clone() : now.clone();
+            bagAfter.setAmount((now == null ? 0 : nowAmt) + (consumed ? 1 : 0));
+            pi.setItem(slot, bagAfter);
+            pi.setItem(handSlot, left > 0 ? handAfter : null);
             plugin.getLogger().info("[辅助功能] " + p.getName() + " 放置选材: 手持" + handMat.name()
-                    + "(" + handAmt + ") → 实际放置" + targetMat.name() + "1个，背包槽" + slot
-                    + "(" + fromAmt + ")→" + left);
+                    + "(" + handAmt + ") ↔ 背包" + targetMat.name() + " 槽" + slot
+                    + "(" + fromAmt + ") → 放置1个，手持" + targetMat.name() + "(" + left + ")"
+                    + "，槽内" + handMat.name() + "(" + bagAfter.getAmount() + ")");
             checkAutoRestock(p);
         });
     }
