@@ -194,8 +194,13 @@ public class VerificationBank {
         // ---- 2. 题目表格 ----
         Set<String> seen = new LinkedHashSet<>();
         List<String[]> list = new ArrayList<>();
+        boolean inFence = false; // 代码块里的示例表格不算题目
         for (String line : text.split("\n")) {
             String t = line.trim();
+            if (t.startsWith("```")) { inFence = !inFence; continue; }
+            if (inFence) continue;
+            // ★ 配置区域结束之后是使用说明（含同义词对照表等），不属于题库，必须停止解析
+            if (t.contains("配置区域结束")) break;
             if (!t.startsWith("|")) continue;
             String row = t.substring(1);
             if (row.endsWith("|")) row = row.substring(0, row.length() - 1);
