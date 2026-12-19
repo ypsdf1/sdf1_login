@@ -727,9 +727,25 @@ public class AssistFeatures implements Listener {
                             + potionCn(rec.type) + " amp=" + newAmp);
                     continue;
                 }
+                Material mat = potion.getType();
                 int amt = potion.getAmount();
+                String slotsBefore = matchingPotionSlots(p.getInventory(), rec.type, rec.amplifier);
                 if (amt <= 1) { p.getInventory().setItem(slot, null); }
                 else { potion.setAmount(amt - 1); p.getInventory().setItem(slot, potion); }
+                // ★ 诊断 + 兜底：槽位没清掉的话，同一瓶药下一轮会被再次续费（用户反馈的「虚空续费」）
+                ItemStack left = p.getInventory().getItem(slot);
+                boolean slotOk = (amt <= 1)
+                        ? left == null
+                        : (left != null && left.getType() == mat && left.getAmount() == amt - 1);
+                plugin.getLogger().info("[辅助功能] " + name + " 续费来源: 槽" + slot + " " + mat + "x" + amt
+                        + " (" + potionCn(eff.getType()) + " amp=" + eff.getAmplifier() + ")"
+                        + " 扣前同款槽: " + slotsBefore
+                        + " 扣后=" + (left == null ? "空" : left.getType() + "x" + left.getAmount()));
+                if (!slotOk) {
+                    plugin.getLogger().warning("[辅助功能] " + name + " 扣药后槽" + slot
+                            + "内容异常，兜底清空，防止同一瓶被重复续费");
+                    if (amt <= 1) p.getInventory().clear(slot);
+                }
                 rec.amplifier = newAmp;
                 // ★ 墙钟对齐游戏内真实剩余（按实测 TPS 换算），避免墙钟先到期把还没用完的效果强行抹掉
                 rec.expireWallMs = now + (long) (after.getDuration() / measuredTps * 1000);
@@ -745,6 +761,21 @@ public class AssistFeatures implements Listener {
             }
         }
         if (changed && list.isEmpty()) activePotions.remove(name);
+    }
+
+    /**
+     * 背包里所有「同款同等级」药水的槽位快照（诊断用）：
+     * 续费时打印一次，可区分「玩家确实还有多瓶」与「同一瓶没被扣掉」。
+     */
+    private static String matchingPotionSlots(Inventory inv, org.bukkit.potion.PotionEffectType type, int amplifier) {
+        StringBuilder sb = new StringBuilder();
+        for (int s = 0; s < inv.getSize(); s++) {
+            org.bukkit.potion.PotionEffect e2 = readPotionEffect(inv.getItem(s));
+            if (e2 == null || !e2.getType().getKey().equals(type.getKey())
+                    || e2.getAmplifier() != amplifier) continue;
+            sb.append(s).append('(').append(e2.getDuration()).append("t) ");
+        }
+        return sb.length() == 0 ? "无" : sb.toString().trim();
     }
 
     /**
