@@ -49,6 +49,83 @@ if (!defined('LSKY_ALLOWED_HOST_PREFIX')) {
  *    'gh_enabled','gh_repo','gh_client_id','gh_client_secret','gh_webhook_secret']
  * 文件缺失/解析失败 → 全默认值（调用方按"未配置"兜底）。
  */
+/**
+ * 宽松数字解析：img.json 是给人手改的配置，同一个数字可能写成各种形式。
+ *   5 / "5" / "５"           → 阿拉伯数字（含全角）
+ *   "one" ... "twenty"      → 英文数字词
+ *   "五" / "十五" / "壹" / "贰拾" → 中文小写/大写数字（支持 十/百/千 组合）
+ *   "VI" / "iv" / "XX"      → 罗马数字
+ * 解析不出来返回 null（调用方用默认值兜底）。
+ */
+function imgParseLooseNumber($raw) {
+    if (is_int($raw)) return $raw;
+    if (is_float($raw)) return (int)$raw;
+    if (is_bool($raw) || $raw === null || is_array($raw)) return null;
+    $s = trim((string)$raw);
+    if ($s === '') return null;
+
+    // ① 阿拉伯数字：全角转半角后交给 is_numeric
+    $s = strtr($s, array('０' => '0', '１' => '1', '２' => '2', '３' => '3', '４' => '4',
+                         '５' => '5', '６' => '6', '７' => '7', '８' => '8', '９' => '9'));
+    if (is_numeric($s)) return (int)$s;
+
+    $t = preg_replace('/[\s\-_]+/u', '', $s);
+    if ($t === '') return null;
+    $low = function_exists('mb_strtolower') ? mb_strtolower($t, 'UTF-8') : strtolower($t);
+
+    // ② 英文数字词
+    static $enWords = array(
+        'zero' => 0, 'one' => 1, 'two' => 2, 'three' => 3, 'four' => 4, 'five' => 5,
+        'six' => 6, 'seven' => 7, 'eight' => 8, 'nine' => 9, 'ten' => 10,
+        'eleven' => 11, 'twelve' => 12, 'thirteen' => 13, 'fourteen' => 14, 'fifteen' => 15,
+        'sixteen' => 16, 'seventeen' => 17, 'eighteen' => 18, 'nineteen' => 19, 'twenty' => 20,
+    );
+    if (isset($enWords[$low])) return $enWords[$low];
+
+    // ③ 中文数字（小写 + 大写，支持「十五」「贰拾」这种带单位的组合）
+    $cnDigits = array('零' => 0, '〇' => 0, '一' => 1, '壹' => 1, '二' => 2, '两' => 2, '贰' => 2,
+                      '三' => 3, '叁' => 3, '四' => 4, '肆' => 4, '五' => 5, '伍' => 5,
+                      '六' => 6, '陆' => 6, '七' => 7, '柒' => 7, '八' => 8, '捌' => 8, '九' => 9, '玖' => 9);
+    $cnUnits = array('十' => 10, '拾' => 10, '百' => 100, '佰' => 100, '千' => 1000, '仟' => 1000);
+    $chars = preg_split('//u', $t, -1, PREG_SPLIT_NO_EMPTY);
+    if ($chars) {
+        $total = 0;
+        $cur = 0;
+        $hit = false;
+        $ok = true;
+        foreach ($chars as $ch) {
+            if (isset($cnDigits[$ch])) {
+                $cur = $cnDigits[$ch];
+                $hit = true;
+            } elseif (isset($cnUnits[$ch])) {
+                if ($cur === 0) $cur = 1;          // 「十五」= 15
+                $total += $cur * $cnUnits[$ch];
+                $cur = 0;
+                $hit = true;
+            } else {
+                $ok = false;
+                break;
+            }
+        }
+        if ($ok && $hit) return $total + $cur;
+    }
+
+    // ④ 罗马数字（右邻比自己大就减，否则加：IV=4、VI=6）
+    $rom = strtoupper($t);
+    if ($rom !== '' && preg_match('/^[IVXLCDM]+$/', $rom)) {
+        $map = array('I' => 1, 'V' => 5, 'X' => 10, 'L' => 50, 'C' => 100, 'D' => 500, 'M' => 1000);
+        $total = 0;
+        $n = strlen($rom);
+        for ($i = 0; $i < $n; $i++) {
+            $v = $map[$rom[$i]];
+            $next = ($i + 1 < $n) ? $map[$rom[$i + 1]] : 0;
+            $total += ($v < $next) ? -$v : $v;
+        }
+        if ($total > 0) return $total;
+    }
+    return null;
+}
+
 function loadImgJson() {
     // 默认值（文件缺失/解析失败时用）
     $cfg = [
@@ -126,14 +203,14 @@ function loadImgJson() {
     $cfg['baseurl'] = $pickApi('baseurl');
     $cfg['key'] = $pickApi('key');
 
-    // 玩家皮肤上限（顶层键）：配置文件说了算。两种写法都认：
-    //   数字/数字字符串          "玩家皮肤上限": 5
-    //   带备注的对象             "玩家皮肤上限": {"max": 5, "备注": [...]}
-    // 留空/非数字/<=0 时用默认值。
+    // 玩家皮肤上限（顶层键）：配置文件说了算，数字支持阿拉伯/英文/中文大小写/罗马写法。
+    //   两种结构都认： "玩家皮肤上限": 5  或  "玩家皮肤上限": {"max": "五", "备注": [...]}
+    // 留空/解析不出/<=0 时用默认值。
     $skinMaxRaw = isset($j['玩家皮肤上限']) ? $j['玩家皮肤上限'] : null;
     if (is_array($skinMaxRaw)) $skinMaxRaw = isset($skinMaxRaw['max']) ? $skinMaxRaw['max'] : null;
-    if (is_numeric($skinMaxRaw) && (int)$skinMaxRaw > 0) {
-        $cfg['skin_max'] = (int)$skinMaxRaw;
+    $skinMaxNum = imgParseLooseNumber($skinMaxRaw);
+    if ($skinMaxNum !== null && $skinMaxNum > 0) {
+        $cfg['skin_max'] = $skinMaxNum;
     }
 
     // ★ 15m44y：server 段（顶层）—— 管理员后台回复同步 GitHub 时动态拼凑正文的两个变量。
