@@ -354,6 +354,67 @@ if ($currentVersion !== $BUILD_VERSION) {
         .ban-roll-item .breason { color: var(--dim); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .ban-roll-item .btime { color: var(--yellow); font-size: 11px; flex-shrink: 0; }
         .ban-roll-item .bperm { color: var(--red); font-size: 11px; flex-shrink: 0; }
+
+        /* ===== 我的皮肤：衣柜网格 + 详情 / 删除弹窗 ===== */
+        .skin-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+        .skin-count {
+            font-size: 12px; color: var(--dim); border: 1px solid var(--border);
+            border-radius: 20px; padding: 3px 10px; white-space: nowrap;
+        }
+        .skin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 14px; }
+        .skin-tile {
+            position: relative; aspect-ratio: 1 / 1; border: 1px solid var(--border);
+            border-radius: 12px; overflow: hidden; background: rgba(88,166,255,0.04);
+            cursor: pointer; transition: transform 0.18s, border-color 0.18s, box-shadow 0.18s;
+        }
+        .skin-tile:hover { transform: translateY(-2px); border-color: var(--accent); box-shadow: 0 8px 22px rgba(0,0,0,0.35); }
+        .skin-tile .skin-img {
+            width: 100%; height: 100%; object-fit: contain; padding: 16px; image-rendering: pixelated;
+            background: repeating-conic-gradient(rgba(128,128,128,0.12) 0% 25%, transparent 0% 50%) 50% / 18px 18px;
+        }
+        .skin-tile .skin-meta {
+            position: absolute; left: 0; right: 0; bottom: 0; padding: 16px 8px 6px;
+            font-size: 11px; color: #fff; text-align: center; opacity: 0; transition: opacity 0.18s;
+            background: linear-gradient(transparent, rgba(0,0,0,0.65));
+        }
+        .skin-tile:hover .skin-meta { opacity: 1; }
+        .skin-tile-add {
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            gap: 8px; border-style: dashed; background: transparent; color: var(--dim);
+        }
+        .skin-tile-add:hover { background: rgba(88,166,255,0.06); color: var(--accent); }
+        .skin-tile-add .plus { font-size: 36px; line-height: 1; font-weight: 300; }
+        .skin-tile-add .cap { font-size: 13px; }
+        .skin-empty {
+            grid-column: 1 / -1; text-align: center; padding: 26px; font-size: 13px;
+            color: var(--dim); border: 1px dashed var(--border); border-radius: 12px;
+        }
+        .skin-detail { display: flex; gap: 20px; flex-wrap: wrap; }
+        .modal.skin-modal { width: 560px; }
+        @media (max-width: 768px) { .modal.skin-modal { width: 420px; } }
+        .skin-detail .preview {
+            width: 148px; height: 148px; flex-shrink: 0; image-rendering: pixelated;
+            border: 1px solid var(--border); border-radius: 12px; padding: 10px;
+            background: repeating-conic-gradient(rgba(128,128,128,0.12) 0% 25%, transparent 0% 50%) 50% / 18px 18px;
+        }
+        .skin-detail .info { flex: 1; min-width: 220px; }
+        .skin-kv { font-size: 12px; color: var(--dim); line-height: 1.9; }
+        .skin-kv b { color: var(--text); font-weight: 600; }
+        .skin-url-row { display: flex; gap: 8px; margin-top: 12px; }
+        .skin-url-row input {
+            flex: 1; width: auto; min-width: 0; padding: 8px 10px; border: 1px solid var(--border);
+            border-radius: 8px; background: var(--bg); color: var(--text); font-size: 12px; outline: none;
+        }
+        .skin-danger-tip {
+            background: rgba(248,81,73,0.08); border: 1px solid rgba(248,81,73,0.35);
+            color: var(--red); border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.7;
+            word-break: break-all;
+        }
+        .skin-modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; flex-wrap: wrap; }
+        @media (max-width: 768px) {
+            .skin-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+            .skin-detail .preview { width: 112px; height: 112px; }
+        }
     </style>
 </head>
 <body>
@@ -1283,7 +1344,12 @@ if ($currentVersion !== $BUILD_VERSION) {
     // ==================== 我的皮肤（api/skin.php） ====================
     // 每张皮肤一个独立 UUID，对外地址固定为 api/skin.php?file=UUID。
     // 真正存储由 PHP 按 img.json 决定（GitHub 图片仓 / 图床），玩家只拿本站地址。
+    // 交互参考 LittleSkin 衣柜：网格缩略图 + 加号占位框；点开某张皮肤 → 详情弹窗（含地址一键复制）
+    // → 删除皮肤 → 二次确认 → 服务端删文件并向上游图片仓推送一次删除提交。
     let _skinUrls = {};
+    let _skinList = [];
+    let _pendingSkinFile = null;
+    const SKIN_SOURCE_LABEL = { github: 'GitHub 图片仓', easyimages: '图床', local: '本地' };
 
     async function renderSkin(el) {
         if (!TOKEN || !currentPlayer) {
@@ -1303,62 +1369,156 @@ if ($currentVersion !== $BUILD_VERSION) {
             el.innerHTML = `<div class="card" style="text-align:center;padding:40px;color:var(--red)">加载失败：${escapeHtml(e.message)}</div>`;
             return;
         }
-        _skinUrls = {};
         const skins = d.skins || [];
+        const max = d.max || 10;
+        _skinList = skins;
+        _skinUrls = {};
         skins.forEach(s => { _skinUrls[s.uuid] = s.url; });
-        const sourceLabel = s => s.source === 'github' ? 'GitHub 图片仓' : (s.source === 'easyimages' ? '图床' : '本地');
-        const listHtml = skins.length ? skins.map(s => `
-            <div class="card" style="display:flex;gap:16px;align-items:center;padding:14px">
-                <img src="${s.url}" alt="skin" style="width:88px;height:88px;object-fit:contain;image-rendering:pixelated;background:repeating-conic-gradient(rgba(128,128,128,0.15) 0% 25%, transparent 0% 50%) 50%/16px 16px;border:1px solid var(--border);border-radius:10px">
-                <div style="flex:1;min-width:0">
-                    <div style="font-size:12px;color:var(--dim);margin-bottom:6px">
-                        ${s.width}×${s.height} · ${(s.file_size / 1024).toFixed(1)} KB · ${sourceLabel(s)} · ${new Date(s.created_at * 1000).toLocaleString()}
-                    </div>
-                    <input readonly value="${escapeHtml(s.url)}" onclick="this.select()" style="width:100%;box-sizing:border-box;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);font-size:12px;outline:none">
-                </div>
-                <div style="display:flex;flex-direction:column;gap:8px">
-                    <button class="btn btn-primary" style="font-size:12px;padding:5px 10px" onclick="skinCopy('${s.uuid}')">复制</button>
-                    <button class="btn btn-dim" style="font-size:12px;padding:5px 10px" onclick="skinDelete('${s.uuid}')">删除</button>
-                </div>
-            </div>`).join('') : `<div class="card" style="text-align:center;padding:32px;color:var(--dim)">还没有托管皮肤，上传一张试试</div>`;
+
+        const tiles = skins.map(s => `
+            <div class="skin-tile" onclick="skinOpenDetail('${s.uuid}')" title="点击查看 / 删除">
+                <img class="skin-img" src="${escapeHtml(s.url)}" alt="skin" loading="lazy">
+                <div class="skin-meta">${s.width}×${s.height} · ${(s.file_size / 1024).toFixed(1)} KB</div>
+            </div>`).join('');
+        const canAdd = skins.length < max;
+        const addTile = canAdd ? `
+            <div class="skin-tile skin-tile-add" id="skinAddTile" onclick="skinTriggerUpload()">
+                <div class="plus">+</div>
+                <div class="cap">托管新皮肤</div>
+            </div>` : '';
+        const emptyHint = skins.length ? '' : `
+            <div class="skin-empty">衣柜还是空的：支持 64×32、64×64 及高清倍数 PNG，点上面的 + 上传第一张。</div>`;
 
         el.innerHTML = `
             <div class="card">
-                <h3 style="margin-top:0">🎨 我的皮肤</h3>
-                <div style="font-size:13px;color:var(--dim);margin-bottom:12px">
-                    把皮肤托管到服务器，拿到固定地址（可用于游戏内换肤/分享）。支持 64×32、64×64 及高清倍数 PNG，已托管 ${d.count || 0}/${d.max || 10} 张。
+                <div class="skin-head">
+                    <div>
+                        <h3 style="margin:0 0 6px">🎨 我的皮肤</h3>
+                        <div style="font-size:13px;color:var(--dim)">把皮肤托管到服务器，拿到固定地址（可用于游戏内换肤 / 分享）。</div>
+                    </div>
+                    <div class="skin-count">已托管 ${d.count || skins.length}/${max} 张</div>
                 </div>
-                <input type="file" id="skinFileInput" accept="image/png,.png" onchange="skinPickFile(this)" style="font-size:13px;color:var(--fg)">
-                <div id="skinPickPreview" style="margin-top:10px"></div>
-                <button class="btn btn-primary" id="skinUploadBtn" onclick="skinUpload()" style="margin-top:10px">上传托管</button>
-                <div id="skinUploadTip" style="font-size:12px;color:var(--dim);margin-top:6px"></div>
+                <div class="skin-grid" style="margin-top:16px">${tiles}${addTile}${emptyHint}</div>
+                <input type="file" id="skinFileInput" accept="image/png,.png" style="display:none" onchange="skinPickFile(this)">
+            </div>`;
+    }
+
+    // ---- 弹窗：详情 / 删除二次确认 / 上传预览共用一层遮罩 ----
+    function skinModal(html) {
+        let ov = document.getElementById('skinModalOverlay');
+        if (!ov) {
+            ov = document.createElement('div');
+            ov.id = 'skinModalOverlay';
+            ov.className = 'modal-overlay';
+            ov.addEventListener('click', e => { if (e.target === ov) skinCloseModal(); });
+            document.body.appendChild(ov);
+        }
+        ov.innerHTML = `<div class="modal skin-modal" onclick="event.stopPropagation()">${html}</div>`;
+        ov.classList.add('show');
+    }
+
+    function skinCloseModal() {
+        const ov = document.getElementById('skinModalOverlay');
+        if (!ov) return;
+        ov.classList.remove('show');
+        ov.innerHTML = '';
+    }
+
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') skinCloseModal(); });
+
+    function skinOpenDetail(uuid) {
+        const s = _skinList.find(x => x.uuid === uuid);
+        if (!s) return;
+        skinModal(`
+            <h3>皮肤详情</h3>
+            <div class="skin-detail">
+                <img class="preview" src="${escapeHtml(s.url)}" alt="skin">
+                <div class="info">
+                    <div class="skin-kv">尺寸：<b>${s.width}×${s.height}</b></div>
+                    <div class="skin-kv">大小：<b>${(s.file_size / 1024).toFixed(1)} KB</b></div>
+                    <div class="skin-kv">存储：<b>${SKIN_SOURCE_LABEL[s.source] || '本地'}</b></div>
+                    <div class="skin-kv">托管时间：<b>${new Date(s.created_at * 1000).toLocaleString()}</b></div>
+                </div>
             </div>
-            ${listHtml}`;
+            <div class="skin-url-row">
+                <input readonly value="${escapeHtml(s.url)}" onclick="this.select()">
+                <button class="btn btn-primary" onclick="skinCopy('${s.uuid}')">复制</button>
+            </div>
+            <div class="skin-modal-actions">
+                <button class="btn btn-red" onclick="skinAskDelete('${s.uuid}')">删除皮肤</button>
+                <button class="btn btn-dim" onclick="skinCloseModal()">取消</button>
+            </div>`);
+    }
+
+    function skinAskDelete(uuid) {
+        const s = _skinList.find(x => x.uuid === uuid);
+        if (!s) return;
+        skinModal(`
+            <h3>删除皮肤？</h3>
+            <div class="skin-danger-tip">
+                将删除这张皮肤（${s.width}×${s.height}）的托管文件，并向上游图片仓推送一次删除提交。<br>
+                <b>删除后地址 ${escapeHtml(s.url)} 立即失效，无法恢复。</b>
+            </div>
+            <div class="skin-modal-actions">
+                <button class="btn btn-dim" onclick="skinOpenDetail('${uuid}')">取消</button>
+                <button class="btn btn-red" id="skinDeleteConfirmBtn" onclick="skinDoDelete('${uuid}')">确认删除</button>
+            </div>`);
+    }
+
+    async function skinDoDelete(uuid) {
+        const btn = document.getElementById('skinDeleteConfirmBtn');
+        if (btn) { btn.disabled = true; btn.textContent = '删除中...'; }
+        try {
+            const json = await apiPost('skin.php?action=delete', { uuid: uuid });
+            if (json.success) {
+                skinCloseModal();
+                showToast('皮肤已删除', 'success');
+                if (json.data && json.data.warning) showToast(json.data.warning, 'error');
+                renderSkin(document.getElementById('content'));
+            } else {
+                showToast(json.message || '删除失败', 'error');
+                if (btn) { btn.disabled = false; btn.textContent = '确认删除'; }
+            }
+        } catch (e) {
+            showToast('删除失败：' + e.message, 'error');
+            if (btn) { btn.disabled = false; btn.textContent = '确认删除'; }
+        }
+    }
+
+    // ---- 上传：占位框拉起文件选择 → 预览弹窗 → 上传 ----
+    function skinTriggerUpload() {
+        const inp = document.getElementById('skinFileInput');
+        if (inp) inp.click();
     }
 
     function skinPickFile(input) {
-        const box = document.getElementById('skinPickPreview');
-        if (!box) return;
         const f = input.files && input.files[0];
-        if (!f) { box.innerHTML = ''; return; }
-        if (!/\.png$/i.test(f.name)) {
-            box.innerHTML = `<span style="color:var(--red);font-size:12px">只支持 PNG 文件</span>`;
-            return;
-        }
+        input.value = '';   // 清空，允许再次选择同一个文件
+        if (!f) return;
+        if (!/\.png$/i.test(f.name)) { showToast('皮肤必须是 PNG 文件', 'error'); return; }
+        _pendingSkinFile = f;
         const url = URL.createObjectURL(f);
-        box.innerHTML = `<img src="${url}" style="width:88px;height:88px;object-fit:contain;image-rendering:pixelated;border:1px solid var(--border);border-radius:10px;vertical-align:middle">
-            <span style="font-size:12px;color:var(--dim);margin-left:8px">${escapeHtml(f.name)} · ${(f.size / 1024).toFixed(1)} KB</span>`;
+        skinModal(`
+            <h3>托管新皮肤</h3>
+            <div class="skin-detail">
+                <img class="preview" src="${url}" alt="preview">
+                <div class="info">
+                    <div class="skin-kv">文件：<b>${escapeHtml(f.name)}</b></div>
+                    <div class="skin-kv">大小：<b>${(f.size / 1024).toFixed(1)} KB</b></div>
+                    <div class="skin-kv" style="margin-top:8px">要求：PNG，64×32 / 64×64 或它们的整数倍（宽为 64 的倍数，高为 32 的倍数）。</div>
+                </div>
+            </div>
+            <div class="skin-modal-actions">
+                <button class="btn btn-dim" onclick="skinCloseModal()">取消</button>
+                <button class="btn btn-primary" id="skinDoUploadBtn" onclick="skinUpload()">上传托管</button>
+            </div>`);
     }
 
     async function skinUpload() {
-        const inp = document.getElementById('skinFileInput');
-        const tip = document.getElementById('skinUploadTip');
-        const btn = document.getElementById('skinUploadBtn');
-        const f = inp && inp.files && inp.files[0];
+        const f = _pendingSkinFile;
         if (!f) { showToast('请先选择 PNG 皮肤文件', 'error'); return; }
-        if (!/\.png$/i.test(f.name)) { showToast('皮肤必须是 PNG 文件', 'error'); return; }
+        const btn = document.getElementById('skinDoUploadBtn');
         if (btn) { btn.disabled = true; btn.textContent = '上传中...'; }
-        if (tip) tip.textContent = '正在上传并托管，请稍候...';
         try {
             const fd = new FormData();
             fd.append('web_token', TOKEN);
@@ -1366,15 +1526,16 @@ if ($currentVersion !== $BUILD_VERSION) {
             const res = await fetch('api/skin.php?action=upload', { method: 'POST', body: fd });
             const json = await res.json();
             if (json.success) {
+                _pendingSkinFile = null;
+                skinCloseModal();
                 showToast('皮肤托管成功', 'success');
                 renderSkin(document.getElementById('content'));
                 return;
             }
-            if (tip) tip.textContent = json.message || '上传失败';
             showToast(json.message || '上传失败', 'error');
+            if (btn) { btn.disabled = false; btn.textContent = '上传托管'; }
         } catch (e) {
-            if (tip) tip.textContent = '上传失败：' + e.message;
-        } finally {
+            showToast('上传失败：' + e.message, 'error');
             if (btn) { btn.disabled = false; btn.textContent = '上传托管'; }
         }
     }
@@ -1394,22 +1555,6 @@ if ($currentVersion !== $BUILD_VERSION) {
             try { document.execCommand('copy'); showToast('地址已复制', 'success'); }
             catch (e2) { showToast('复制失败，请手动选择地址', 'error'); }
             document.body.removeChild(ta);
-        }
-    }
-
-    async function skinDelete(uuid) {
-        if (!(await showConfirm('确定删除这张皮肤吗？\n删除后该地址将不可用。'))) return;
-        try {
-            const json = await apiPost('skin.php?action=delete', { uuid: uuid });
-            if (json.success) {
-                showToast('皮肤已删除', 'success');
-                if (json.data && json.data.warning) showToast(json.data.warning, 'error');
-                renderSkin(document.getElementById('content'));
-            } else {
-                showToast(json.message || '删除失败', 'error');
-            }
-        } catch (e) {
-            showToast('删除失败：' + e.message, 'error');
         }
     }
 

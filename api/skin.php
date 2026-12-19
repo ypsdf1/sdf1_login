@@ -15,6 +15,7 @@
  *   info    GET/POST: web_token                      列出该玩家所有已托管皮肤
  *   delete  POST: web_token + uuid                   删除指定皮肤（本地 + 尽力删上游）
  *   file    GET: file=UUID                          公开取图（本地副本在就直出，否则 302 上游）
+ *   lookup  POST: secret + player [+ sources]       插件代查：先看后台托管，没有再代查 Mojang/BlessingSkin
  */
 
 while (ob_get_level() > 0) { @ob_end_clean(); }
@@ -227,7 +228,9 @@ function skinDeleteUpstream($row) {
     }
 }
 
-/** 输出皮肤：本地副本在就直出字节，否则 302 到上游 */
+/**
+ * 输出皮肤：本地副本在就直出字节，否则 302 到上游
+ */
 function skinServe($row) {
     $localPath = (string)$row['local_path'];
     $abs = $localPath !== '' ? SKIN_DIR . '/' . $localPath : '';
@@ -263,6 +266,131 @@ function skinServe($row) {
     exit;
 }
 
+/* ============================ 插件代查（服务端专用） ============================ */
+
+/** 插件 → 后台的共享密钥（config.php 的 SECRET_KEY，与 land_api / credit 等一致） */
+function skinSecretOk() {
+    $secret = (string)getParam('secret', '');
+    if ($secret === '') return false;
+    if (!defined('SECRET_KEY') || (string)SECRET_KEY === '') return false;
+    return hash_equals((string)SECRET_KEY, $secret);
+}
+
+/**
+ * 极简 JSON 请求：非 200 时把状态码和响应片段写进 PHP 错误日志（与 Java 端控台日志对应）。
+ * 无论成功失败都返回解析后的数组或 null，由调用方判断。
+ */
+function skinHttpJson($method, $url, $body = null, $timeout = 6) {
+    if (!function_exists('curl_init')) {
+        error_log('[skin] 服务器缺少 curl 扩展，无法代查 ' . $url);
+        return null;
+    }
+    $ch = curl_init();
+    $headers = array('Accept: application/json', 'User-Agent: Sdf1-Web/skin-lookup');
+    curl_setopt($ch, CURLOPT_URL, $url);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 4);
+    curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
+    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+    curl_setopt($ch, CURLOPT_MAXREDIRS, 3);
+    // 默认严格校验证书；本地联调（代理自签证书）可用环境变量 SKIN_LOOKUP_INSECURE=1 临时放开
+    $verify = getenv('SKIN_LOOKUP_INSECURE') !== '1';
+    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, $verify);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, $verify ? 2 : 0);
+    // 与项目其它 curl 一致：强制 HTTP/1.1，避开 Cloudflare 边缘的 h2 兼容问题
+    curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+    if (strtoupper((string)$method) === 'POST') {
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, $body === null ? '' : $body);
+        $headers[] = 'Content-Type: application/json';
+    }
+    curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+    $raw = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $err = (string)curl_error($ch);
+    curl_close($ch);
+    if ($raw === false || $code === 0) {
+        error_log('[skin] 请求失败 ' . $url . ' | ' . $err);
+        return null;
+    }
+    $json = json_decode((string)$raw, true);
+    if ($code < 200 || $code >= 300) {
+        $snippet = preg_replace('/\s+/', ' ', (string)$raw);
+        if (strlen($snippet) > 300) $snippet = substr($snippet, 0, 300) . '…';
+        error_log('[skin] HTTP ' . $code . ' ' . $method . ' ' . $url . ' | 响应: ' . $snippet);
+    }
+    return is_array($json) ? $json : null;
+}
+
+/** 从 profile JSON 取 textures 属性（value + signature） */
+function skinTexturesFromProfile($prof, $source) {
+    if (!is_array($prof) || empty($prof['properties']) || !is_array($prof['properties'])) return null;
+    foreach ($prof['properties'] as $prop) {
+        if (!is_array($prop) || (string)($prop['name'] ?? '') !== 'textures') continue;
+        $value = (string)($prop['value'] ?? '');
+        if ($value === '') continue;
+        return array(
+            'found'     => true,
+            'kind'      => 'proxy',
+            'source'    => $source,
+            'name'      => (string)($prof['name'] ?? ''),
+            'id'        => (string)($prof['id'] ?? ''),
+            'value'     => $value,
+            'signature' => (string)($prop['signature'] ?? ''),
+        );
+    }
+    return null;
+}
+
+/** Mojang 官方：昵称 → UUID → 带签名的 textures */
+function skinLookupMojang($name) {
+    $u = skinHttpJson('GET', 'https://api.mojang.com/users/profiles/minecraft/' . rawurlencode($name));
+    if (!is_array($u) || empty($u['id'])) return null;
+    $prof = skinHttpJson('GET', 'https://sessionserver.mojang.com/session/minecraft/profile/'
+        . rawurlencode((string)$u['id']) . '?unsigned=false');
+    return skinTexturesFromProfile($prof, 'Mojang');
+}
+
+/** BlessingSkin 系（LittleSkin 等）：Yggdrasil 公开接口按昵称取档案 */
+function skinLookupYggdrasil($base, $name) {
+    $api = rtrim((string)$base, '/') . '/api/yggdrasil';
+    $arr = skinHttpJson('POST', $api . '/api/profiles/minecraft', json_encode(array($name)), 8);
+    $id = '';
+    if (is_array($arr) && isset($arr[0]['id'])) $id = (string)$arr[0]['id'];
+    if ($id === '') return null;
+    $prof = skinHttpJson('GET', $api . '/sessionserver/session/minecraft/profile/'
+        . rawurlencode($id) . '?unsigned=false');
+    $host = parse_url((string)$base, PHP_URL_HOST);
+    return skinTexturesFromProfile($prof, $host ? $host : (string)$base);
+}
+
+/**
+ * 插件用：先看后台托管，没有再代查外部皮肤源。
+ * $sources 每项是 "mojang" 或 BlessingSkin 站点根地址（与 skin.md 的皮肤源一致）。
+ */
+function skinServerLookup($player, $sources) {
+    $rows = skinRowsOfPlayer($player);
+    if ($rows) {
+        $row = $rows[0];
+        return array(
+            'found'     => true,
+            'kind'      => 'web',
+            'uuid'      => (string)$row['uuid'],
+            'url'       => skinPublicUrl($row['uuid']),
+            'width'     => (int)$row['width'],
+            'height'    => (int)$row['height'],
+            'file_size' => (int)$row['file_size'],
+        );
+    }
+    foreach ($sources as $src) {
+        $src = trim((string)$src);
+        if ($src === '') continue;
+        $hit = (strcasecmp($src, 'mojang') === 0) ? skinLookupMojang($player) : skinLookupYggdrasil($src, $player);
+        if ($hit) return $hit;
+    }
+    return array('found' => false);
+}
+
 // ============================ 动作分发 ============================
 
 $action = strtolower(trim((string)getParam('action', '')));
@@ -286,6 +414,16 @@ if ($action === 'file') {
         exit;
     }
     skinServe($row);
+}
+
+// -------- 插件代查（secret 鉴权，不面向玩家；进服 / /skin update 兜底） --------
+if ($action === 'lookup') {
+    if (!skinSecretOk()) error('invalid secret', 403);
+    $player = trim((string)getParam('player', ''));
+    if ($player === '') error('缺少 player 参数');
+    $sources = getParam('sources', array());
+    if (!is_array($sources)) $sources = explode(',', (string)$sources);
+    success(skinServerLookup($player, $sources));
 }
 
 // -------- 以下动作都要登录 --------
