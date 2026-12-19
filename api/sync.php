@@ -1498,7 +1498,11 @@ function alignmentCatConfig($cat) {
                 'hashcols' => array('player_name', 'type', 'amount', 'detail'),
                 'intcols' => array('amount'),
                 'pull' => 1,
-                'where' => "type IN ('recharge','pay_recharge')",
+                // ★ 2026-12-19：不再按 type 过滤。
+                //   旧 where 只认 recharge/pay_recharge，而 Java 的 web_tx_receipts 是全类型回执：
+                //   Java 有、PHP where 看不见的行 → 每轮都判 missing → 补推被类型白名单丢掉
+                //   → 永远 missing（实测 webtx 38 vs 35 卡死数分钟）。
+                //   对账集合必须与 Java 回执集合一致，多退少补才有意义。
             ),
         );
     }
@@ -2571,8 +2575,12 @@ function syncWebTxReceipts() {
             $detail = (string)($r['detail'] ?? '');
             $ctime  = (int)($r['created_at'] ?? $now);
 
-            // 铁律3：类型必须落在 webtx 对账 where 里，否则补了也白补（还会无限补推）
-            if ($id <= 0 || $player === '' || !in_array($type, array('recharge', 'pay_recharge'), true)) {
+            // ★ 2026-12-19：不再限制 type。
+            //   旧规则「类型必须落在 webtx 对账 where 里」治的是症状：只要 Java 回执表里有
+            //   recharge/pay_recharge 之外的行，补推就会被丢掉，而对账仍把它算成 missing，
+            //   结果是无限补推。现在 where 已放开（对账集合 = Java 回执集合），这里同步放开，
+            //   回执按原样入库（Java 回执本就是纯镜像，不触发加钱/发货）。
+            if ($id <= 0 || $player === '') {
                 $skipped++;
                 continue;
             }
