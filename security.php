@@ -90,27 +90,44 @@ if (!function_exists('sqlMySqlEntry')) {
     }
 }
 
+if (!function_exists('sqlMdPath')) {
+    /** sql.md 的实际路径（可用 define('SQL_MD_PATH', ...) 覆盖，测试用）。 */
+    function sqlMdPath() {
+        return defined('SQL_MD_PATH') ? SQL_MD_PATH : __DIR__ . '/sql.md';
+    }
+}
+
 if (!function_exists('sqlMdDbConfig')) {
     /**
      * 读 sql.md 配置模块的 json，返回运行配置（static 缓存，一次请求只读一次盘）。
      *
      * @return array {
      *   'mode' => 'db'|'mysql', 运行模式（已归一化）
+     *   'mode_raw' => string,   运行模式的原始文本（判断「留空」用）
      *   'dir'  => string,       db 模式的存储位置（未配置 = ''）
      *   'java' => array|null,   Java 专属 MySQL 连接参数（null = 该侧兜底 db）
      *   'web'  => array|null,   PHP 专属 MySQL 连接参数（null = 该侧兜底 db）
+     *   'guard' => bool,       安全保护：信息变更时是否启用 503 防护
+     *   'cleared' => bool,     模式留空且至少一侧 MySQL 账密不全 = 运维要放弃 MySQL 转 db
      *   'raw'  => array|null,   解析出的原始 json（install 页回显用）
      *   'ok'   => bool,         是否成功读到配置模块
      * }
      */
     function sqlMdDbConfig() {
         static $cfg = null;
-        if ($cfg !== null) return $cfg;
+        if ($cfg !== null) {
+            // 本请求内 sqlMdSetGuard() 刚改写过分区 → 以新值为准（static 缓存不失效）
+            if (isset($GLOBALS['SDF_SQLMD_GUARD_OVERRIDE'])) {
+                $cfg['guard'] = (bool)$GLOBALS['SDF_SQLMD_GUARD_OVERRIDE'];
+            }
+            return $cfg;
+        }
         $cfg = array(
-            'mode' => 'db', 'dir' => '', 'java' => null, 'web' => null, 'raw' => null, 'ok' => false,
+            'mode' => 'db', 'mode_raw' => '', 'dir' => '', 'java' => null, 'web' => null,
+            'guard' => true, 'cleared' => false, 'raw' => null, 'ok' => false,
         );
 
-        $path = defined('SQL_MD_PATH') ? SQL_MD_PATH : __DIR__ . '/sql.md';
+        $path = sqlMdPath();
         if (!is_file($path)) return $cfg;
         $md = @file_get_contents($path);
         if (!is_string($md) || $md === '') return $cfg;
@@ -140,8 +157,16 @@ if (!function_exists('sqlMdDbConfig')) {
         foreach ($arr as $el) {
             if (!is_array($el)) continue;
 
+            // 安全保护条目：{"安全保护": true}（兼容「安全防护」写法）
+            if (array_key_exists('安全保护', $el) || array_key_exists('安全防护', $el)) {
+                $v = array_key_exists('安全保护', $el) ? $el['安全保护'] : $el['安全防护'];
+                $cfg['guard'] = sqlBoolNorm($v, true);
+                continue;
+            }
+
             // 模式条目：{运行模式, 数据库存储位置}
             if (array_key_exists('运行模式', $el)) {
+                $cfg['mode_raw'] = trim((string)$el['运行模式']);
                 $cfg['mode'] = sqlModeNorm($el['运行模式']);
                 if (array_key_exists('数据库存储位置', $el)) {
                     $cfg['dir'] = trim((string)$el['数据库存储位置']);
@@ -165,7 +190,75 @@ if (!function_exists('sqlMdDbConfig')) {
             $conn = sqlMySqlEntry($el);   // 字段不全 → null → 该侧兜底 db
             if ($conn !== null && $cfg[$slot] === null) $cfg[$slot] = $conn;
         }
+        // 「模式留空 + 至少一侧 MySQL 账密不全」= 运维打算放弃 MySQL 转 db。
+        // 此时不再当作普通 db 运行，而是尽量先把旧 MySQL 数据迁过来（见 db_guard.php）。
+        $cfg['cleared'] = ($cfg['mode_raw'] === '' && $cfg['mode'] === 'db'
+            && ($cfg['java'] === null || $cfg['web'] === null));
         return $cfg;
+    }
+}
+
+if (!function_exists('sqlBoolNorm')) {
+    /** 配置里的布尔值归一化：true/1/是/开/on → true；false/0/否/关/off → false；其它取默认。 */
+    function sqlBoolNorm($v, $default = true) {
+        if (is_bool($v)) return $v;
+        if (is_int($v) || is_float($v)) return ((int)$v) !== 0;
+        $s = strtolower(trim((string)$v));
+        if (in_array($s, array('true', '1', 'yes', 'on', '是', '开', '开启', '启用'), true)) return true;
+        if (in_array($s, array('false', '0', 'no', 'off', '否', '关', '关闭', '停用'), true)) return false;
+        return (bool)$default;
+    }
+}
+
+if (!function_exists('sqlMdSetGuard')) {
+    /**
+     * 改写 sql.md 配置区的「安全保护」值（护栏检测到数据库身份/账密变更时自动置 false）。
+     * 只动这一个字段：其余文本、注释、表格、代码块原样保留；原子写（tmp + rename）。
+     * 字段不存在时插到配置数组的第一个元素位置。写成功后本请求内 sqlMdDbConfig() 立即读到新值。
+     * @return bool 是否成功（文件不可写 / 没有配置块 → false）
+     */
+    function sqlMdSetGuard($v) {
+        $want = $v ? 'true' : 'false';
+        $GLOBALS['SDF_SQLMD_GUARD_OVERRIDE'] = (bool)$v;   // 本请求立即生效
+        $path = sqlMdPath();
+        if (!is_file($path) || !is_writable($path)) return false;
+        $md = @file_get_contents($path);
+        if (!is_string($md) || $md === '') return false;
+
+        // 只在配置区那个代码块里动手：说明表格/FAQ 里同名文字不受影响
+        $start = 0; $len = strlen($md);
+        $fence = strpos($md, '配置区开始');
+        if ($fence !== false) {
+            $fencePos = strrpos(substr($md, 0, $fence), '```');
+            $close = strpos($md, '```', $fence);
+            if ($fencePos !== false && $close !== false) { $start = $fencePos; $len = $close + 3 - $start; }
+        }
+        $block = substr($md, $start, $len);
+
+        $pat = '/(安全保护|安全防护)(["\']?\s*:\s*)([^,}\r\n]+)/u';
+        if (preg_match($pat, $block)) {
+            $block = preg_replace($pat, '${1}${2}' . $want, $block, 1);
+            $new = substr($md, 0, $start) . $block . substr($md, $start + $len);
+        } else {
+            // 没有该字段：插入到配置数组的第一个元素位置
+            $open = false;
+            if ($fence !== false) {
+                $open = strpos($md, '[', $start);
+            }
+            if ($open === false && preg_match('/```(?:json|JSON)?\s*\[/s', $md, $m, PREG_OFFSET_CAPTURE)) {
+                $open = $m[0][1] + strlen($m[0][0]) - 1;
+            }
+            if ($open === false) return false;
+            $ins = "\n  {\n    \"安全保护\": " . $want . "\n  },";
+            $new = substr($md, 0, $open + 1) . $ins . substr($md, $open + 1);
+        }
+        if ($new === $md) return true;
+
+        $tmp = $path . '.' . getmypid() . '.tmp';
+        if (@file_put_contents($tmp, $new, LOCK_EX) === false) return false;
+        @chmod($tmp, fileperms($path) & 0777);
+        if (!@rename($tmp, $path)) { @unlink($tmp); return false; }
+        return true;
     }
 }
 

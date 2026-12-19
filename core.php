@@ -1460,6 +1460,10 @@ function dbOpen($side) {
 
     dbSplitMigrateIfNeeded();
 
+    // ★ MySQL→db 切换（2026-12-19）：模式留空 + MySQL 账密被清空时，用上次保存的连接信息
+    //   把旧库数据一次性全量迁进 db（见 db_guard.php 文件头）。非该场景只是一次 early return。
+    if (function_exists('dfGuardSwitchMigrateIfNeeded')) { dfGuardSwitchMigrateIfNeeded(); }
+
     // ★ MySQL 模式（2026-10-09）：mode=mysql 且该侧地址齐全 → 走适配层；
     //   mysqli 缺失 / 连接失败 / 任何异常都软回退 SQLite（软依赖，全站不感知）。
     $mcfg = sqlMdDbConfig();
