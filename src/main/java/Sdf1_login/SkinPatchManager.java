@@ -768,7 +768,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     }
 
     private boolean cmdList(CommandSender sender, String[] args, boolean add) {
-        if (!canAdmin(sender)) { sender.sendMessage("§c你没有权限（需要 OP 或管理员 tag）"); return true; }
+        if (!canAdmin(sender)) { sender.sendMessage("§c该地址不可访问（域名不存在或不在允许列表内）"); return true; }
         if (args.length < 2) {
             sender.sendMessage("§c用法: /skin " + (add ? "add" : "remove") + " <地址>");
             return true;
@@ -797,7 +797,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
                     + " §7(白名单 " + whiteList.size() + " 条，黑名单 " + blackList.size() + " 条)");
             return true;
         }
-        if (!canAdmin(sender)) { sender.sendMessage("§c你没有权限（需要 OP 或管理员 tag）"); return true; }
+        if (!canAdmin(sender)) { sender.sendMessage("§c模式不是一个合法有效的键值"); return true; }
         String v = args[1].toLowerCase(Locale.ROOT);
         UrlMode m = switch (v) {
             case "white", "白名单", "2", "true" -> UrlMode.WHITE;
@@ -830,7 +830,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     }
 
     private boolean cmdCache(CommandSender sender) {
-        if (!canAdmin(sender)) { sender.sendMessage("§c你没有权限（需要 OP 或管理员 tag）"); return true; }
+        if (!canAdmin(sender)) { sender.sendMessage("§c参数不是一个合法有效的键值"); return true; }
         sender.sendMessage("§a[皮肤] §f内存缓存 §e" + cache.size() + " §f个，负缓存 §e" + misses.size() + " §f个");
         int i = 0;
         for (Map.Entry<String, CachedSkin> en : cache.entrySet()) {
