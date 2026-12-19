@@ -81,6 +81,8 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     private static final int MINESKIN_TIMEOUT_S = 20;
     /** 允许下载的皮肤图片上限（2 MB；普通皮肤只有几 KB） */
     private static final int MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+    /** 后台代查超时（秒）：PHP 可能串行试多个皮肤源，比普通请求给得长 */
+    private static final int WEB_LOOKUP_TIMEOUT_S = 15;
 
     private final Main plugin;
     /** 调 Mojang / MineSkin 等可信接口：正常校验证书 */
@@ -312,29 +314,112 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
 
         List<SkinSource> srcs = sources;
         if (srcs.isEmpty()) {
-            inFlight.remove(key);
-            if (notify) p.sendMessage("§c[皮肤] 没有配置皮肤源（皮肤源 一行为空）");
+            if (notify) p.sendMessage("§7[皮肤] 没有配置皮肤源，正在向后台确认…");
+            webLookup(p, name, notify, key, srcs);
             return;
         }
         plugin.getLogger().info("[皮肤] " + name + " 开始并发查询: " + labels(srcs));
         race(srcs, name).whenComplete((skin, t) -> Bukkit.getScheduler().runTask(plugin, () -> {
-            inFlight.remove(key);
-            if (skin == null) {
-                if (misses.size() > MISS_MAX) misses.clear();
-                misses.put(key, System.currentTimeMillis());
-                plugin.getLogger().info("[皮肤] " + name + " 各皮肤源均无结果");
-                if (notify) p.sendMessage("§c[皮肤] 各皮肤源都没有查到你的皮肤（" + labels(srcs) + "）");
+            if (skin != null) {
+                finishHit(p, name, key, skin, notify);
                 return;
             }
-            misses.remove(key);
-            cache.put(key, skin);
-            evictIfNeeded();
-            if (p.isOnline()) {
-                apply(p, skin);
-                plugin.getLogger().info("[皮肤] " + name + " ← " + skin.source() + " 已应用");
-                if (notify) p.sendMessage("§a[皮肤] 已更新: §e" + skin.source());
-            }
+            // 皮肤源没结果：交给后台兜底（先看托管皮肤，没有就由 PHP 代查）
+            webLookup(p, name, notify, key, srcs);
         }));
+    }
+
+    /**
+     * 后台兜底：POST api/skin.php?action=lookup（secret 鉴权）。
+     * PHP 先查该玩家在后台托管的皮肤，没有则代为查询外部皮肤源，
+     * 把结果（托管地址 / 签名后的 textures）回传给 Java。
+     */
+    private void webLookup(Player p, String name, boolean notify, String key, List<SkinSource> srcs) {
+        String wb = webBase();
+        String secret = plugin.webManager == null ? null : plugin.webManager.getSecretKey();
+        if (wb == null || secret == null || secret.isBlank()) {
+            finishMiss(p, name, notify, key, srcs);
+            return;
+        }
+        JsonObject body = new JsonObject();
+        body.addProperty("player", name);
+        JsonArray arr = new JsonArray();
+        for (SkinSource s : srcs) arr.add(s.baseUrl() == null ? "mojang" : s.baseUrl());
+        body.add("sources", arr);
+        String url = trimSlash(wb) + "/api/skin.php?action=lookup&secret=" + enc(secret);
+        plugin.getLogger().info("[皮肤] " + name + " 皮肤源无结果，转后台代查");
+        if (notify) p.sendMessage("§7[皮肤] 皮肤源没查到，正在向后台确认…");
+        request("POST", url, body.toString(), WEB_LOOKUP_TIMEOUT_S).whenComplete((res, t) ->
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    JsonObject data = null;
+                    if (res != null && res.isJsonObject()) {
+                        JsonElement d = res.getAsJsonObject().get("data");
+                        if (d != null && d.isJsonObject()) data = d.getAsJsonObject();
+                    }
+                    boolean found = data != null && data.has("found")
+                            && !data.get("found").isJsonNull() && data.get("found").getAsBoolean();
+                    if (!found) {
+                        finishMiss(p, name, notify, key, srcs);
+                        return;
+                    }
+                    if ("web".equals(optString(data, "kind"))) {
+                        applyWebHostedSkin(p, name, notify, key, srcs, optString(data, "url"));
+                        return;
+                    }
+                    String value = optString(data, "value");
+                    if (value == null || value.isBlank()) {
+                        finishMiss(p, name, notify, key, srcs);
+                        return;
+                    }
+                    String source = optString(data, "source");
+                    CachedSkin skin = new CachedSkin(value, optString(data, "signature"),
+                            "后台代查(" + (source == null || source.isBlank() ? "?" : source) + ")",
+                            System.currentTimeMillis());
+                    finishHit(p, name, key, skin, notify);
+                }));
+    }
+
+    /** 后台托管的皮肤是 PNG：下载后交 MineSkin 换签名，再应用 */
+    private void applyWebHostedSkin(Player p, String name, boolean notify, String key,
+                                    List<SkinSource> srcs, String skinUrl) {
+        if (skinUrl == null || skinUrl.isBlank()) {
+            finishMiss(p, name, notify, key, srcs);
+            return;
+        }
+        plugin.getLogger().info("[皮肤] " + name + " 使用后台托管皮肤: " + skinUrl);
+        fetchMineSkin(skinUrl, name).whenComplete((r, t) ->
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (r == null || r.skin() == null) {
+                        String why = (r == null || r.error() == null) ? "网络错误或服务不可用" : r.error();
+                        plugin.getLogger().warning("[皮肤] 后台皮肤转换失败 " + name + ": " + why);
+                        finishMiss(p, name, notify, key, srcs);
+                        return;
+                    }
+                    finishHit(p, name, key, new CachedSkin(r.skin().value(), r.skin().signature(),
+                            "后台托管", System.currentTimeMillis()), notify);
+                }));
+    }
+
+    /** 一次查询成功：清负缓存、写缓存、在线就应用 */
+    private void finishHit(Player p, String name, String key, CachedSkin skin, boolean notify) {
+        inFlight.remove(key);
+        misses.remove(key);
+        cache.put(key, skin);
+        evictIfNeeded();
+        if (p.isOnline()) {
+            apply(p, skin);
+            plugin.getLogger().info("[皮肤] " + name + " ← " + skin.source() + " 已应用");
+            if (notify) p.sendMessage("§a[皮肤] 已更新: §e" + skin.source());
+        }
+    }
+
+    /** 一次查询彻底失败：写负缓存并提示 */
+    private void finishMiss(Player p, String name, boolean notify, String key, List<SkinSource> srcs) {
+        inFlight.remove(key);
+        if (misses.size() > MISS_MAX) misses.clear();
+        misses.put(key, System.currentTimeMillis());
+        plugin.getLogger().info("[皮肤] " + name + " 皮肤源与后台均无结果");
+        if (notify) p.sendMessage("§c[皮肤] 各皮肤源都没有查到你的皮肤（" + labels(srcs) + "），后台也没有");
     }
 
     /** 缓存上限保护：超过 5000 条时按缓存时间淘汰最旧的，保留最近 4000 条 */
@@ -472,10 +557,15 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     }
 
     private CompletableFuture<JsonElement> request(String method, String url, String body) {
+        return request(method, url, body, HTTP_TIMEOUT_S);
+    }
+
+    /** 发 JSON 请求：非 200 一律把状态码、地址（密钥打码）和原始响应片段打到控制台 */
+    private CompletableFuture<JsonElement> request(String method, String url, String body, int timeoutS) {
         HttpRequest req;
         try {
             HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofSeconds(HTTP_TIMEOUT_S))
+                    .timeout(Duration.ofSeconds(timeoutS))
                     .header("User-Agent", userAgent())
                     .header("Accept", "application/json");
             if ("POST".equals(method)) {
@@ -486,18 +576,47 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
             }
             req = b.build();
         } catch (Exception e) {
+            plugin.getLogger().warning("[皮肤] 请求构造失败 " + method + " " + safeUrl(url)
+                    + " → " + rootMessage(e));
             return CompletableFuture.completedFuture(null);
         }
         return http.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
                 .thenApply(resp -> {
-                    if (resp.statusCode() != 200) return null;
+                    if (resp.statusCode() != 200) {
+                        logHttp(method, url, resp.statusCode(), resp.body());
+                        return null;
+                    }
                     try {
                         return JsonParser.parseString(resp.body());
                     } catch (Exception e) {
+                        plugin.getLogger().warning("[皮肤] 响应不是合法 JSON " + method + " " + safeUrl(url)
+                                + " | 响应: " + snippet(resp.body()));
                         return null;
                     }
                 })
-                .exceptionally(t -> null);
+                .exceptionally(t -> {
+                    plugin.getLogger().warning("[皮肤] 请求异常 " + method + " " + safeUrl(url)
+                            + " → " + rootMessage(t));
+                    return null;
+                });
+    }
+
+    /** 日志用地址：secret/token/key 这类查询参数一律打码 */
+    private static String safeUrl(String url) {
+        if (url == null) return "";
+        return url.replaceAll("(?i)(secret|token|key)=([^&]*)", "$1=***");
+    }
+
+    /** 响应片段：压成一行并截断，避免刷屏 */
+    private static String snippet(String body) {
+        String s = body == null ? "" : body.replaceAll("\\s+", " ").trim();
+        return s.length() > 400 ? s.substring(0, 400) + "…" : s;
+    }
+
+    /** 非 200 统一日志：状态码 + 方法 + 地址 + 原始响应片段 */
+    private void logHttp(String method, String url, int status, String body) {
+        plugin.getLogger().warning("[皮肤] HTTP " + status + " " + method + " " + safeUrl(url)
+                + (body == null || body.isEmpty() ? "" : " | 响应: " + snippet(body)));
     }
 
     // ==================== 指令 ====================
@@ -513,6 +632,8 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
             case "get", "获取" -> { return cmdGet(sender, args); }
             case "add", "添加" -> { return cmdList(sender, args, true); }
             case "remove", "del", "删除" -> { return cmdList(sender, args, false); }
+            case "addblack", "加黑" -> { return cmdBlack(sender, args, true); }
+            case "removeblack", "delblack", "删黑", "去黑" -> { return cmdBlack(sender, args, false); }
             case "model", "模式" -> { return cmdModel(sender, args); }
             case "list", "列表" -> { return cmdShowList(sender); }
             case "cache", "缓存" -> { return cmdCache(sender); }
@@ -520,17 +641,26 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         }
     }
 
+    /** 帮助：按权限打印（OP / 插件管理员看全部，普通玩家只看能用的） */
     private void help(CommandSender s, String label) {
+        boolean admin = canAdmin(s);
         s.sendMessage("§a§l万用皮肤补丁 §7(" + label + ")");
         s.sendMessage("§e/" + label + " §7- 查看帮助");
         s.sendMessage("§e/" + label + " url <图片直链> §7- 用链接设置自己的皮肤");
         s.sendMessage("§e/" + label + " ol <玩家名> §7- 用正版玩家的皮肤");
         s.sendMessage("§e/" + label + " update §7- 清缓存并重新查询");
         s.sendMessage("§e/" + label + " get [玩家] §7- 查看皮肤缓存");
-        s.sendMessage("§e/" + label + " add <地址> §7- 加白/加黑一个地址 §8(管理员)");
-        s.sendMessage("§e/" + label + " remove <地址> §7- 删除一个地址 §8(管理员)");
-        s.sendMessage("§e/" + label + " model [white|black|free|off] §7- 查看/切换 URL 模式 §8(管理员)");
         s.sendMessage("§e/" + label + " list §7- 列出当前白/黑名单全部地址");
+        if (admin) {
+            s.sendMessage("§e/" + label + " add <地址> §7- 加白/加黑一个地址 §8(管理员)");
+            s.sendMessage("§e/" + label + " remove <地址> §7- 删除一个地址 §8(管理员)");
+            s.sendMessage("§e/" + label + " addblack <地址> §7- 加入黑名单 §8(管理员)");
+            s.sendMessage("§e/" + label + " removeblack <地址> §7- 移出黑名单 §8(管理员)");
+            s.sendMessage("§e/" + label + " model [white|black|free|off] §7- 查看/切换 URL 模式 §8(管理员)");
+            s.sendMessage("§e/" + label + " cache §7- 查看内存缓存 §8(管理员)");
+        } else {
+            s.sendMessage("§8更多管理指令需要 OP 或插件管理员权限");
+        }
         s.sendMessage("§7当前模式: §f" + modeName() + " §7，皮肤源: §f" + labels(sources)
                 + " §7，缓存 §f" + cache.size() + " §7个");
     }
@@ -636,7 +766,10 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
             return CompletableFuture.completedFuture(new ImageData(null, "地址格式不正确"));
         }
         return imageHttp.sendAsync(req, HttpResponse.BodyHandlers.ofByteArray()).thenApply(resp -> {
-            if (resp.statusCode() != 200) return new ImageData(null, "图片地址返回 HTTP " + resp.statusCode());
+            if (resp.statusCode() != 200) {
+                logHttp("GET-IMG", url, resp.statusCode(), "");
+                return new ImageData(null, "图片地址返回 HTTP " + resp.statusCode());
+            }
             byte[] b = resp.body();
             if (b == null || b.length == 0) return new ImageData(null, "图片内容为空");
             if (b.length > MAX_IMAGE_BYTES) {
@@ -651,7 +784,11 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
                         + " 不是皮肤尺寸（需 64x32/64x64 或它们的整数倍）");
             }
             return new ImageData(b, null);
-        }).exceptionally(t -> new ImageData(null, "下载图片失败: " + rootMessage(t)));
+        }).exceptionally(t -> {
+            String msg = "下载图片失败: " + rootMessage(t);
+            plugin.getLogger().warning("[皮肤] " + msg + " " + safeUrl(url));
+            return new ImageData(null, msg);
+        });
     }
 
     /** 以 multipart/form-data 上传 PNG 给 MineSkin，换回签名后的 textures 属性 */
@@ -671,8 +808,17 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
             return CompletableFuture.completedFuture(new UrlResult(null, "请求构造失败"));
         }
         return http.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-                .thenApply(resp -> parseMineSkin(resp.body()))
-                .exceptionally(t -> new UrlResult(null, "连接 MineSkin 失败: " + rootMessage(t)));
+                .thenApply(resp -> {
+                    if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+                        logHttp("POST-MineSkin", MINESKIN_ENDPOINT, resp.statusCode(), resp.body());
+                    }
+                    return parseMineSkin(resp.body());
+                })
+                .exceptionally(t -> {
+                    String msg = "连接 MineSkin 失败: " + rootMessage(t);
+                    plugin.getLogger().warning("[皮肤] " + msg);
+                    return new UrlResult(null, msg);
+                });
     }
 
     /** 拼 multipart 请求体：variant/visibility/name 三个文本字段 + file 文件字段 */
@@ -791,6 +937,27 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         return true;
     }
 
+    /** 显式加黑 / 删黑：不受当前 URL 模式影响，直接改 url黑名单 一行 */
+    private boolean cmdBlack(CommandSender sender, String[] args, boolean add) {
+        if (!canAdmin(sender)) { sender.sendMessage("§c该地址不可访问（域名不存在或不在允许列表内）"); return true; }
+        if (args.length < 2) {
+            sender.sendMessage("§c用法: /skin " + (add ? "addblack" : "removeblack") + " <地址>");
+            return true;
+        }
+        String url = args[1];
+        List<String> black = new ArrayList<>(blackList);
+        if (add) {
+            if (!black.contains(url)) black.add(url);
+        } else {
+            black.remove(url);
+        }
+        boolean ok = writeConfigRows(Map.of("url黑名单", String.join("<br>", black)));
+        sender.sendMessage(ok
+                ? "§a[皮肤] §f黑名单已" + (add ? "添加" : "移除") + "并重载（当前 " + black.size() + " 条）"
+                : "§c写入配置失败，请检查 " + REL_PATH + " 是否可写");
+        return true;
+    }
+
     private boolean cmdModel(CommandSender sender, String[] args) {
         if (args.length < 2) {
             sender.sendMessage("§a[皮肤] §f当前 URL 模式: §e" + modeName()
@@ -847,7 +1014,11 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) {
-            return filter(List.of("url", "ol", "update", "get", "add", "remove", "model", "list", "cache"), args[0]);
+            List<String> base = new ArrayList<>(List.of("url", "ol", "update", "get", "list"));
+            if (canAdmin(sender)) {
+                base.addAll(List.of("add", "remove", "addblack", "removeblack", "model", "cache"));
+            }
+            return filter(base, args[0]);
         }
         if (args.length == 2) {
             switch (args[0].toLowerCase(Locale.ROOT)) {
@@ -857,6 +1028,8 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
                     return filter(names, args[1]);
                 case "model":
                     return filter(List.of("white", "black", "off"), args[1]);
+                case "removeblack", "delblack", "删黑":
+                    return filter(new ArrayList<>(blackList), args[1]);
                 default:
                     return List.of();
             }

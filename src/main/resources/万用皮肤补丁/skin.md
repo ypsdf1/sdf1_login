@@ -18,6 +18,8 @@
 - 玩家上线时会自动按昵称并发查询「皮肤源」里的站点（默认正版接口 + LittleSkin），
 - 谁先返回用谁的，结果缓存在内存里；同一昵称下次进服直接取缓存（重启后清空）。
 - 真实账号登录（正版/OAuth）自带的皮肤优先级最高，不会被覆盖。
+- 皮肤源都没查到时，会再向 web 后台确认一次：后台有该玩家的托管皮肤就直接用（PNG 经 MineSkin 换签名）；
+- 没有则由后台代为查询一次（同「皮肤源」配置），结果回传给插件。进服与 `/skin update` 两条路径都覆盖。
 
 - `/skin url <图片直链>` 不会直接把链接塞进皮肤属性，而是先由本插件下载图片、校验，
 - 再上传到 MineSkin（`https://api.mineskin.org/v2/generate`）转换成**带签名**的 textures
@@ -47,6 +49,8 @@
 | /skin | update | 空 | 更新一次自己的皮肤 | 所有人 |
 | /skin | add | url地址 | 加白一个地址 | OP/插件tag管理员 |
 | /skin | remove | url地址 | 删除一个白名单地址 | OP/插件tag管理员 |
+| /skin | addblack | url地址 | 加入黑名单（不受当前模式影响） | OP/插件tag管理员 |
+| /skin | removeblack | url地址 | 移出黑名单 | OP/插件tag管理员 |
 | /skin | model | white | 开启白名单 | OP/插件tag管理员 |
 | /skin | model | black | 开启黑名单 | OP/插件tag管理员
 | /skin | model | off/false/关 | 关闭白名单/黑名单模式，启用任意url | OP/插件tag管理员 |
@@ -63,6 +67,8 @@
 | model | 模式 |
 | list | 列表 |
 | free | 自由 |
+| addblack | 加黑 |
+| removeblack | 删黑/去黑 |
 | /skin | /皮肤 | 
 
 ### 配置参数示例

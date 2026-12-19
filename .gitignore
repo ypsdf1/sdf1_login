@@ -183,9 +183,12 @@ test.*
 # 辅助功能可入库
 !/src/main/resources/辅助功能
 !/src/main/resources/辅助功能/**
-# 验证码开始实时
+# 验证码开始实施
 !/src/main/resources/人机验证
 !/src/main/resources/人机验证/**
+# 开始实施万用皮肤补丁
+!/src/main/resources/万用皮肤补丁
+!/src/main/resources/万用皮肤补丁/**
 
 # 临时 commit message 文件（120批教训：勿入库）
 .gitcommit_msg_*
