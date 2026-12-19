@@ -95,6 +95,8 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     private final Map<String, CachedSkin> cache = new ConcurrentHashMap<>();
     /** 昵称(小写) → 上次查不到的时间 */
     private final Map<String, Long> misses = new ConcurrentHashMap<>();
+    /** 玩家 UUID → 本插件最近下发的 textures value（用于区分登录自带皮肤和自己下发的皮肤） */
+    private final Map<java.util.UUID, String> applied = new ConcurrentHashMap<>();
     /** 正在查询中的昵称，防重复请求 */
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
 
@@ -255,32 +257,63 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         Bukkit.getScheduler().runTaskLater(plugin, () -> begin(p), JOIN_DELAY_TICKS);
     }
 
+    @EventHandler
+    public void onQuit(org.bukkit.event.player.PlayerQuitEvent e) {
+        // 玩家退出后清掉「我们自己下发过的皮肤」标记，避免 map 越积越多
+        applied.remove(e.getPlayer().getUniqueId());
+    }
+
     /** 进服入口：登录 Profile 自带皮肤 > 内存缓存 > 并发查询 */
     private void begin(Player p) {
+        query(p, false, false);
+    }
+
+    /**
+     * 查询并应用皮肤。
+     *
+     * @param force  true 时忽略「登录 Profile 自带皮肤」和缓存/负缓存，强制重新查询（/skin update 用），
+     *               查询失败时保留旧缓存
+     * @param notify true 时把过程结果发给玩家（指令触发）
+     */
+    private void query(Player p, boolean force, boolean notify) {
         if (!p.isOnline()) return;
         loadIfChanged();
         String name = p.getName();
         String key = key(name);
 
-        // ① 真实账号登录带下来的 textures（正版/OAuth）：最权威，直接缓存
-        ProfileProperty existing = texturesProperty(p.getPlayerProfile());
-        if (existing != null) {
-            cache.put(key, new CachedSkin(existing.getValue(), existing.getSignature(),
-                    "登录账号", System.currentTimeMillis()));
+        if (!force) {
+            // ① 真实账号登录带下来的 textures（正版/OAuth）：最权威，直接缓存。
+            //    但要排除我们自己下发过的皮肤，否则 /skin update 会误以为是登录皮肤而静默返回。
+            ProfileProperty existing = texturesProperty(p.getPlayerProfile());
+            if (existing != null && !existing.getValue().equals(applied.get(p.getUniqueId()))) {
+                cache.put(key, new CachedSkin(existing.getValue(), existing.getSignature(),
+                        "登录账号", System.currentTimeMillis()));
+                return;
+            }
+            // ② 内存缓存优先
+            CachedSkin hit = cache.get(key);
+            if (hit != null) {
+                apply(p, hit);
+                return;
+            }
+            // ③ 负缓存期内不重复查询
+            Long missAt = misses.get(key);
+            if (missAt != null && System.currentTimeMillis() - missAt < MISS_TTL_MS) {
+                if (notify) p.sendMessage("§7[皮肤] 最近查询过但没有结果，稍后再试（或检查皮肤源）");
+                return;
+            }
+        }
+        if (!inFlight.add(key)) {
+            if (notify) p.sendMessage("§7[皮肤] 正在查询中，请稍候…");
             return;
         }
-        // ② 内存缓存优先
-        CachedSkin hit = cache.get(key);
-        if (hit != null) {
-            apply(p, hit);
-            return;
-        }
-        // ③ 负缓存期内不重复查询
-        Long missAt = misses.get(key);
-        if (missAt != null && System.currentTimeMillis() - missAt < MISS_TTL_MS) return;
-        if (!inFlight.add(key)) return;
 
         List<SkinSource> srcs = sources;
+        if (srcs.isEmpty()) {
+            inFlight.remove(key);
+            if (notify) p.sendMessage("§c[皮肤] 没有配置皮肤源（皮肤源 一行为空）");
+            return;
+        }
         plugin.getLogger().info("[皮肤] " + name + " 开始并发查询: " + labels(srcs));
         race(srcs, name).whenComplete((skin, t) -> Bukkit.getScheduler().runTask(plugin, () -> {
             inFlight.remove(key);
@@ -288,6 +321,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
                 if (misses.size() > MISS_MAX) misses.clear();
                 misses.put(key, System.currentTimeMillis());
                 plugin.getLogger().info("[皮肤] " + name + " 各皮肤源均无结果");
+                if (notify) p.sendMessage("§c[皮肤] 各皮肤源都没有查到你的皮肤（" + labels(srcs) + "）");
                 return;
             }
             misses.remove(key);
@@ -296,6 +330,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
             if (p.isOnline()) {
                 apply(p, skin);
                 plugin.getLogger().info("[皮肤] " + name + " ← " + skin.source() + " 已应用");
+                if (notify) p.sendMessage("§a[皮肤] 已更新: §e" + skin.source());
             }
         }));
     }
@@ -381,6 +416,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
                 : new ProfileProperty("textures", s.value(), s.signature());
         prof.setProperty(pp);
         p.setPlayerProfile(prof);
+        applied.put(p.getUniqueId(), s.value());
     }
 
     private static ProfileProperty texturesProperty(PlayerProfile prof) {
@@ -703,11 +739,9 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
 
     private boolean cmdUpdate(CommandSender sender) {
         if (!(sender instanceof Player p)) { sender.sendMessage("§c只有玩家可以使用该指令"); return true; }
-        String k = key(p.getName());
-        cache.remove(k);
-        misses.remove(k);
-        p.sendMessage("§a[皮肤] §f已清除你的皮肤缓存，重新查询…");
-        begin(p);
+        p.sendMessage("§a[皮肤] §f正在重新查询你的皮肤…");
+        // force：忽略登录 Profile 自带皮肤、缓存和负缓存；查询失败时旧缓存仍在
+        query(p, true, true);
         return true;
     }
 
@@ -1049,5 +1083,6 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         cache.clear();
         misses.clear();
         inFlight.clear();
+        applied.clear();
     }
 }
