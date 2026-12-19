@@ -369,7 +369,8 @@ if ($currentVersion !== $BUILD_VERSION) {
         }
         .skin-tile:hover { transform: translateY(-2px); border-color: var(--accent); box-shadow: 0 8px 22px rgba(0,0,0,0.35); }
         .skin-tile .skin-img {
-            width: 100%; height: 100%; object-fit: contain; padding: 16px; image-rendering: pixelated;
+            display: block; width: 100%; height: 100%; object-fit: contain; padding: 16px;
+            box-sizing: border-box; image-rendering: pixelated;
             background: repeating-conic-gradient(rgba(128,128,128,0.12) 0% 25%, transparent 0% 50%) 50% / 18px 18px;
         }
         .skin-tile .skin-meta {
@@ -393,8 +394,8 @@ if ($currentVersion !== $BUILD_VERSION) {
         .modal.skin-modal { width: 560px; }
         @media (max-width: 768px) { .modal.skin-modal { width: 420px; } }
         .skin-detail .preview {
-            width: 148px; height: 148px; flex-shrink: 0; image-rendering: pixelated;
-            border: 1px solid var(--border); border-radius: 12px; padding: 10px;
+            display: block; width: 148px; height: 148px; flex-shrink: 0; image-rendering: pixelated;
+            box-sizing: border-box; border: 1px solid var(--border); border-radius: 12px; padding: 10px;
             background: repeating-conic-gradient(rgba(128,128,128,0.12) 0% 25%, transparent 0% 50%) 50% / 18px 18px;
         }
         .skin-detail .info { flex: 1; min-width: 220px; }
@@ -1351,6 +1352,94 @@ if ($currentVersion !== $BUILD_VERSION) {
     let _pendingSkinFile = null;
     const SKIN_SOURCE_LABEL = { github: 'GitHub 图片仓', easyimages: '图床', local: '本地' };
 
+    // ---- 材质 → 正面全身像 ----
+    // 后台拿到的是 64×32 / 64×64（或整数倍）的展开材质，直接显示就是「分解图」。
+    // 这里按人体结构把各部位贴到画布上：头 / 身体 / 双臂 / 双腿 + 帽子、衣服、袖子、裤腿外层。
+    // 兼容：64×32 旧版（左右手腿共用材质，需水平镜像）、64×64 新版、Alex 细手臂、高清倍数皮肤。
+    const SKIN_FACE = {
+        head:    [8, 8, 8, 8],    headHat:  [40, 8, 8, 8],
+        body:    [20, 20, 8, 12], bodyOver: [20, 36, 8, 12],
+        armR:    [44, 20, 4, 12], armROver: [44, 36, 4, 12],
+        armL:    [36, 52, 4, 12], armLOver: [52, 52, 4, 12],
+        legR:    [4, 20, 4, 12],  legROver: [4, 36, 4, 12],
+        legL:    [20, 52, 4, 12], legLOver: [4, 52, 4, 12]
+    };
+
+    // Alex 细手臂：右臂正面只有 3 格宽，第 4 列（x=47）整列透明。
+    // 跨域图片读不到像素时不抛错，按经典 4 格宽处理。
+    function skinIsSlim(img) {
+        try {
+            const c = document.createElement('canvas');
+            c.width = img.naturalWidth; c.height = img.naturalHeight;
+            const x = c.getContext('2d');
+            x.drawImage(img, 0, 0);
+            const u = img.naturalWidth / 64;
+            const d = x.getImageData(Math.round(47 * u), Math.round(20 * u), 1, Math.round(12 * u)).data;
+            for (let i = 3; i < d.length; i += 4) if (d[i] !== 0) return false;
+            return true;
+        } catch (e) { return false; }
+    }
+
+    function drawSkinBody(cv, img, scale) {
+        const u = img.naturalWidth / 64;                        // 1 格材质 = u 个图片像素
+        const legacy = Math.round(img.naturalHeight / u) === 32; // 64×32 旧版
+        const slim = !legacy && skinIsSlim(img);
+        const armW = slim ? 3 : 4;
+        const W = 8 + armW * 2, H = 32;                          // 人物正面占 16×32 格（细手臂 14 格宽）
+        cv.width = W * scale; cv.height = H * scale;
+        const ctx = cv.getContext('2d');
+        ctx.imageSmoothingEnabled = false;
+        ctx.clearRect(0, 0, cv.width, cv.height);
+
+        const armR = slim ? [44, 20, 3, 12] : SKIN_FACE.armR;
+        const armROver = slim ? [44, 36, 3, 12] : SKIN_FACE.armROver;
+        const armL = slim ? [36, 52, 3, 12] : SKIN_FACE.armL;
+        const armLOver = slim ? [52, 52, 3, 12] : SKIN_FACE.armLOver;
+
+        // 取材质一块画到 (dx,dy)；mirror=true 时水平翻转（旧版左手左腿材质与右手右腿共用）
+        function part(rect, dx, dy, mirror) {
+            const [x, y, w, h] = rect;
+            const sw = w * u, sh = h * u;
+            if (mirror) {
+                ctx.save();
+                ctx.translate((dx + w) * scale, dy * scale);
+                ctx.scale(-1, 1);
+                ctx.drawImage(img, x * u, y * u, sw, sh, 0, 0, w * scale, h * scale);
+                ctx.restore();
+            } else {
+                ctx.drawImage(img, x * u, y * u, sw, sh, dx * scale, dy * scale, w * scale, h * scale);
+            }
+        }
+
+        // 底层
+        part(SKIN_FACE.legR, armW, 20);              // 观察者左边 = 角色右腿
+        part(SKIN_FACE.legL, armW + 4, 20, legacy);
+        part(SKIN_FACE.body, armW, 8);
+        part(armR, 0, 8);
+        part(armL, armW + 8, 8, legacy);
+        part(SKIN_FACE.head, armW, 0);
+        // 外层（帽子 / 外套 / 袖子 / 裤腿）
+        if (!legacy) {
+            part(SKIN_FACE.legROver, armW, 20);
+            part(SKIN_FACE.legLOver, armW + 4, 20);
+            part(SKIN_FACE.bodyOver, armW, 8);
+            part(armROver, 0, 8);
+            part(armLOver, armW + 8, 8);
+        }
+        part(SKIN_FACE.headHat, armW, 0);
+    }
+
+    // 把 root 下所有 <canvas data-skin="url" data-scale="n"> 画成全身像
+    function skinPaintCanvases(root) {
+        (root || document).querySelectorAll('canvas[data-skin]').forEach(cv => {
+            const src = cv.dataset.skin;
+            const scale = Math.max(1, parseInt(cv.dataset.scale || '4', 10) || 4);
+            const img = new Image();
+            img.onload = () => { try { drawSkinBody(cv, img, scale); } catch (e) { console.warn('skin preview failed', e); } };
+            img.src = src;
+        });
+    }
+
     async function renderSkin(el) {
         if (!TOKEN || !currentPlayer) {
             el.innerHTML = `<div class="card" style="text-align:center;padding:40px;color:var(--dim)">请先登录后再使用皮肤托管</div>`;
@@ -1377,7 +1466,7 @@ if ($currentVersion !== $BUILD_VERSION) {
 
         const tiles = skins.map(s => `
             <div class="skin-tile" onclick="skinOpenDetail('${s.uuid}')" title="点击查看 / 删除">
-                <img class="skin-img" src="${escapeHtml(s.url)}" alt="skin" loading="lazy">
+                <canvas class="skin-img" data-skin="${escapeHtml(s.url)}" data-scale="4" title="skin"></canvas>
                 <div class="skin-meta">${s.width}×${s.height} · ${(s.file_size / 1024).toFixed(1)} KB</div>
             </div>`).join('');
         const canAdd = skins.length < max;
@@ -1401,6 +1490,7 @@ if ($currentVersion !== $BUILD_VERSION) {
                 <div class="skin-grid" style="margin-top:16px">${tiles}${addTile}${emptyHint}</div>
                 <input type="file" id="skinFileInput" accept="image/png,.png" style="display:none" onchange="skinPickFile(this)">
             </div>`;
+        skinPaintCanvases(el);
     }
 
     // ---- 弹窗：详情 / 删除二次确认 / 上传预览共用一层遮罩 ----
@@ -1415,6 +1505,7 @@ if ($currentVersion !== $BUILD_VERSION) {
         }
         ov.innerHTML = `<div class="modal skin-modal" onclick="event.stopPropagation()">${html}</div>`;
         ov.classList.add('show');
+        skinPaintCanvases(ov);
     }
 
     function skinCloseModal() {
@@ -1432,7 +1523,7 @@ if ($currentVersion !== $BUILD_VERSION) {
         skinModal(`
             <h3>皮肤详情</h3>
             <div class="skin-detail">
-                <img class="preview" src="${escapeHtml(s.url)}" alt="skin">
+                <canvas class="preview" data-skin="${escapeHtml(s.url)}" data-scale="6" title="skin"></canvas>
                 <div class="info">
                     <div class="skin-kv">尺寸：<b>${s.width}×${s.height}</b></div>
                     <div class="skin-kv">大小：<b>${(s.file_size / 1024).toFixed(1)} KB</b></div>
@@ -1501,7 +1592,7 @@ if ($currentVersion !== $BUILD_VERSION) {
         skinModal(`
             <h3>托管新皮肤</h3>
             <div class="skin-detail">
-                <img class="preview" src="${url}" alt="preview">
+                <canvas class="preview" data-skin="${url}" data-scale="6" title="preview"></canvas>
                 <div class="info">
                     <div class="skin-kv">文件：<b>${escapeHtml(f.name)}</b></div>
                     <div class="skin-kv">大小：<b>${(f.size / 1024).toFixed(1)} KB</b></div>
