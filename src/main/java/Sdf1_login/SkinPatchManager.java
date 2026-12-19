@@ -73,6 +73,8 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     private static final String MINESKIN_ENDPOINT = "https://api.mineskin.org/v2/generate";
     /** MineSkin 生成可能排队，超时给得比普通接口长 */
     private static final int MINESKIN_TIMEOUT_S = 20;
+    /** 允许下载的皮肤图片上限（2 MB；普通皮肤只有几 KB） */
+    private static final int MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 
     private final Main plugin;
     private final HttpClient http;
@@ -101,6 +103,9 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
 
     /** 链接皮肤转换结果：成功时 skin 非空，失败时 error 说明原因 */
     private record UrlResult(CachedSkin skin, String error) {}
+
+    /** 下载到的图片：成功时 bytes 非空，失败时 error 说明原因 */
+    private record ImageData(byte[] bytes, String error) {}
 
     /** URL 校验模式 */
     private enum UrlMode { OFF, WHITE, BLACK }
@@ -383,31 +388,6 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         return request("POST", url, body);
     }
 
-    /** 和 {@link #request} 一样，但不管状态码都解析响应体（MineSkin 用 400/429 携带错误原因） */
-    private CompletableFuture<JsonElement> postJsonAnyStatus(String url, String body, int timeoutS) {
-        HttpRequest req;
-        try {
-            req = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofSeconds(timeoutS))
-                    .header("User-Agent", userAgent())
-                    .header("Accept", "application/json")
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body == null ? "" : body, StandardCharsets.UTF_8))
-                    .build();
-        } catch (Exception e) {
-            return CompletableFuture.completedFuture(null);
-        }
-        return http.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-                .thenApply(resp -> {
-                    try {
-                        return JsonParser.parseString(resp.body());
-                    } catch (Exception e) {
-                        return null;
-                    }
-                })
-                .exceptionally(t -> null);
-    }
-
     private String userAgent() {
         return "Sdf1_login/" + plugin.getPluginMeta().getVersion() + " (skin patch)";
     }
@@ -477,11 +457,17 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     private boolean cmdUrl(CommandSender sender, String[] args) {
         if (!(sender instanceof Player p)) { sender.sendMessage("§c只有玩家可以使用该指令"); return true; }
         if (args.length < 2) { p.sendMessage("§c用法: /skin url <图片直链>"); return true; }
-        String url = args[1];
-        if (!urlAllowed(url)) {
-            p.sendMessage("§c该地址不在允许范围内（当前模式: " + modeName() + "）");
+        // 规范化：缺 scheme 补 https；http 且配置里同域名写了 https 时自动补 s（要和源站走 SSL）
+        String url = normalizeUrl(args[1]);
+        UrlCheck check = checkUrl(url);
+        p.sendMessage("§7[皮肤] 地址: §f" + url);
+        if (!check.allowed()) {
+            p.sendMessage("§c[皮肤] 该地址不可用 §7(" + check.reason() + ")");
+            p.sendMessage("§7当前模式: §f" + modeName() + " §7，白名单: §f" + listText(whiteList)
+                    + " §7，黑名单: §f" + listText(blackList));
             return true;
         }
+        p.sendMessage("§a[皮肤] 该地址可用 §7(" + check.reason() + ")");
         p.sendMessage("§7[皮肤] 正在转换链接为皮肤，请稍候…");
         fetchMineSkin(url, p.getName()).whenComplete((res, t) -> Bukkit.getScheduler().runTask(plugin, () -> {
             if (!p.isOnline()) return;
@@ -500,43 +486,127 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     }
 
     /**
-     * 把图片直链提交给 MineSkin，换回带签名的 textures 属性。
-     * 请求体字段与 SkinsRestorer 一致：variant/name/visibility/url（枚举值小写），
-     * 响应取 {@code skin.texture.data.value} 与 {@code skin.texture.data.signature}。
+     * 把图片直链转换成带签名的 textures 属性：
+     * 先由本插件下载图片（白/黑名单校验的就是这一步的地址），再以 multipart 文件上传给 MineSkin。
+     *
+     * <p>为什么不直接把 URL 交给 MineSkin：实测同一张图，
+     * 传 URL 会返回 {@code Invalid image file size: undefined}
+     * （MineSkin 抓不到图床的图片），改用文件上传则成功。
+     * 本机下载还能顺便校验图片类型、尺寸和大小，报错也更具体。</p>
+     *
+     * <p>MineSkin 请求字段与 SkinsRestorer（同为 Paper 服务端皮肤插件）一致：
+     * variant/name/visibility，响应取 {@code skin.texture.data.value} 与 {@code signature}。</p>
      */
     private CompletableFuture<UrlResult> fetchMineSkin(String url, String name) {
-        JsonObject body = new JsonObject();
-        body.addProperty("variant", "classic");   // classic=宽手臂，slim=细手臂；图片本身会自动识别
-        if (name != null && !name.isBlank()) body.addProperty("name", name);
-        body.addProperty("visibility", "unlisted"); // 不在 MineSkin 公开图库里展示
-        body.addProperty("url", url);
-        return postJsonAnyStatus(MINESKIN_ENDPOINT, body.toString(), MINESKIN_TIMEOUT_S).thenApply(res -> {
-            if (res == null || !res.isJsonObject()) return new UrlResult(null, "服务无响应");
-            JsonObject o = res.getAsJsonObject();
-            JsonElement okEl = o.get("success");
-            boolean ok = okEl != null && !okEl.isJsonNull() && okEl.getAsBoolean();
-            if (ok) {
-                JsonObject data = obj(obj(obj(o, "skin"), "texture"), "data");
-                String value = optString(data, "value");
-                if (value != null && !value.isBlank()) {
-                    return new UrlResult(new CachedSkin(value, optString(data, "signature"),
-                            "链接", System.currentTimeMillis()), null);
-                }
-                return new UrlResult(null, "响应缺少皮肤数据");
-            }
-            String err = null;
-            JsonElement errors = o.get("errors");
-            if (errors != null && errors.isJsonArray() && !errors.getAsJsonArray().isEmpty()) {
-                JsonElement first = errors.getAsJsonArray().get(0);
-                if (first.isJsonObject()) {
-                    JsonObject eo = first.getAsJsonObject();
-                    String msg = optString(eo, "message");
-                    String code = optString(eo, "code");
-                    err = (msg == null || msg.isBlank()) ? code : msg;
-                }
-            }
-            return new UrlResult(null, err == null ? "图片无法识别" : err);
+        return downloadImage(url).thenCompose(img -> {
+            if (img.bytes() == null) return CompletableFuture.completedFuture(new UrlResult(null, img.error()));
+            return uploadToMineSkin(img.bytes(), name);
         });
+    }
+
+    /** 下载并校验图片：必须是 PNG，尺寸是皮肤尺寸，大小不超过上限 */
+    private CompletableFuture<ImageData> downloadImage(String url) {
+        HttpRequest req;
+        try {
+            req = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(HTTP_TIMEOUT_S))
+                    .header("User-Agent", userAgent())
+                    .header("Accept", "image/png,image/*;q=0.8,*/*;q=0.5")
+                    .GET()
+                    .build();
+        } catch (Exception e) {
+            return CompletableFuture.completedFuture(new ImageData(null, "地址格式不正确"));
+        }
+        return http.sendAsync(req, HttpResponse.BodyHandlers.ofByteArray()).thenApply(resp -> {
+            if (resp.statusCode() != 200) return new ImageData(null, "图片地址返回 HTTP " + resp.statusCode());
+            byte[] b = resp.body();
+            if (b == null || b.length == 0) return new ImageData(null, "图片内容为空");
+            if (b.length > MAX_IMAGE_BYTES) {
+                return new ImageData(null, "图片太大（上限 " + (MAX_IMAGE_BYTES / 1024) + " KB）");
+            }
+            int[] wh = pngSize(b);
+            if (wh == null) return new ImageData(null, "不是有效的 PNG 图片");
+            int w = wh[0];
+            int h = wh[1];
+            if (w <= 0 || h <= 0 || w % 64 != 0 || h % 32 != 0 || (h != w && h != w / 2)) {
+                return new ImageData(null, "图片尺寸 " + w + "x" + h
+                        + " 不是皮肤尺寸（需 64x32/64x64 或它们的整数倍）");
+            }
+            return new ImageData(b, null);
+        }).exceptionally(t -> new ImageData(null, "下载图片失败: " + rootMessage(t)));
+    }
+
+    /** 以 multipart/form-data 上传 PNG 给 MineSkin，换回签名后的 textures 属性 */
+    private CompletableFuture<UrlResult> uploadToMineSkin(byte[] png, String name) {
+        String boundary = "----Sdf1Login" + Long.toHexString(System.nanoTime());
+        byte[] body = multipartBody(boundary, name, png);
+        HttpRequest req;
+        try {
+            req = HttpRequest.newBuilder(URI.create(MINESKIN_ENDPOINT))
+                    .timeout(Duration.ofSeconds(MINESKIN_TIMEOUT_S))
+                    .header("User-Agent", userAgent())
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(body))
+                    .build();
+        } catch (Exception e) {
+            return CompletableFuture.completedFuture(new UrlResult(null, "请求构造失败"));
+        }
+        return http.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+                .thenApply(resp -> parseMineSkin(resp.body()))
+                .exceptionally(t -> new UrlResult(null, "连接 MineSkin 失败: " + rootMessage(t)));
+    }
+
+    /** 拼 multipart 请求体：variant/visibility/name 三个文本字段 + file 文件字段 */
+    private static byte[] multipartBody(String boundary, String name, byte[] png) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        for (String[] f : new String[][]{{"variant", "classic"}, {"visibility", "unlisted"}, {"name", name}}) {
+            if (f[1] == null || f[1].isBlank()) continue;
+            out.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + f[0]
+                    + "\"\r\n\r\n" + f[1] + "\r\n").getBytes(StandardCharsets.UTF_8));
+        }
+        out.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\";"
+                + " filename=\"skin.png\"\r\nContent-Type: image/png\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        out.writeBytes(png);
+        out.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        return out.toByteArray();
+    }
+
+    /** 解析 MineSkin 响应：成功取签名属性，失败拼出原因（含限流等待时间） */
+    private static UrlResult parseMineSkin(String body) {
+        JsonElement res;
+        try {
+            res = JsonParser.parseString(body);
+        } catch (Exception e) {
+            return new UrlResult(null, "服务返回了无法解析的内容");
+        }
+        if (res == null || !res.isJsonObject()) return new UrlResult(null, "服务无响应");
+        JsonObject o = res.getAsJsonObject();
+        JsonElement okEl = o.get("success");
+        boolean ok = okEl != null && !okEl.isJsonNull() && okEl.getAsBoolean();
+        if (ok) {
+            JsonObject data = obj(obj(obj(o, "skin"), "texture"), "data");
+            String value = optString(data, "value");
+            if (value != null && !value.isBlank()) {
+                return new UrlResult(new CachedSkin(value, optString(data, "signature"),
+                        "链接", System.currentTimeMillis()), null);
+            }
+            return new UrlResult(null, "响应缺少皮肤数据");
+        }
+        String err = null;
+        JsonElement errors = o.get("errors");
+        if (errors != null && errors.isJsonArray() && !errors.getAsJsonArray().isEmpty()) {
+            JsonElement first = errors.getAsJsonArray().get(0);
+            if (first.isJsonObject()) {
+                JsonObject eo = first.getAsJsonObject();
+                String msg = optString(eo, "message");
+                String code = optString(eo, "code");
+                err = (msg == null || msg.isBlank()) ? code : msg;
+            }
+        }
+        String secs = optString(obj(obj(o, "rateLimit"), "delay"), "seconds");
+        if (secs != null) err = (err == null ? "请求过于频繁" : err) + "（约 " + secs + " 秒后可重试）";
+        return new UrlResult(null, err == null ? "图片无法识别" : err);
     }
 
     private boolean cmdOnline(CommandSender sender, String[] args) {
@@ -668,18 +738,61 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
 
     // ==================== URL 校验 ====================
 
-    private boolean urlAllowed(String url) {
-        UrlMode m = mode;
-        if (m == UrlMode.OFF) return true;
-        if (url == null || url.isBlank()) return false;
-        boolean hit = matchesAny(url, m == UrlMode.BLACK ? blackList : whiteList);
-        return m == UrlMode.BLACK ? !hit : hit;
+    /**
+     * 规范化用户粘贴的地址：
+     * <ul>
+     *   <li>没写 scheme（如 {@code img.example.com/a.png}）→ 补 {@code https://}；</li>
+     *   <li>写的是 {@code http://}，而白/黑名单里同一域名配的是 {@code https://} → 自动补 s。
+     *       因为要和源站交换 SSL（只要求有 SSL，不校验证书是否为 CA 签发）。</li>
+     * </ul>
+     */
+    private String normalizeUrl(String raw) {
+        if (raw == null) return "";
+        String u = raw.trim();
+        if (u.isEmpty()) return u;
+        if (!u.matches("(?i)^[a-z][a-z0-9+.-]*://.*")) u = "https://" + u;
+        if (u.regionMatches(true, 0, "http://", 0, 7) && hasHttpsEntry(hostOf(u))) {
+            return "https://" + u.substring(7);
+        }
+        return u;
     }
 
-    private static boolean matchesAny(String url, List<String> entries) {
+    /** 白/黑名单里是否有同域名的 https 条目（有就说明该域名支持 SSL） */
+    private boolean hasHttpsEntry(String host) {
+        for (List<String> l : List.of(whiteList, blackList)) {
+            for (String e : l) {
+                if (e.regionMatches(true, 0, "https://", 0, 8) && sameHost(host, hostOf(e))) return true;
+            }
+        }
+        return false;
+    }
+
+    /** 地址校验结果：allowed=可用；reason 说明命中了哪条白/黑名单 */
+    private record UrlCheck(boolean allowed, String reason) {}
+
+    private UrlCheck checkUrl(String url) {
+        UrlMode m = mode;
+        if (url == null || url.isBlank()) return new UrlCheck(false, "地址为空");
         URI u;
-        try { u = URI.create(url); } catch (Exception e) { return false; }
-        if (u.getScheme() == null || u.getHost() == null) return false;
+        try { u = URI.create(url); } catch (Exception e) { return new UrlCheck(false, "地址格式不正确"); }
+        if (u.getScheme() == null || u.getHost() == null) return new UrlCheck(false, "不是合法的 http/https 地址");
+        if (!u.getScheme().equalsIgnoreCase("http") && !u.getScheme().equalsIgnoreCase("https")) {
+            return new UrlCheck(false, "只支持 http/https 地址");
+        }
+        if (m == UrlMode.OFF) return new UrlCheck(true, "未开启校验，允许全部地址");
+        String hit = firstMatch(url, m == UrlMode.BLACK ? blackList : whiteList);
+        if (m == UrlMode.BLACK) {
+            return hit != null ? new UrlCheck(false, "命中黑名单: " + hit) : new UrlCheck(true, "未命中黑名单");
+        }
+        return hit != null ? new UrlCheck(true, "命中白名单: " + hit)
+                : new UrlCheck(false, "域名 " + u.getHost() + " 不在白名单内");
+    }
+
+    /** 返回第一个命中的名单条目，没命中返回 null */
+    private static String firstMatch(String url, List<String> entries) {
+        URI u;
+        try { u = URI.create(url); } catch (Exception e) { return null; }
+        if (u.getScheme() == null || u.getHost() == null) return null;
         for (String raw : entries) {
             String e = clean(raw);
             if (e.isEmpty()) continue;
@@ -691,12 +804,12 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
                 if (!sameHost(u.getHost(), eu.getHost())) continue;
                 String ep = eu.getPath() == null ? "" : eu.getPath();
                 String p = u.getPath() == null ? "" : u.getPath();
-                if (ep.isEmpty() || ep.equals("/") || p.startsWith(ep)) return true;
+                if (ep.isEmpty() || ep.equals("/") || p.startsWith(ep)) return e;
             } else if (sameHost(u.getHost(), e)) {
-                return true;
+                return e;
             }
         }
-        return false;
+        return null;
     }
 
     private static boolean sameHost(String h, String e) {
@@ -712,6 +825,10 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
             case BLACK -> "黑名单";
             default -> "关闭(允许全部)";
         };
+    }
+
+    private static String listText(List<String> l) {
+        return l.isEmpty() ? "空" : String.join(", ", l);
     }
 
     // ==================== 配置写回 ====================
@@ -822,6 +939,23 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         if (o == null) return null;
         JsonElement el = o.get(key);
         return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : null;
+    }
+
+    /** 读 PNG 的 IHDR 宽高；不是 PNG 返回 null */
+    private static int[] pngSize(byte[] b) {
+        if (b == null || b.length < 24) return null;
+        if ((b[0] & 0xFF) != 0x89 || b[1] != 'P' || b[2] != 'N' || b[3] != 'G') return null;
+        int w = ((b[16] & 0xFF) << 24) | ((b[17] & 0xFF) << 16) | ((b[18] & 0xFF) << 8) | (b[19] & 0xFF);
+        int h = ((b[20] & 0xFF) << 24) | ((b[21] & 0xFF) << 16) | ((b[22] & 0xFF) << 8) | (b[23] & 0xFF);
+        return new int[]{w, h};
+    }
+
+    /** 异常链最里层的消息（异步请求常被 CompletionException 包一层） */
+    private static String rootMessage(Throwable t) {
+        Throwable cur = t;
+        while (cur != null && cur.getCause() != null && cur.getCause() != cur) cur = cur.getCause();
+        String msg = cur == null ? null : cur.getMessage();
+        return (msg == null || msg.isBlank()) ? String.valueOf(t) : msg;
     }
 
     private static String enc(String s) {
