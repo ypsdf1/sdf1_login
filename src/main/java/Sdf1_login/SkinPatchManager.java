@@ -214,7 +214,9 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         return switch (s) {
             case "1", "黑名单", "black" -> UrlMode.BLACK;
             case "2", "白名单", "white", "true" -> UrlMode.WHITE;
-            default -> UrlMode.OFF; // 空、*、0、false、关闭、off 都表示不校验
+            // free/自由 = 不校验，任意地址都允许
+            case "0", "false", "off", "free", "自由", "关闭" -> UrlMode.OFF;
+            default -> UrlMode.OFF; // 空、* 等也表示不校验
         };
     }
 
@@ -512,6 +514,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
             case "add", "添加" -> { return cmdList(sender, args, true); }
             case "remove", "del", "删除" -> { return cmdList(sender, args, false); }
             case "model", "模式" -> { return cmdModel(sender, args); }
+            case "list", "列表" -> { return cmdShowList(sender); }
             case "cache", "缓存" -> { return cmdCache(sender); }
             default -> { help(sender, label); return true; }
         }
@@ -526,7 +529,8 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         s.sendMessage("§e/" + label + " get [玩家] §7- 查看皮肤缓存");
         s.sendMessage("§e/" + label + " add <地址> §7- 加白/加黑一个地址 §8(管理员)");
         s.sendMessage("§e/" + label + " remove <地址> §7- 删除一个地址 §8(管理员)");
-        s.sendMessage("§e/" + label + " model [white|black|off] §7- 查看/切换 URL 模式 §8(管理员)");
+        s.sendMessage("§e/" + label + " model [white|black|free|off] §7- 查看/切换 URL 模式 §8(管理员)");
+        s.sendMessage("§e/" + label + " list §7- 列出当前白/黑名单全部地址");
         s.sendMessage("§7当前模式: §f" + modeName() + " §7，皮肤源: §f" + labels(sources)
                 + " §7，缓存 §f" + cache.size() + " §7个");
     }
@@ -610,7 +614,9 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
             for (String e : l) {
                 String c = clean(e);
                 if (c.isEmpty() || c.contains("://")) continue;
-                if (sameHost(host, c)) return true;
+                // 单独的 * 只是「全部允许」，不代表该域名有 SSL，不做 https 探测
+                if (c.equals("*")) continue;
+                if (hostMatch(host, c)) return true;
             }
         }
         return false;
@@ -796,11 +802,30 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         UrlMode m = switch (v) {
             case "white", "白名单", "2", "true" -> UrlMode.WHITE;
             case "black", "黑名单", "1" -> UrlMode.BLACK;
-            default -> UrlMode.OFF; // off/false/关/0
+            case "off", "false", "0", "free", "自由", "关", "关闭" -> UrlMode.OFF;
+            default -> null;
         };
-        String text = m == UrlMode.WHITE ? "白名单" : m == UrlMode.BLACK ? "黑名单" : "关闭";
+        if (m == null) {
+            sender.sendMessage("§c用法: /skin model <white|black|free|off>");
+            return true;
+        }
+        String text = m == UrlMode.WHITE ? "白名单" : m == UrlMode.BLACK ? "黑名单" : "自由";
         boolean ok = writeConfigRows(Map.of("模式", text));
         sender.sendMessage(ok ? "§a[皮肤] §f模式已切换为 §e" + modeName() : "§c写入配置失败");
+        return true;
+    }
+
+    /** 列出当前白/黑名单的全部地址 */
+    private boolean cmdShowList(CommandSender sender) {
+        sender.sendMessage("§a[皮肤] §f当前模式: §e" + modeName());
+        String wb = webBase();
+        sender.sendMessage("§7web通信地址 §f(始终允许): §e" + (wb == null ? "未配置" : wb));
+        sender.sendMessage("§7白名单 §f(" + whiteList.size() + "):");
+        if (whiteList.isEmpty()) sender.sendMessage("§8- 空");
+        else for (String s : whiteList) sender.sendMessage("§7- §f" + s);
+        sender.sendMessage("§7黑名单 §f(" + blackList.size() + "):");
+        if (blackList.isEmpty()) sender.sendMessage("§8- 空");
+        else for (String s : blackList) sender.sendMessage("§7- §f" + s);
         return true;
     }
 
@@ -822,7 +847,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) {
-            return filter(List.of("url", "ol", "update", "get", "add", "remove", "model", "cache"), args[0]);
+            return filter(List.of("url", "ol", "update", "get", "add", "remove", "model", "list", "cache"), args[0]);
         }
         if (args.length == 2) {
             switch (args[0].toLowerCase(Locale.ROOT)) {
@@ -871,10 +896,24 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     private boolean hasHttpsEntry(String host) {
         for (List<String> l : List.of(whiteList, blackList)) {
             for (String e : l) {
-                if (e.regionMatches(true, 0, "https://", 0, 8) && sameHost(host, hostOf(e))) return true;
+                if (e.regionMatches(true, 0, "https://", 0, 8) && hostMatch(host, hostOf(e))) return true;
             }
         }
-        return false;
+        // web 后台地址配的是 https 时，同域名也强制 SSL
+        String wb = webBase();
+        return wb != null && wb.regionMatches(true, 0, "https://", 0, 8) && sameHost(host, webHost());
+    }
+
+    /** 插件设置.txt 里的 web通信-地址；未初始化/为空返回 null */
+    private String webBase() {
+        if (plugin.webManager == null) return null;
+        String b = plugin.webManager.getWebBaseUrl();
+        return (b == null || b.isBlank()) ? null : b.trim();
+    }
+
+    private String webHost() {
+        String b = webBase();
+        return b == null ? null : hostOf(b);
     }
 
     /** 地址校验结果：allowed=可用；reason 说明命中了哪条白/黑名单 */
@@ -888,6 +927,11 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         if (u.getScheme() == null || u.getHost() == null) return new UrlCheck(false, "不是合法的 http/https 地址");
         if (!u.getScheme().equalsIgnoreCase("http") && !u.getScheme().equalsIgnoreCase("https")) {
             return new UrlCheck(false, "只支持 http/https 地址");
+        }
+        // web 后台地址永远放行：白名单为空、甚至被写进黑名单也一样
+        String wh = webHost();
+        if (wh != null && sameHost(u.getHost(), wh)) {
+            return new UrlCheck(true, "web通信地址(" + wh + ")，始终允许");
         }
         if (m == UrlMode.OFF) return new UrlCheck(true, "未开启校验，允许全部地址");
         String hit = firstMatch(url, m == UrlMode.BLACK ? blackList : whiteList);
@@ -911,15 +955,31 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
                 try { eu = URI.create(e); } catch (Exception ex) { continue; }
                 if (eu.getScheme() == null || eu.getHost() == null) continue;
                 if (!u.getScheme().equalsIgnoreCase(eu.getScheme())) continue;
-                if (!sameHost(u.getHost(), eu.getHost())) continue;
+                if (!hostMatch(u.getHost(), eu.getHost())) continue;
                 String ep = eu.getPath() == null ? "" : eu.getPath();
                 String p = u.getPath() == null ? "" : u.getPath();
                 if (ep.isEmpty() || ep.equals("/") || p.startsWith(ep)) return e;
-            } else if (sameHost(u.getHost(), e)) {
+            } else if (hostMatch(u.getHost(), e)) {
                 return e;
             }
         }
         return null;
+    }
+
+    /**
+     * 域名通配匹配：
+     * <ul>
+     *   <li>{@code *} → 全部域名；</li>
+     *   <li>{@code *.example.com} → example.com 及其所有子域名；</li>
+     *   <li>其它 → 与 {@link #sameHost} 一致（精确域名或子域名）。</li>
+     * </ul>
+     */
+    private static boolean hostMatch(String host, String pattern) {
+        if (host == null || pattern == null) return false;
+        String p = pattern.trim();
+        if (p.equals("*")) return true;
+        if (p.startsWith("*.")) return sameHost(host, p.substring(2));
+        return sameHost(host, p);
     }
 
     private static boolean sameHost(String h, String e) {
@@ -933,7 +993,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         return switch (mode) {
             case WHITE -> "白名单";
             case BLACK -> "黑名单";
-            default -> "关闭(允许全部)";
+            default -> "自由(允许全部)";
         };
     }
 
