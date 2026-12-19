@@ -27,14 +27,12 @@ import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -67,6 +65,14 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     private static final int MISS_MAX = 1000;
     /** 上线后延迟多少 tick 再处理（让登录/验证插件先完成） */
     private static final long JOIN_DELAY_TICKS = 10L;
+    /**
+     * MineSkin：把图片直链转换成「带签名的 textures 属性」。
+     * 客户端只认真正签名过的皮肤属性，直接把外链塞进 textures 里通常不会显示。
+     * 用法参考 SkinsRestorer（同为 Paper 服务端皮肤插件）的请求/响应结构，未搬运其代码。
+     */
+    private static final String MINESKIN_ENDPOINT = "https://api.mineskin.org/v2/generate";
+    /** MineSkin 生成可能排队，超时给得比普通接口长 */
+    private static final int MINESKIN_TIMEOUT_S = 20;
 
     private final Main plugin;
     private final HttpClient http;
@@ -92,6 +98,9 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
 
     /** 一个皮肤源：label 只用于日志/提示；baseUrl 为空表示 Mojang 官方接口 */
     private record SkinSource(String label, String baseUrl) {}
+
+    /** 链接皮肤转换结果：成功时 skin 非空，失败时 error 说明原因 */
+    private record UrlResult(CachedSkin skin, String error) {}
 
     /** URL 校验模式 */
     private enum UrlMode { OFF, WHITE, BLACK }
@@ -374,12 +383,41 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         return request("POST", url, body);
     }
 
+    /** 和 {@link #request} 一样，但不管状态码都解析响应体（MineSkin 用 400/429 携带错误原因） */
+    private CompletableFuture<JsonElement> postJsonAnyStatus(String url, String body, int timeoutS) {
+        HttpRequest req;
+        try {
+            req = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(timeoutS))
+                    .header("User-Agent", userAgent())
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body == null ? "" : body, StandardCharsets.UTF_8))
+                    .build();
+        } catch (Exception e) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return http.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+                .thenApply(resp -> {
+                    try {
+                        return JsonParser.parseString(resp.body());
+                    } catch (Exception e) {
+                        return null;
+                    }
+                })
+                .exceptionally(t -> null);
+    }
+
+    private String userAgent() {
+        return "Sdf1_login/" + plugin.getPluginMeta().getVersion() + " (skin patch)";
+    }
+
     private CompletableFuture<JsonElement> request(String method, String url, String body) {
         HttpRequest req;
         try {
             HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(HTTP_TIMEOUT_S))
-                    .header("User-Agent", "Sdf1_login/" + plugin.getPluginMeta().getVersion() + " (skin patch)")
+                    .header("User-Agent", userAgent())
                     .header("Accept", "application/json");
             if ("POST".equals(method)) {
                 b.header("Content-Type", "application/json");
@@ -444,25 +482,61 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
             p.sendMessage("§c该地址不在允许范围内（当前模式: " + modeName() + "）");
             return true;
         }
-        CachedSkin s = urlSkin(url, p.getName(), p.getUniqueId());
-        cache.put(key(p.getName()), s);
-        apply(p, s);
-        p.sendMessage("§a[皮肤] §f已应用链接皮肤: §e" + url);
+        p.sendMessage("§7[皮肤] 正在转换链接为皮肤，请稍候…");
+        fetchMineSkin(url, p.getName()).whenComplete((res, t) -> Bukkit.getScheduler().runTask(plugin, () -> {
+            if (!p.isOnline()) return;
+            if (res == null || res.skin() == null) {
+                String why = (res == null || res.error() == null) ? "网络错误或服务不可用" : res.error();
+                p.sendMessage("§c[皮肤] 转换失败: §7" + why);
+                p.sendMessage("§7请确认链接是可以直接打开的 PNG 皮肤图片，或稍后再试（MineSkin 有频率限制）");
+                return;
+            }
+            cache.put(key(p.getName()), res.skin());
+            evictIfNeeded();
+            apply(p, res.skin());
+            p.sendMessage("§a[皮肤] §f已应用链接皮肤: §e" + url);
+        }));
         return true;
     }
 
-    /** 把图片直链包装成 textures 属性（无签名；客户端是否接受取决于它对域名/签名的校验） */
-    private static CachedSkin urlSkin(String url, String name, UUID id) {
-        JsonObject tex = new JsonObject();
-        JsonObject textures = new JsonObject();
-        JsonObject skin = new JsonObject();
-        skin.addProperty("url", url);
-        textures.add("SKIN", skin);
-        tex.add("textures", textures);
-        tex.addProperty("profileName", name);
-        tex.addProperty("profileId", id.toString().replace("-", ""));
-        String value = Base64.getEncoder().encodeToString(tex.toString().getBytes(StandardCharsets.UTF_8));
-        return new CachedSkin(value, null, "链接", System.currentTimeMillis());
+    /**
+     * 把图片直链提交给 MineSkin，换回带签名的 textures 属性。
+     * 请求体字段与 SkinsRestorer 一致：variant/name/visibility/url（枚举值小写），
+     * 响应取 {@code skin.texture.data.value} 与 {@code skin.texture.data.signature}。
+     */
+    private CompletableFuture<UrlResult> fetchMineSkin(String url, String name) {
+        JsonObject body = new JsonObject();
+        body.addProperty("variant", "classic");   // classic=宽手臂，slim=细手臂；图片本身会自动识别
+        if (name != null && !name.isBlank()) body.addProperty("name", name);
+        body.addProperty("visibility", "unlisted"); // 不在 MineSkin 公开图库里展示
+        body.addProperty("url", url);
+        return postJsonAnyStatus(MINESKIN_ENDPOINT, body.toString(), MINESKIN_TIMEOUT_S).thenApply(res -> {
+            if (res == null || !res.isJsonObject()) return new UrlResult(null, "服务无响应");
+            JsonObject o = res.getAsJsonObject();
+            JsonElement okEl = o.get("success");
+            boolean ok = okEl != null && !okEl.isJsonNull() && okEl.getAsBoolean();
+            if (ok) {
+                JsonObject data = obj(obj(obj(o, "skin"), "texture"), "data");
+                String value = optString(data, "value");
+                if (value != null && !value.isBlank()) {
+                    return new UrlResult(new CachedSkin(value, optString(data, "signature"),
+                            "链接", System.currentTimeMillis()), null);
+                }
+                return new UrlResult(null, "响应缺少皮肤数据");
+            }
+            String err = null;
+            JsonElement errors = o.get("errors");
+            if (errors != null && errors.isJsonArray() && !errors.getAsJsonArray().isEmpty()) {
+                JsonElement first = errors.getAsJsonArray().get(0);
+                if (first.isJsonObject()) {
+                    JsonObject eo = first.getAsJsonObject();
+                    String msg = optString(eo, "message");
+                    String code = optString(eo, "code");
+                    err = (msg == null || msg.isBlank()) ? code : msg;
+                }
+            }
+            return new UrlResult(null, err == null ? "图片无法识别" : err);
+        });
     }
 
     private boolean cmdOnline(CommandSender sender, String[] args) {
@@ -741,6 +815,13 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         if (o == null) return null;
         JsonElement el = o.get(key);
         return (el == null || el.isJsonNull()) ? null : el.getAsString();
+    }
+
+    /** 取嵌套对象，缺失/类型不对都返回 null（调用链可以一路 obj(obj(...)) 不怕 NPE） */
+    private static JsonObject obj(JsonObject o, String key) {
+        if (o == null) return null;
+        JsonElement el = o.get(key);
+        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : null;
     }
 
     private static String enc(String s) {
