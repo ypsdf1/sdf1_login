@@ -1624,13 +1624,19 @@ function checkAlignment() {
         }
 
         // ---- 三个差集 ----
+        // ★ 2026-12-19：差集元素必须强制转字符串再入数组。
+        //   PHP 数组的键会把「纯数字字符串」自动转成 int（如玩家名 "112233445566"），
+        //   json_encode 于是输出成 JSON 数字；Java 的 parseJsonArrayItem 对超出 int 的
+        //   数字会落到 Double.parseDouble，String.valueOf 后变成 "1.12233445566E11"，
+        //   与 Java 本地的 "112233445566" 永远匹配不上 → 这些 key 永远进不了 pushKeys
+        //   → PHP 侧永远 missing → 无限补推（实测 737 本地只补推了 733）。
         $missing = array();
         $changed = array();
         foreach ($javaHash as $k => $h) {
             if (!isset($phpHash[$k])) {
-                $missing[] = $k;
+                $missing[] = (string)$k;
             } elseif ($phpHash[$k] !== $h) {
-                $changed[] = $k;
+                $changed[] = (string)$k;
             }
         }
         $extra = array();
@@ -1647,7 +1653,8 @@ function checkAlignment() {
                 if ($et > 1000000000000 || $et < -1000000000000) $et = (int)($et / 1000);
                 if ($et > 0 && $et <= time()) continue;
             }
-            $extra[] = $k;
+            // ★ 同 missing/changed：数字玩家名必须按字符串交给 Java（见上方说明）
+            $extra[] = (string)$k;
         }
 
         // ★ 2026-10-06 孤儿行清理（「多退少补」里的「退」）：
@@ -1780,7 +1787,9 @@ function checkAlignment() {
             'missing' => $missing,
             'changed' => $changed,
             'extra' => $extra,
-            'rows' => $rows,
+            // ★ 强制对象：$rows 的键若是连续数字（0,1,2…），json_encode 会输出 JSON 数组，
+            //   Java 端 `rowsObj instanceof Map` 判 false → 整批收回行被丢弃。
+            'rows' => (object)$rows,
             'php_count' => count($phpHash),
         ), '对账完成');
     } catch (\Throwable $e) {
@@ -2736,12 +2745,15 @@ function syncPlayerIps() {
     $db->exec("BEGIN IMMEDIATE");
     try {
         foreach ($players as $player) {
-            if (empty($player['name']) || empty($player['ip'])) {
+            // ★ 2026-12-19：绝不能再用 empty() 判空。
+            //   PHP 里 empty("0") === true，玩家名或 IP 恰好是 "0" 时会被静默跳过：
+            //   实测 test12 有一个玩家就叫 "0"，Java 每轮判 missing 并补推，PHP 每轮丢弃，
+            //   对账永远收敛不了。改成显式比较空字符串。
+            $playerName = isset($player['name']) ? trim((string)$player['name']) : '';
+            $newIp      = isset($player['ip'])   ? trim((string)$player['ip'])   : '';
+            if ($playerName === '' || $newIp === '') {
                 continue;
             }
-
-            $playerName = $player['name'];
-            $newIp = $player['ip'];
 
             // 无条件覆盖：Java 说 IP 是什么，PHP 就存什么
             $stmt = $db->prepare("INSERT OR REPLACE INTO player_ip_changes (player_name, old_ip, new_ip, changed_at, synced_at) VALUES (:player, :old, :new, :time, :synced)");
@@ -2766,10 +2778,12 @@ function syncPlayerIps() {
         @error_log("[syncPlayerIps] Transaction failed: " . $e->getMessage());
     }
 
+    // ★ 旧消息引用了本函数里根本不存在的 $changedCount/$skippedCount，
+    //   每次补推都往 PHP 错误日志刷两条 Undefined variable。
     success([
         'updated' => $updatedCount,
         'total' => count($players)
-    ], "同步IP: {$changedCount}个变更, {$skippedCount}个跳过");
+    ], "同步IP: {$updatedCount}条已更新");
 }
 
 // ===== 插件拉取商品 =====

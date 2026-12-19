@@ -50,6 +50,19 @@ function twofaClean($db) {
     $db->exec("DELETE FROM web_twofa_qr WHERE expires_at < " . time());
 }
 
+/** web_account_2fa 镜像表兜底建表（与 api/account.php acctEnsureTables() 结构一致）。
+ *  Java 端在玩家从没打开过网页账户页时也会来 pull_state/push_state，
+ *  表不存在会直接 500（实测 debug.log：no such table: web_account_2fa）。 */
+function twofaEnsureAccountTable($db) {
+    $db->exec("CREATE TABLE IF NOT EXISTS web_account_2fa (
+        player_name TEXT PRIMARY KEY,
+        totp_secret TEXT DEFAULT '',
+        recovery_codes TEXT DEFAULT '',
+        bound_at INTEGER DEFAULT 0,
+        updated_at INTEGER DEFAULT 0
+    )");
+}
+
 /** Java 侧通信校验（与 api/sn.php 同款） */
 function twofaRequireSecret() {
     $secret = getParam('secret', '');
@@ -133,6 +146,7 @@ try {
             if ($player === '' || strlen($player) > 32) error('玩家名不合法', 400);
 
             $db = getDB();
+            twofaEnsureAccountTable($db);
             $stmt = $db->prepare("SELECT totp_secret, bound_at, updated_at
                 FROM web_account_2fa WHERE player_name = :p");
             $stmt->bindValue(':p', $player, SQLITE3_TEXT);
@@ -168,6 +182,7 @@ try {
             }
 
             $db = getDB();
+            twofaEnsureAccountTable($db);
             $stmt = $db->prepare("SELECT bound_at, recovery_codes
                 FROM web_account_2fa WHERE player_name = :p");
             $stmt->bindValue(':p', $player, SQLITE3_TEXT);
