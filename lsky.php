@@ -308,10 +308,15 @@ function ticketImageAllowedPrefix() {
  * 凭据在 img.json（baseurl+key），本函数不内置敏感值。
  * 返回 ['ok'=>true,'url'=>..,'thumb'=>..] 或 ['ok'=>false,'msg'=>..]
  */
-function easyUploadFile($tmpPath, $origName) {
+function easyUploadFile($tmpPath, $origName, $force = false) {
     $cfg = loadImgJson();
-    if (!$cfg['easy']) {
+    // $force=true：调用方（如玩家皮肤托管）明确要传图床，不受「模式.type=GitHub 时 easy=false」互斥限制，
+    //   但仍要求 baseurl+key 配了真值。默认 false 保持原有行为不变。
+    if (!$cfg['easy'] && !$force) {
         return ['ok' => false, 'msg' => '图床未配置：img.json 缺少 baseurl 或 key（模式.type 留空走图床）'];
+    }
+    if ($cfg['baseurl'] === '' || $cfg['key'] === '') {
+        return ['ok' => false, 'msg' => '图床未配置：img.json 缺少 baseurl 或 key'];
     }
     $api = rtrim($cfg['baseurl'], '/') . '/api/index.php';
     $mime = 'application/octet-stream';

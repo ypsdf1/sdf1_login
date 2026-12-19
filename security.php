@@ -1365,6 +1365,7 @@ function secRateExemptMap() {
         'pay.php'            => array('query_order'),
         'land_api.php'       => array('get_add_visitor_status', 'get_visitor_status', 'add_visitor_status'),
         'minecraft_auth.php' => array('check_session'),
+        'skin.php'           => array('file', 'info'),   // 皮肤托管：公开取图/查询不计数（写操作仍限流）
         'poller_online.php'  => array(''),   // 支付补单器：只被服务端/Java 触发，自带进程锁
     );
     return $map;
