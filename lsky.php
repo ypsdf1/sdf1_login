@@ -95,6 +95,8 @@ function loadImgJson() {
         'imgrepo_full'   => '',        // owner/repo（从仓库地址提取）
         'imgrepo_branch' => 'main',   // 分支
         'imgrepo_token'  => '',        // key/登录密码（当 PAT 用）
+        // 玩家皮肤托管：每个玩家最多几张（img.json 顶层「玩家皮肤上限」，留空/非法用默认 10）
+        'skin_max'       => 10,
     ];
     $file = __DIR__ . '/img.json';
     if (!is_readable($file)) return $cfg;
@@ -110,14 +112,28 @@ function loadImgJson() {
     $cfg['type'] = $typeRaw;
     $isGhType = ($typeNorm === 'gh' || $typeNorm === 'github' || strpos($typeNorm, 'github') === 0);
 
-    // api.baseurl / api.key（新格式：嵌套在 api 对象下；兼容旧格式：顶层 baseurl/key）
-    if (isset($j['api']) && is_array($j['api'])) {
-        $cfg['baseurl'] = isset($j['api']['baseurl']) ? trim((string)$j['api']['baseurl']) : '';
-        $cfg['key'] = isset($j['api']['key']) ? trim((string)$j['api']['key']) : '';
-    } else {
-        // 兼容旧格式（生产 img.json 还没同步时）
-        $cfg['baseurl'] = isset($j['baseurl']) ? trim((string)$j['baseurl']) : '';
-        $cfg['key'] = isset($j['key']) ? trim((string)$j['key']) : '';
+    // api.baseurl / api.key（图床凭据）——代码跟着配置文件走，三种历史写法全认：
+    //   「图床api」= 仓库模板里的正式键名；「api」= 已部署配置（生产 img.json）用的短键；
+    //   顶层 baseurl/key = 最老的格式。逐键取第一个非空值，缺哪个键也不影响另一个。
+    $pickApi = function ($k) use ($j) {
+        foreach (array('图床api', 'api') as $sec) {
+            if (isset($j[$sec]) && is_array($j[$sec]) && isset($j[$sec][$k]) && trim((string)$j[$sec][$k]) !== '') {
+                return trim((string)$j[$sec][$k]);
+            }
+        }
+        return isset($j[$k]) ? trim((string)$j[$k]) : '';
+    };
+    $cfg['baseurl'] = $pickApi('baseurl');
+    $cfg['key'] = $pickApi('key');
+
+    // 玩家皮肤上限（顶层键）：配置文件说了算。两种写法都认：
+    //   数字/数字字符串          "玩家皮肤上限": 5
+    //   带备注的对象             "玩家皮肤上限": {"max": 5, "备注": [...]}
+    // 留空/非数字/<=0 时用默认值。
+    $skinMaxRaw = isset($j['玩家皮肤上限']) ? $j['玩家皮肤上限'] : null;
+    if (is_array($skinMaxRaw)) $skinMaxRaw = isset($skinMaxRaw['max']) ? $skinMaxRaw['max'] : null;
+    if (is_numeric($skinMaxRaw) && (int)$skinMaxRaw > 0) {
+        $cfg['skin_max'] = (int)$skinMaxRaw;
     }
 
     // ★ 15m44y：server 段（顶层）—— 管理员后台回复同步 GitHub 时动态拼凑正文的两个变量。

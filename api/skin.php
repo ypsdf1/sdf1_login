@@ -37,8 +37,6 @@ define('SKIN_DIR', dirname(__DIR__) . '/db/skins');
 define('SKIN_LOCAL_TTL', 1800);
 /** 皮肤最长边上限（高清皮肤 1024 足够；再大就是误传背景图） */
 define('SKIN_MAX_SIDE', 1024);
-/** 每个玩家最多托管张数（防刷：每张都会往上游推一次） */
-define('SKIN_MAX_PER_PLAYER', 10);
 
 /** 托管表兜底建表（新表名不在 Java 清单 → 自动路由到 web.db） */
 function skinEnsureTable($db) {
@@ -166,9 +164,9 @@ function skinUploadErrMsg($code) {
 
 /**
  * 把皮肤推到 GitHub 图片仓（repo.imgrepo）。
- * 路径：skins/<玩家>/<UUID>.png，返回 raw 链接。
+ * 路径：/skin/<玩家>/<UUID>/<文件名>，返回 raw 链接。
  */
-function skinPushGithub($player, $tmpPath, $uuid, $cfg) {
+function skinPushGithub($player, $tmpPath, $uuid, $fileName, $cfg) {
     $full = (string)$cfg['imgrepo_full'];
     $branch = (string)$cfg['imgrepo_branch'] !== '' ? (string)$cfg['imgrepo_branch'] : 'main';
     $token = (string)$cfg['imgrepo_token'];
@@ -179,7 +177,8 @@ function skinPushGithub($player, $tmpPath, $uuid, $cfg) {
         $token = (string)ghAppInstallationToken();   // 没有 PAT 时尝试 GitHub App 通道
     }
     $owner = explode('/', $full)[0];
-    $relPath = 'skins/' . skinSafePlayer($player) . '/' . $uuid . '.png';
+    // 仓内相对路径（用户定调）：skin/<玩家>/<UUID>/<文件名>，UUID 目录保证每张皮肤互不覆盖
+    $relPath = 'skin/' . skinSafePlayer($player) . '/' . $uuid . '/' . $fileName;
     $rawUrl = 'https://raw.githubusercontent.com/' . $full . '/' . $branch . '/'
         . implode('/', array_map('rawurlencode', explode('/', $relPath)));
     $commitMsg = 'skin: ' . $player . ' ' . $uuid;
@@ -292,6 +291,7 @@ if ($action === 'file') {
 // -------- 以下动作都要登录 --------
 if ($action === 'info') {
     $player = skinAuthPlayer();
+    $cfg = loadImgJson();
     $rows = skinRowsOfPlayer($player);
     $list = array();
     foreach ($rows as $row) {
@@ -313,7 +313,7 @@ if ($action === 'info') {
         'player' => $player,
         'base'   => getBaseUrl() . '/api/skin.php?file=',
         'count'  => count($list),
-        'max'    => SKIN_MAX_PER_PLAYER,
+        'max'    => (int)$cfg['skin_max'],
         'skins'  => $list,
     ), 'ok');
 }
@@ -323,8 +323,9 @@ if ($action === 'upload') {
     $cfg = loadImgJson();
 
     $rows = skinRowsOfPlayer($player);
-    if (count($rows) >= SKIN_MAX_PER_PLAYER) {
-        error('最多托管 ' . SKIN_MAX_PER_PLAYER . ' 张皮肤，请先删除不再使用的');
+    $maxSkins = max(1, (int)$cfg['skin_max']);
+    if (count($rows) >= $maxSkins) {
+        error('最多托管 ' . $maxSkins . ' 张皮肤，请先删除不再使用的');
     }
 
     $f = null;
@@ -359,6 +360,10 @@ if ($action === 'upload') {
     if ($bytes === false || $bytes === '') error('读取皮肤文件失败，请重试');
     $sha = hash('sha256', $bytes);
     $uuid = skinNewUuid();
+    // 仓内文件名：取上传原名（只留安全字符），没有则 skin.png
+    $origName = preg_replace('/[^A-Za-z0-9_.-]/', '_', basename((string)($f['name'] ?? '')));
+    $origName = trim((string)$origName, '._');
+    if ($origName === '' || strtolower((string)pathinfo($origName, PATHINFO_EXTENSION)) !== 'png') $origName = 'skin.png';
 
     // 本地副本（30 分钟缓存，先落盘再推上游，推失败要删掉）
     $safe = skinSafePlayer($player);
@@ -376,7 +381,7 @@ if ($action === 'upload') {
     $remotePath = '';
     $warn = '';
     if (!empty($cfg['gh_type']) && $cfg['imgrepo_mode'] === 'gh' && (string)$cfg['imgrepo_full'] !== '') {
-        $gh = skinPushGithub($player, $absPath, $uuid, $cfg);
+        $gh = skinPushGithub($player, $absPath, $uuid, $origName, $cfg);
         if (!empty($gh['ok'])) {
             $source = 'github';
             $upstream = (string)$gh['url'];
@@ -387,7 +392,7 @@ if ($action === 'upload') {
     }
     if ($upstream === '') {
         // force=true：GitHub 模式下 easy 会被 loadImgJson 置 false，但 baseurl/key 配了就该能传
-        $ez = easyUploadFile($absPath, $safe . '_skin.png', true);
+        $ez = easyUploadFile($absPath, $safe . '_' . $origName, true);
         if (!empty($ez['ok'])) {
             $source = 'easyimages';
             $upstream = (string)$ez['url'];
@@ -412,7 +417,7 @@ if ($action === 'upload') {
     $stmt->bindValue(':s', $source, SQLITE3_TEXT);
     $stmt->bindValue(':lp', $relPath, SQLITE3_TEXT);
     $stmt->bindValue(':rp', $remotePath, SQLITE3_TEXT);
-    $stmt->bindValue(':fn', $safe . '_skin.png', SQLITE3_TEXT);
+    $stmt->bindValue(':fn', $origName, SQLITE3_TEXT);
     $stmt->bindValue(':fs', strlen($bytes), SQLITE3_INTEGER);
     $stmt->bindValue(':sha', $sha, SQLITE3_TEXT);
     $stmt->bindValue(':w', $w, SQLITE3_INTEGER);
