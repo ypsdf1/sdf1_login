@@ -16,6 +16,10 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+
 import java.io.File;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -24,6 +28,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
 import java.text.SimpleDateFormat;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -77,7 +83,13 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     private static final int MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 
     private final Main plugin;
+    /** 调 Mojang / MineSkin 等可信接口：正常校验证书 */
     private final HttpClient http;
+    /**
+     * 只用下载玩家提供的图片：允许自签名证书（配置说明只要求「有 SSL」，不要求 CA 签名）。
+     * 绝不用它访问 Mojang / MineSkin，避免把这种宽松校验带到真正的账号接口上。
+     */
+    private final HttpClient imageHttp;
 
     /** 昵称(小写) → 皮肤 */
     private final Map<String, CachedSkin> cache = new ConcurrentHashMap<>();
@@ -116,6 +128,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
                 .connectTimeout(Duration.ofSeconds(HTTP_TIMEOUT_S))
                 .followRedirects(HttpClient.Redirect.NORMAL)
                 .build();
+        this.imageHttp = newImageClient();
         loadIfChanged();
     }
 
@@ -392,6 +405,34 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         return "Sdf1_login/" + plugin.getPluginMeta().getVersion() + " (skin patch)";
     }
 
+    /**
+     * 下载玩家图片专用的 HttpClient：信任自签名证书。
+     * 配置说明的口径是「必须有 SSL，不论是自签名还是 CA 签名」，即只要求加密、不验证身份；
+     * 这个客户端只用于图片地址，Mojang / MineSkin 仍走严格校验的 {@link #http}。
+     */
+    private static HttpClient newImageClient() {
+        HttpClient.Builder b = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(HTTP_TIMEOUT_S))
+                .followRedirects(HttpClient.Redirect.NORMAL);
+        try {
+            SSLContext ctx = SSLContext.getInstance("TLS");
+            ctx.init(null, new TrustManager[]{new X509TrustManager() {
+                @Override
+                public void checkClientTrusted(X509Certificate[] chain, String authType) { }
+
+                @Override
+                public void checkServerTrusted(X509Certificate[] chain, String authType) { }
+
+                @Override
+                public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+            }}, new SecureRandom());
+            b.sslContext(ctx);
+        } catch (Exception ignored) {
+            // 构造失败就用默认校验，不影响插件启动
+        }
+        return b.build();
+    }
+
     private CompletableFuture<JsonElement> request(String method, String url, String body) {
         HttpRequest req;
         try {
@@ -460,7 +501,8 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         // 规范化：缺 scheme 补 https；http 且配置里同域名写了 https 时自动补 s（要和源站走 SSL）
         String url = normalizeUrl(args[1]);
         UrlCheck check = checkUrl(url);
-        p.sendMessage("§7[皮肤] 地址: §f" + url);
+        p.sendMessage("§7[皮肤] 地址: §f" + url
+                + (probeSsl(url) ? " §8(先试 https，失败回退 http)" : ""));
         if (!check.allowed()) {
             p.sendMessage("§c[皮肤] 该地址不可用 §7(" + check.reason() + ")");
             p.sendMessage("§7当前模式: §f" + modeName() + " §7，白名单: §f" + listText(whiteList)
@@ -504,8 +546,42 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         });
     }
 
-    /** 下载并校验图片：必须是 PNG，尺寸是皮肤尺寸，大小不超过上限 */
+    /**
+     * 下载并校验图片。
+     * 裸域名白名单（如 {@code example.com}）不强制 SSL：先试 https，失败再回退纯 http 明文；
+     * 带 {@code https://} 的条目已经在上一步强制补成 https，不会走明文回退。
+     */
     private CompletableFuture<ImageData> downloadImage(String url) {
+        if (!probeSsl(url)) return downloadOnce(url);
+        String httpsUrl = "https://" + url.substring(7);
+        return downloadOnce(httpsUrl).thenCompose(first -> {
+            if (first.bytes() != null) return CompletableFuture.completedFuture(first);
+            return downloadOnce(url).thenApply(second -> second.bytes() != null ? second
+                    : new ImageData(null, "SSL: " + first.error() + "；明文: " + second.error()));
+        });
+    }
+
+    /** 该地址是否属于「先试 SSL、再试明文」：http 且名单里只有裸域名（没有 https 条目） */
+    private boolean probeSsl(String url) {
+        if (url == null || !url.regionMatches(true, 0, "http://", 0, 7)) return false;
+        String host = hostOf(url);
+        return !hasHttpsEntry(host) && hasBareEntry(host);
+    }
+
+    /** 名单里是否有同域名的裸域名条目（不带 scheme，表示不强制 SSL） */
+    private boolean hasBareEntry(String host) {
+        for (List<String> l : List.of(whiteList, blackList)) {
+            for (String e : l) {
+                String c = clean(e);
+                if (c.isEmpty() || c.contains("://")) continue;
+                if (sameHost(host, c)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** 下载一次（不换协议）：校验必须是 PNG、皮肤尺寸、大小不超过上限 */
+    private CompletableFuture<ImageData> downloadOnce(String url) {
         HttpRequest req;
         try {
             req = HttpRequest.newBuilder(URI.create(url))
@@ -517,7 +593,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         } catch (Exception e) {
             return CompletableFuture.completedFuture(new ImageData(null, "地址格式不正确"));
         }
-        return http.sendAsync(req, HttpResponse.BodyHandlers.ofByteArray()).thenApply(resp -> {
+        return imageHttp.sendAsync(req, HttpResponse.BodyHandlers.ofByteArray()).thenApply(resp -> {
             if (resp.statusCode() != 200) return new ImageData(null, "图片地址返回 HTTP " + resp.statusCode());
             byte[] b = resp.body();
             if (b == null || b.length == 0) return new ImageData(null, "图片内容为空");
@@ -969,6 +1045,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     /** 插件关闭时释放 HttpClient（Java 21+ 可关闭） */
     public void close() {
         try { http.close(); } catch (Exception ignored) { }
+        try { imageHttp.close(); } catch (Exception ignored) { }
         cache.clear();
         misses.clear();
         inFlight.clear();
