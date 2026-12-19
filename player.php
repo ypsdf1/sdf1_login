@@ -395,6 +395,7 @@ if ($currentVersion !== $BUILD_VERSION) {
         @media (max-width: 768px) { .modal.skin-modal { width: 420px; } }
         .skin-detail .preview {
             display: block; width: 148px; height: 148px; flex-shrink: 0; image-rendering: pixelated;
+            object-fit: contain;   /* canvas 是有固有比例的替换元素，不加会被拉成正方形 */
             box-sizing: border-box; border: 1px solid var(--border); border-radius: 12px; padding: 10px;
             background: repeating-conic-gradient(rgba(128,128,128,0.12) 0% 25%, transparent 0% 50%) 50% / 18px 18px;
         }
