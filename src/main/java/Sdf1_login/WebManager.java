@@ -4895,7 +4895,14 @@ public class WebManager {
         DatabaseManager dbMgr = plugin.getDb();
         if (dbMgr == null) return;
         try {
-            List<Map<String, Object>> local = dbMgr.getAllWebTxReceipts();
+            // ★ 2026-12-19：对账前先按 (detail, type) 去重（镜像表本身不删一行）。
+            //   PHP 的 web_transactions 上有 UNIQUE(detail, type)：同一笔支付宝订单只留一行，
+            //   INSERT OR REPLACE 会把旧 id 换成新 id（AUTOINCREMENT，新 id 恒更大）。
+            //   而本地镜像按 tx_id 只增不减，历史上同一订单会存多份（实测 1/246、2/256、3/320）。
+            //   拿全部行去对账 → PHP 永远差那 3 条 → 每轮补推 → 补推又被唯一索引替换回去
+            //   → 无限 ping-pong（38 vs 35 卡死数分钟，日志刷「补推 1/38 条」）。
+            List<Map<String, Object>> localAll = dbMgr.getAllWebTxReceipts();
+            List<Map<String, Object>> local = dedupeWebTxReceipts(localAll);
             AlignResult ar = alignGate("webtx", local);
             if (ar == null) return;   // 对账没做成（PHP 无答复）→ 下轮重试，不硬推
             if (ar.pulled > 0) {
@@ -4939,6 +4946,30 @@ public class WebManager {
         } catch (Exception e) {
             plugin.getLogger().warning("[充值回执] 对账异常: " + e.getClass().getSimpleName() + ": " + e.getMessage());
         }
+    }
+
+    /**
+     * 充值回执「对账视图」去重：同一 (detail, type) 只保留 tx_id 最大的一条。
+     *
+     * 为什么不删镜像行：web_tx_receipts 是 PHP 被清空时的唯一恢复源，删了就真丢了；
+     * 这里只影响参与对账的那份列表，表里 38 条原样保留。
+     * 为什么留 tx_id 最大的：PHP 侧一旦被 INSERT OR REPLACE 换过，现存行一定是新 id
+     * （AUTOINCREMENT 单调递增），所以最大 id 才是 PHP 现在持有的那条。
+     * detail 为空的行不参与合并（不同类型/不同 id 的空 detail 行本就是不同流水）。
+     */
+    private static List<Map<String, Object>> dedupeWebTxReceipts(List<Map<String, Object>> rows) {
+        Map<String, Map<String, Object>> keep = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            String detail = strOf(row.get("detail"));
+            String key = detail.isEmpty()
+                    ? "#id:" + longOf(row.get("id"))
+                    : strOf(row.get("type")) + "|" + detail;
+            Map<String, Object> prev = keep.get(key);
+            if (prev == null || longOf(row.get("id")) > longOf(prev.get("id"))) {
+                keep.put(key, row);
+            }
+        }
+        return new ArrayList<>(keep.values());
     }
 
     /** 把 Bukkit 的一条封禁转成对账行（字段名必须与 PHP 侧 map 之后的叫法一致） */
