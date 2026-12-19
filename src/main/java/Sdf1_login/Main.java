@@ -81,6 +81,8 @@ public class Main extends JavaPlugin
     private AIChatManager aiChatManager;
     public GUIManager gui;
     public AssistFeatures assistFeatures;
+    /** 万用皮肤补丁：上线并发查询多个皮肤源 + 内存缓存 */
+    public SkinPatchManager skinPatch;
     private ChatInputManager chatInput;
     private VerificationManager verification;
     private RiskControlManager riskControl;
@@ -633,6 +635,12 @@ public class Main extends JavaPlugin
         assistFeatures = new AssistFeatures(this);
         getServer().getPluginManager().registerEvents(assistFeatures, this);
         assistFeatures.startPotionScanner();
+
+        // ===== 万用皮肤补丁：上线并发查询多个皮肤源，谁先返回用谁的；内存缓存，下次进服优先命中 =====
+        skinPatch = new SkinPatchManager(this);
+        getServer().getPluginManager().registerEvents(skinPatch, this);
+        if (getCommand("skin") != null) getCommand("skin").setExecutor(skinPatch);
+        if (getCommand("皮肤") != null) getCommand("皮肤").setExecutor(skinPatch);
 
         // ===== 5. 其他管理器 =====
         email = new EmailManager(config);
@@ -1200,6 +1208,7 @@ public class Main extends JavaPlugin
         }
         if (garbage != null) garbage.close();
         if (assistFeatures != null) assistFeatures.close();
+        if (skinPatch != null) skinPatch.close();
         if (aiChatManager != null) aiChatManager.onDisable();
         if (chatTransPool != null) {
             chatTransPool.shutdownNow();

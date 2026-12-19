@@ -305,3 +305,9 @@ commands:
   ping:
     description: ICMP探测（Windows风格默认4包，-t不支持）
     usage: /ping [-n 或 -c 次数] <主机>
+  skin:
+    description: 万用皮肤补丁（链接/正版/更新/缓存/白黑名单）
+    usage: /skin [url|ol|update|get|add|remove|model|cache]
+  皮肤:
+    description: 万用皮肤补丁（中文）
+    usage: /皮肤 [url|ol|update|get|add|remove|model|cache]

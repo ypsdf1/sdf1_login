@@ -1,0 +1,761 @@
+package Sdf1_login;
+
+import com.destroystokyo.paper.profile.PlayerProfile;
+import com.destroystokyo.paper.profile.ProfileProperty;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import org.bukkit.Bukkit;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandExecutor;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabCompleter;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerJoinEvent;
+
+import java.io.File;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.text.SimpleDateFormat;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * 万用皮肤补丁（服务端版）：
+ * <ul>
+ *   <li>玩家上线后，并发查询多个皮肤站（Mojang / BlessingSkin 系站点），谁先返回用谁的；</li>
+ *   <li>结果缓存在内存里，同一个昵称下次进服直接取缓存；</li>
+ *   <li>配置来自 {@code 万用皮肤补丁/skin.md}（通用模板自动释放/补行，按 mtime 热更新）。</li>
+ * </ul>
+ *
+ * <p>思路参考 CustomSkinLoader（客户端模组）的多加载源 + Profile 缓存，
+ * 但这是服务端实现：通过 {@link Player#setPlayerProfile(PlayerProfile)} 下发 textures 属性，
+ * 没有搬运它的任何代码。</p>
+ */
+public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter {
+
+    /** 相对插件数据目录的配置文件 */
+    private static final String REL_PATH = "万用皮肤补丁/skin.md";
+
+    /** 并发查询的总等待上限（秒）：超时没结果就放弃本轮 */
+    private static final int FETCH_TIMEOUT_S = 8;
+    /** 单个 HTTP 请求超时（秒） */
+    private static final int HTTP_TIMEOUT_S = 6;
+    /** 查不到时的负缓存（毫秒）：避免玩家反复进服时反复打接口 */
+    private static final long MISS_TTL_MS = 5 * 60_000L;
+    /** 负缓存条目上限，超过就整体清空（很小的表） */
+    private static final int MISS_MAX = 1000;
+    /** 上线后延迟多少 tick 再处理（让登录/验证插件先完成） */
+    private static final long JOIN_DELAY_TICKS = 10L;
+
+    private final Main plugin;
+    private final HttpClient http;
+
+    /** 昵称(小写) → 皮肤 */
+    private final Map<String, CachedSkin> cache = new ConcurrentHashMap<>();
+    /** 昵称(小写) → 上次查不到的时间 */
+    private final Map<String, Long> misses = new ConcurrentHashMap<>();
+    /** 正在查询中的昵称，防重复请求 */
+    private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+
+    // ---- skin.md 配置（volatile：异步线程读到的永远是一个完整快照）----
+    private volatile UrlMode mode = UrlMode.OFF;
+    private volatile List<String> whiteList = List.of();
+    private volatile List<String> blackList = List.of();
+    private volatile List<SkinSource> sources = defaultSources();
+
+    private File file;
+    private long lastModified = Long.MIN_VALUE;
+
+    /** 一个缓存下来的皮肤：textures 属性 + 来源 + 缓存时间 */
+    public record CachedSkin(String value, String signature, String source, long ts) {}
+
+    /** 一个皮肤源：label 只用于日志/提示；baseUrl 为空表示 Mojang 官方接口 */
+    private record SkinSource(String label, String baseUrl) {}
+
+    /** URL 校验模式 */
+    private enum UrlMode { OFF, WHITE, BLACK }
+
+    public SkinPatchManager(Main plugin) {
+        this.plugin = plugin;
+        this.http = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(HTTP_TIMEOUT_S))
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .build();
+        loadIfChanged();
+    }
+
+    // ==================== 配置加载 ====================
+
+    /** 文件有变化才重新加载（mtime 指纹） */
+    public synchronized void loadIfChanged() {
+        File f = resolveFile();
+        if (f == null) return;
+        long lm = f.lastModified();
+        if (lm == lastModified) return;
+        lastModified = lm;
+        try {
+            parse(Files.readString(f.toPath(), StandardCharsets.UTF_8));
+            plugin.getLogger().info("[皮肤] 已加载 " + REL_PATH + "：模式=" + mode
+                    + "，白名单" + whiteList.size() + "条，黑名单" + blackList.size() + "条"
+                    + "，皮肤源=" + labels(sources));
+        } catch (Exception e) {
+            plugin.getLogger().warning("[皮肤] " + REL_PATH + " 解析失败，沿用上一次配置: " + e.getMessage());
+        }
+    }
+
+    /** 数据目录优先；缺失时从 jar 释放；都没有返回 null */
+    private File resolveFile() {
+        if (file != null && file.exists()) return file;
+        File f = new File(plugin.getDataFolder(), REL_PATH);
+        if (!f.exists()) {
+            try {
+                if (plugin.getResource(REL_PATH) != null) {
+                    f.getParentFile().mkdirs();
+                    plugin.saveResource(REL_PATH, false);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        file = f.exists() ? f : null;
+        return file;
+    }
+
+    /**
+     * 解析配置区表格：{@code | 选项 | 参数值 | 说明 |}。
+     * ★ 只看「配置区域开始」到「配置区域结束」之间，后面的示例表格里有同名行（模式/白名单），
+     *   越界解析会把示例值当成真配置。
+     */
+    private void parse(String text) {
+        UrlMode m = UrlMode.OFF;
+        List<String> white = new ArrayList<>();
+        List<String> black = new ArrayList<>();
+        List<SkinSource> src = new ArrayList<>();
+        boolean sawSources = false;
+
+        int start = text.indexOf("配置区域开始");
+        int end = text.indexOf("配置区域结束");
+        String region = (start >= 0 && end > start) ? text.substring(start, end) : text;
+
+        for (String line : region.split("\n")) {
+            String t = line.trim();
+            if (!t.startsWith("|")) continue;
+            List<String> cells = splitRow(t);
+            if (cells.size() < 2) continue;
+            String key = clean(cells.get(0));
+            String val = clean(cells.get(1));
+            switch (key) {
+                case "模式" -> m = parseMode(val);
+                case "url白名单", "URL白名单" -> white = splitBr(val);
+                case "url黑名单", "URL黑名单" -> black = splitBr(val);
+                case "皮肤源" -> { sawSources = true; src = parseSources(val); }
+                default -> { }
+            }
+        }
+        // 没写「皮肤源」行 → 用默认源；写了但留空 → 关闭自动查询（只用缓存）
+        if (!sawSources) src = defaultSources();
+        mode = m;
+        whiteList = List.copyOf(white);
+        blackList = List.copyOf(black);
+        sources = List.copyOf(src);
+    }
+
+    private static UrlMode parseMode(String v) {
+        String s = v == null ? "" : v.trim().toLowerCase(Locale.ROOT);
+        return switch (s) {
+            case "1", "黑名单", "black" -> UrlMode.BLACK;
+            case "2", "白名单", "white", "true" -> UrlMode.WHITE;
+            default -> UrlMode.OFF; // 空、*、0、false、关闭、off 都表示不校验
+        };
+    }
+
+    private static List<SkinSource> defaultSources() {
+        // 默认：正版接口 + LittleSkin（BlessingSkin 系，实测可用）
+        return List.of(new SkinSource("Mojang", null),
+                new SkinSource("littleskin.cn", "https://littleskin.cn"));
+    }
+
+    private static List<SkinSource> parseSources(String v) {
+        List<SkinSource> out = new ArrayList<>();
+        for (String raw : splitBr(v)) {
+            String s = clean(raw);
+            if (s.isEmpty()) continue;
+            if (s.equalsIgnoreCase("mojang") || s.equals("正版") || s.equalsIgnoreCase("official")) {
+                out.add(new SkinSource("Mojang", null));
+                continue;
+            }
+            String base = s.contains("://") ? s : "https://" + s;
+            String host = hostOf(base);
+            if (host == null || host.isBlank()) continue;
+            boolean dup = out.stream().anyMatch(o -> o.baseUrl() != null && host.equalsIgnoreCase(o.label()));
+            if (!dup) out.add(new SkinSource(host, trimSlash(base)));
+        }
+        return out;
+    }
+
+    private static String labels(List<SkinSource> srcs) {
+        List<String> out = new ArrayList<>();
+        for (SkinSource s : srcs) out.add(s.label());
+        return out.isEmpty() ? "无" : String.join(",", out);
+    }
+
+    // ==================== 上线加载 ====================
+
+    @EventHandler
+    public void onJoin(PlayerJoinEvent e) {
+        Player p = e.getPlayer();
+        // 延迟一点：登录/验证/OAuth 插件可能还会改动 Profile，先让它们完成
+        Bukkit.getScheduler().runTaskLater(plugin, () -> begin(p), JOIN_DELAY_TICKS);
+    }
+
+    /** 进服入口：登录 Profile 自带皮肤 > 内存缓存 > 并发查询 */
+    private void begin(Player p) {
+        if (!p.isOnline()) return;
+        loadIfChanged();
+        String name = p.getName();
+        String key = key(name);
+
+        // ① 真实账号登录带下来的 textures（正版/OAuth）：最权威，直接缓存
+        ProfileProperty existing = texturesProperty(p.getPlayerProfile());
+        if (existing != null) {
+            cache.put(key, new CachedSkin(existing.getValue(), existing.getSignature(),
+                    "登录账号", System.currentTimeMillis()));
+            return;
+        }
+        // ② 内存缓存优先
+        CachedSkin hit = cache.get(key);
+        if (hit != null) {
+            apply(p, hit);
+            return;
+        }
+        // ③ 负缓存期内不重复查询
+        Long missAt = misses.get(key);
+        if (missAt != null && System.currentTimeMillis() - missAt < MISS_TTL_MS) return;
+        if (!inFlight.add(key)) return;
+
+        List<SkinSource> srcs = sources;
+        plugin.getLogger().info("[皮肤] " + name + " 开始并发查询: " + labels(srcs));
+        race(srcs, name).whenComplete((skin, t) -> Bukkit.getScheduler().runTask(plugin, () -> {
+            inFlight.remove(key);
+            if (skin == null) {
+                if (misses.size() > MISS_MAX) misses.clear();
+                misses.put(key, System.currentTimeMillis());
+                plugin.getLogger().info("[皮肤] " + name + " 各皮肤源均无结果");
+                return;
+            }
+            misses.remove(key);
+            cache.put(key, skin);
+            evictIfNeeded();
+            if (p.isOnline()) {
+                apply(p, skin);
+                plugin.getLogger().info("[皮肤] " + name + " ← " + skin.source() + " 已应用");
+            }
+        }));
+    }
+
+    /** 缓存上限保护：超过 5000 条时按缓存时间淘汰最旧的，保留最近 4000 条 */
+    private void evictIfNeeded() {
+        if (cache.size() <= 5000) return;
+        List<Map.Entry<String, CachedSkin>> all = new ArrayList<>(cache.entrySet());
+        all.sort(Map.Entry.comparingByValue(java.util.Comparator.comparingLong(CachedSkin::ts)));
+        int drop = all.size() - 4000;
+        for (int i = 0; i < drop; i++) {
+            Map.Entry<String, CachedSkin> en = all.get(i);
+            cache.remove(en.getKey(), en.getValue());
+        }
+    }
+
+    /** 并发查询：第一个拿到皮肤的源获胜；全部失败/超时返回 null */
+    private CompletableFuture<CachedSkin> race(List<SkinSource> srcs, String name) {
+        CompletableFuture<CachedSkin> winner = new CompletableFuture<>();
+        if (srcs.isEmpty()) return CompletableFuture.completedFuture(null);
+        AtomicInteger left = new AtomicInteger(srcs.size());
+        for (SkinSource src : srcs) {
+            fetchFrom(src, name).whenComplete((skin, t) -> {
+                if (skin != null) winner.complete(skin);
+                else if (left.decrementAndGet() == 0) winner.complete(null);
+            });
+        }
+        return winner.completeOnTimeout(null, FETCH_TIMEOUT_S, TimeUnit.SECONDS);
+    }
+
+    private CompletableFuture<CachedSkin> fetchFrom(SkinSource src, String name) {
+        return src.baseUrl() == null ? fetchMojang(name) : fetchYggdrasil(src.baseUrl(), name);
+    }
+
+    /** Mojang 官方：昵称 → UUID → 带签名的 textures 属性 */
+    private CompletableFuture<CachedSkin> fetchMojang(String name) {
+        return getJson("https://api.mojang.com/users/profiles/minecraft/" + enc(name)).thenCompose(res -> {
+            String id = (res != null && res.isJsonObject()) ? optString(res.getAsJsonObject(), "id") : null;
+            if (id == null || id.isBlank()) return CompletableFuture.completedFuture(null);
+            return getJson("https://sessionserver.mojang.com/session/minecraft/profile/"
+                    + id + "?unsigned=false").thenApply(prof -> texturesOf(prof, "Mojang"));
+        });
+    }
+
+    /** BlessingSkin 系（LittleSkin 等）：Yggdrasil 公开接口按昵称取档案 */
+    private CompletableFuture<CachedSkin> fetchYggdrasil(String baseUrl, String name) {
+        String api = trimSlash(baseUrl) + "/api/yggdrasil";
+        JsonArray body = new JsonArray();
+        body.add(name);
+        return postJson(api + "/api/profiles/minecraft", body.toString()).thenCompose(res -> {
+            String id = null;
+            if (res != null && res.isJsonArray()) {
+                JsonArray arr = res.getAsJsonArray();
+                if (arr.size() > 0 && arr.get(0).isJsonObject()) id = optString(arr.get(0).getAsJsonObject(), "id");
+            }
+            if (id == null || id.isBlank()) return CompletableFuture.completedFuture(null);
+            return getJson(api + "/sessionserver/session/minecraft/profile/" + id + "?unsigned=false")
+                    .thenApply(prof -> texturesOf(prof, hostOf(baseUrl)));
+        });
+    }
+
+    /** 从 profile JSON 里取 textures 属性（value + signature） */
+    private static CachedSkin texturesOf(JsonElement profEl, String source) {
+        if (profEl == null || !profEl.isJsonObject()) return null;
+        JsonArray props = profEl.getAsJsonObject().getAsJsonArray("properties");
+        if (props == null) return null;
+        for (JsonElement el : props) {
+            if (!el.isJsonObject()) continue;
+            JsonObject o = el.getAsJsonObject();
+            if (!"textures".equals(optString(o, "name"))) continue;
+            String value = optString(o, "value");
+            if (value == null || value.isEmpty()) continue;
+            return new CachedSkin(value, optString(o, "signature"), source, System.currentTimeMillis());
+        }
+        return null;
+    }
+
+    /** 把皮肤应用到在线玩家（必须主线程） */
+    private void apply(Player p, CachedSkin s) {
+        PlayerProfile prof = p.getPlayerProfile();
+        ProfileProperty pp = (s.signature() == null || s.signature().isBlank())
+                ? new ProfileProperty("textures", s.value())
+                : new ProfileProperty("textures", s.value(), s.signature());
+        prof.setProperty(pp);
+        p.setPlayerProfile(prof);
+    }
+
+    private static ProfileProperty texturesProperty(PlayerProfile prof) {
+        if (prof == null) return null;
+        for (ProfileProperty pp : prof.getProperties()) {
+            if ("textures".equals(pp.getName()) && pp.getValue() != null && !pp.getValue().isEmpty()) return pp;
+        }
+        return null;
+    }
+
+    // ==================== HTTP ====================
+
+    private CompletableFuture<JsonElement> getJson(String url) {
+        return request("GET", url, null);
+    }
+
+    private CompletableFuture<JsonElement> postJson(String url, String body) {
+        return request("POST", url, body);
+    }
+
+    private CompletableFuture<JsonElement> request(String method, String url, String body) {
+        HttpRequest req;
+        try {
+            HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(HTTP_TIMEOUT_S))
+                    .header("User-Agent", "Sdf1_login/" + plugin.getPluginMeta().getVersion() + " (skin patch)")
+                    .header("Accept", "application/json");
+            if ("POST".equals(method)) {
+                b.header("Content-Type", "application/json");
+                b.POST(HttpRequest.BodyPublishers.ofString(body == null ? "" : body, StandardCharsets.UTF_8));
+            } else {
+                b.GET();
+            }
+            req = b.build();
+        } catch (Exception e) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return http.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+                .thenApply(resp -> {
+                    if (resp.statusCode() != 200) return null;
+                    try {
+                        return JsonParser.parseString(resp.body());
+                    } catch (Exception e) {
+                        return null;
+                    }
+                })
+                .exceptionally(t -> null);
+    }
+
+    // ==================== 指令 ====================
+
+    @Override
+    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        loadIfChanged();
+        if (args.length == 0) { help(sender, label); return true; }
+        switch (args[0].toLowerCase(Locale.ROOT)) {
+            case "url" -> { return cmdUrl(sender, args); }
+            case "ol", "正版" -> { return cmdOnline(sender, args); }
+            case "update", "更新" -> { return cmdUpdate(sender); }
+            case "get", "获取" -> { return cmdGet(sender, args); }
+            case "add", "添加" -> { return cmdList(sender, args, true); }
+            case "remove", "del", "删除" -> { return cmdList(sender, args, false); }
+            case "model", "模式" -> { return cmdModel(sender, args); }
+            case "cache", "缓存" -> { return cmdCache(sender); }
+            default -> { help(sender, label); return true; }
+        }
+    }
+
+    private void help(CommandSender s, String label) {
+        s.sendMessage("§a§l万用皮肤补丁 §7(" + label + ")");
+        s.sendMessage("§e/" + label + " §7- 查看帮助");
+        s.sendMessage("§e/" + label + " url <图片直链> §7- 用链接设置自己的皮肤");
+        s.sendMessage("§e/" + label + " ol <玩家名> §7- 用正版玩家的皮肤");
+        s.sendMessage("§e/" + label + " update §7- 清缓存并重新查询");
+        s.sendMessage("§e/" + label + " get [玩家] §7- 查看皮肤缓存");
+        s.sendMessage("§e/" + label + " add <地址> §7- 加白/加黑一个地址 §8(管理员)");
+        s.sendMessage("§e/" + label + " remove <地址> §7- 删除一个地址 §8(管理员)");
+        s.sendMessage("§e/" + label + " model [white|black|off] §7- 查看/切换 URL 模式 §8(管理员)");
+        s.sendMessage("§7当前模式: §f" + modeName() + " §7，皮肤源: §f" + labels(sources)
+                + " §7，缓存 §f" + cache.size() + " §7个");
+    }
+
+    private boolean cmdUrl(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player p)) { sender.sendMessage("§c只有玩家可以使用该指令"); return true; }
+        if (args.length < 2) { p.sendMessage("§c用法: /skin url <图片直链>"); return true; }
+        String url = args[1];
+        if (!urlAllowed(url)) {
+            p.sendMessage("§c该地址不在允许范围内（当前模式: " + modeName() + "）");
+            return true;
+        }
+        CachedSkin s = urlSkin(url, p.getName(), p.getUniqueId());
+        cache.put(key(p.getName()), s);
+        apply(p, s);
+        p.sendMessage("§a[皮肤] §f已应用链接皮肤: §e" + url);
+        return true;
+    }
+
+    /** 把图片直链包装成 textures 属性（无签名；客户端是否接受取决于它对域名/签名的校验） */
+    private static CachedSkin urlSkin(String url, String name, UUID id) {
+        JsonObject tex = new JsonObject();
+        JsonObject textures = new JsonObject();
+        JsonObject skin = new JsonObject();
+        skin.addProperty("url", url);
+        textures.add("SKIN", skin);
+        tex.add("textures", textures);
+        tex.addProperty("profileName", name);
+        tex.addProperty("profileId", id.toString().replace("-", ""));
+        String value = Base64.getEncoder().encodeToString(tex.toString().getBytes(StandardCharsets.UTF_8));
+        return new CachedSkin(value, null, "链接", System.currentTimeMillis());
+    }
+
+    private boolean cmdOnline(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player p)) { sender.sendMessage("§c只有玩家可以使用该指令"); return true; }
+        if (args.length < 2) { p.sendMessage("§c用法: /skin ol <玩家名>"); return true; }
+        String target = args[1];
+        p.sendMessage("§7正在查询 §e" + target + " §7的正版皮肤…");
+        fetchMojang(target).whenComplete((skin, t) -> Bukkit.getScheduler().runTask(plugin, () -> {
+            if (skin == null) { p.sendMessage("§c未找到 §e" + target + " §c的正版皮肤"); return; }
+            CachedSkin s = new CachedSkin(skin.value(), skin.signature(),
+                    "Mojang(" + target + ")", System.currentTimeMillis());
+            cache.put(key(p.getName()), s);
+            apply(p, s);
+            p.sendMessage("§a[皮肤] §f已应用 §e" + target + " §f的正版皮肤");
+        }));
+        return true;
+    }
+
+    private boolean cmdUpdate(CommandSender sender) {
+        if (!(sender instanceof Player p)) { sender.sendMessage("§c只有玩家可以使用该指令"); return true; }
+        String k = key(p.getName());
+        cache.remove(k);
+        misses.remove(k);
+        p.sendMessage("§a[皮肤] §f已清除你的皮肤缓存，重新查询…");
+        begin(p);
+        return true;
+    }
+
+    private boolean cmdGet(CommandSender sender, String[] args) {
+        String target = args.length >= 2 ? args[1]
+                : (sender instanceof Player p ? p.getName() : null);
+        if (target == null) { sender.sendMessage("§c用法: /skin get <玩家>"); return true; }
+        CachedSkin s = cache.get(key(target));
+        if (s == null) {
+            sender.sendMessage("§7" + target + " 暂无皮肤缓存"
+                    + (misses.containsKey(key(target)) ? "（上次查询无结果）" : ""));
+            return true;
+        }
+        sender.sendMessage("§a[皮肤] §f" + target + " §7来源: §e" + s.source()
+                + " §7缓存于: §e" + new SimpleDateFormat("HH:mm:ss").format(new Date(s.ts()))
+                + (s.signature() == null || s.signature().isBlank() ? " §8(无签名)" : " §8(已签名)"));
+        return true;
+    }
+
+    private boolean cmdList(CommandSender sender, String[] args, boolean add) {
+        if (!canAdmin(sender)) { sender.sendMessage("§c你没有权限（需要 OP 或管理员 tag）"); return true; }
+        if (args.length < 2) {
+            sender.sendMessage("§c用法: /skin " + (add ? "add" : "remove") + " <地址>");
+            return true;
+        }
+        String url = args[1];
+        List<String> white = new ArrayList<>(whiteList);
+        List<String> black = new ArrayList<>(blackList);
+        List<String> list = (mode == UrlMode.BLACK) ? black : white;
+        if (add) {
+            if (!list.contains(url)) list.add(url);
+        } else {
+            list.remove(url);
+        }
+        Map<String, String> rows = new LinkedHashMap<>();
+        rows.put("url白名单", String.join("<br>", white));
+        rows.put("url黑名单", String.join("<br>", black));
+        sender.sendMessage(writeConfigRows(rows)
+                ? "§a[皮肤] §f列表已更新并重载（当前模式: " + modeName() + "）"
+                : "§c写入配置失败，请检查 " + REL_PATH + " 是否可写");
+        return true;
+    }
+
+    private boolean cmdModel(CommandSender sender, String[] args) {
+        if (args.length < 2) {
+            sender.sendMessage("§a[皮肤] §f当前 URL 模式: §e" + modeName()
+                    + " §7(白名单 " + whiteList.size() + " 条，黑名单 " + blackList.size() + " 条)");
+            return true;
+        }
+        if (!canAdmin(sender)) { sender.sendMessage("§c你没有权限（需要 OP 或管理员 tag）"); return true; }
+        String v = args[1].toLowerCase(Locale.ROOT);
+        UrlMode m = switch (v) {
+            case "white", "白名单", "2", "true" -> UrlMode.WHITE;
+            case "black", "黑名单", "1" -> UrlMode.BLACK;
+            default -> UrlMode.OFF; // off/false/关/0
+        };
+        String text = m == UrlMode.WHITE ? "白名单" : m == UrlMode.BLACK ? "黑名单" : "关闭";
+        boolean ok = writeConfigRows(Map.of("模式", text));
+        sender.sendMessage(ok ? "§a[皮肤] §f模式已切换为 §e" + modeName() : "§c写入配置失败");
+        return true;
+    }
+
+    private boolean cmdCache(CommandSender sender) {
+        if (!canAdmin(sender)) { sender.sendMessage("§c你没有权限（需要 OP 或管理员 tag）"); return true; }
+        sender.sendMessage("§a[皮肤] §f内存缓存 §e" + cache.size() + " §f个，负缓存 §e" + misses.size() + " §f个");
+        int i = 0;
+        for (Map.Entry<String, CachedSkin> en : cache.entrySet()) {
+            if (i++ >= 20) { sender.sendMessage("§7…"); break; }
+            sender.sendMessage("§7- §f" + en.getKey() + " §7← §e" + en.getValue().source());
+        }
+        return true;
+    }
+
+    private boolean canAdmin(CommandSender s) {
+        return s.isOp() || plugin.isAdmin(s);
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        if (args.length == 1) {
+            return filter(List.of("url", "ol", "update", "get", "add", "remove", "model", "cache"), args[0]);
+        }
+        if (args.length == 2) {
+            switch (args[0].toLowerCase(Locale.ROOT)) {
+                case "get", "ol":
+                    List<String> names = new ArrayList<>();
+                    for (Player p : Bukkit.getOnlinePlayers()) names.add(p.getName());
+                    return filter(names, args[1]);
+                case "model":
+                    return filter(List.of("white", "black", "off"), args[1]);
+                default:
+                    return List.of();
+            }
+        }
+        return List.of();
+    }
+
+    private static List<String> filter(List<String> options, String prefix) {
+        String p = prefix == null ? "" : prefix.toLowerCase(Locale.ROOT);
+        List<String> out = new ArrayList<>();
+        for (String o : options) if (o.toLowerCase(Locale.ROOT).startsWith(p)) out.add(o);
+        return out;
+    }
+
+    // ==================== URL 校验 ====================
+
+    private boolean urlAllowed(String url) {
+        UrlMode m = mode;
+        if (m == UrlMode.OFF) return true;
+        if (url == null || url.isBlank()) return false;
+        boolean hit = matchesAny(url, m == UrlMode.BLACK ? blackList : whiteList);
+        return m == UrlMode.BLACK ? !hit : hit;
+    }
+
+    private static boolean matchesAny(String url, List<String> entries) {
+        URI u;
+        try { u = URI.create(url); } catch (Exception e) { return false; }
+        if (u.getScheme() == null || u.getHost() == null) return false;
+        for (String raw : entries) {
+            String e = clean(raw);
+            if (e.isEmpty()) continue;
+            if (e.startsWith("http://") || e.startsWith("https://")) {
+                URI eu;
+                try { eu = URI.create(e); } catch (Exception ex) { continue; }
+                if (eu.getScheme() == null || eu.getHost() == null) continue;
+                if (!u.getScheme().equalsIgnoreCase(eu.getScheme())) continue;
+                if (!sameHost(u.getHost(), eu.getHost())) continue;
+                String ep = eu.getPath() == null ? "" : eu.getPath();
+                String p = u.getPath() == null ? "" : u.getPath();
+                if (ep.isEmpty() || ep.equals("/") || p.startsWith(ep)) return true;
+            } else if (sameHost(u.getHost(), e)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean sameHost(String h, String e) {
+        if (h == null || e == null) return false;
+        h = h.toLowerCase(Locale.ROOT);
+        e = e.toLowerCase(Locale.ROOT);
+        return h.equals(e) || h.endsWith("." + e);
+    }
+
+    private String modeName() {
+        return switch (mode) {
+            case WHITE -> "白名单";
+            case BLACK -> "黑名单";
+            default -> "关闭(允许全部)";
+        };
+    }
+
+    // ==================== 配置写回 ====================
+
+    /** 把若干配置行写回 skin.md（只改配置区内对应行，其余原样保留） */
+    private synchronized boolean writeConfigRows(Map<String, String> rows) {
+        File f = resolveFile();
+        if (f == null) return false;
+        try {
+            List<String> lines = Files.readAllLines(f.toPath(), StandardCharsets.UTF_8);
+            boolean inRegion = false;
+            int lastTableRow = -1;
+            for (Map.Entry<String, String> en : rows.entrySet()) {
+                String key = en.getKey();
+                String val = en.getValue() == null ? "" : en.getValue().replace("|", "\\|");
+                boolean done = false;
+                inRegion = false;
+                for (int i = 0; i < lines.size(); i++) {
+                    String t = lines.get(i).trim();
+                    if (t.contains("配置区域开始")) { inRegion = true; continue; }
+                    if (t.contains("配置区域结束")) break;
+                    if (!inRegion || !t.startsWith("|")) continue;
+                    lastTableRow = i;
+                    List<String> cells = splitRow(t);
+                    if (cells.isEmpty() || !clean(cells.get(0)).equals(key)) continue;
+                    StringBuilder sb = new StringBuilder("| ").append(key).append(" | ").append(val).append(" |");
+                    for (int c = 2; c < cells.size(); c++) sb.append(' ').append(cells.get(c).trim()).append(" |");
+                    lines.set(i, sb.toString());
+                    done = true;
+                    break;
+                }
+                if (!done && lastTableRow >= 0) {
+                    lines.add(lastTableRow + 1, "| " + key + " | " + val + " | |");
+                }
+            }
+            Files.write(f.toPath(), lines, StandardCharsets.UTF_8);
+            lastModified = Long.MIN_VALUE; // 强制重新解析
+            loadIfChanged();
+            return true;
+        } catch (Exception e) {
+            plugin.getLogger().warning("[皮肤] 写回 " + REL_PATH + " 失败: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // ==================== 小工具 ====================
+
+    /** 拆 Markdown 表格行：去掉首尾竖线后按未转义的 | 切分 */
+    private static List<String> splitRow(String line) {
+        String s = line.trim();
+        if (s.startsWith("|")) s = s.substring(1);
+        if (s.endsWith("|")) s = s.substring(0, s.length() - 1);
+        List<String> cells = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '|' && (i == 0 || s.charAt(i - 1) != '\\')) {
+                cells.add(cur.toString());
+                cur.setLength(0);
+            } else {
+                cur.append(c);
+            }
+        }
+        cells.add(cur.toString());
+        return cells;
+    }
+
+    /** 去反引号/空白 */
+    private static String clean(String s) {
+        if (s == null) return "";
+        return s.trim().replaceAll("^`+|`+$", "").trim();
+    }
+
+    private static List<String> splitBr(String v) {
+        List<String> out = new ArrayList<>();
+        if (v == null) return out;
+        for (String s : v.split("(?i)<br\\s*/?>")) {
+            String t = clean(s);
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
+    private static String trimSlash(String s) {
+        if (s == null) return "";
+        String t = s.trim();
+        while (t.endsWith("/")) t = t.substring(0, t.length() - 1);
+        return t;
+    }
+
+    private static String hostOf(String url) {
+        try {
+            URI u = URI.create(url.contains("://") ? url : "https://" + url);
+            return u.getHost() == null ? url : u.getHost();
+        } catch (Exception e) {
+            return url;
+        }
+    }
+
+    private static String optString(JsonObject o, String key) {
+        if (o == null) return null;
+        JsonElement el = o.get(key);
+        return (el == null || el.isJsonNull()) ? null : el.getAsString();
+    }
+
+    private static String enc(String s) {
+        return URLEncoder.encode(s, StandardCharsets.UTF_8);
+    }
+
+    private static String key(String name) {
+        return name == null ? "" : name.toLowerCase(Locale.ROOT);
+    }
+
+    /** 插件关闭时释放 HttpClient（Java 21+ 可关闭） */
+    public void close() {
+        try { http.close(); } catch (Exception ignored) { }
+        cache.clear();
+        misses.clear();
+        inFlight.clear();
+    }
+}
