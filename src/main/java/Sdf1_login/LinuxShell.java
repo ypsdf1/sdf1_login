@@ -1,7 +1,15 @@
 package Sdf1_login;
 
+import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.AsyncPlayerChatEvent;
+import org.bukkit.event.player.PlayerCommandPreprocessEvent;
+import org.bukkit.event.server.ServerCommandEvent;
+import org.bukkit.scheduler.BukkitTask;
 
 import java.io.File;
 import java.io.IOException;
@@ -50,7 +58,31 @@ import java.util.regex.Pattern;
  *
  * 会话：每个 sender（玩家或控制台）独立 cwd，初始 /plugins。
  */
-public class LinuxShell {
+public class LinuxShell implements Listener {
+
+    /** rm -i / -y 的确认等待时长：3 秒（60 ticks） */
+    private static final long RM_CONFIRM_TICKS = 60L;
+    private static final long RM_CONFIRM_TIMEOUT_MS = 3000L;
+
+    /** 每个会话（玩家名 / console）最多一条待确认的 rm */
+    private final Map<String, PendingRm> pendingRm = new ConcurrentHashMap<>();
+
+    /** 挂起等候确认的 rm：cwd/目标/选项在发起时就固定，确认后按原样执行 */
+    private static final class PendingRm {
+        final File cwd;
+        final List<String> targets;
+        final boolean hasR, hasF;
+        final long deadline;
+        BukkitTask timer;
+
+        PendingRm(File cwd, List<String> targets, boolean hasR, boolean hasF) {
+            this.cwd = cwd;
+            this.targets = targets;
+            this.hasR = hasR;
+            this.hasF = hasF;
+            this.deadline = System.currentTimeMillis() + RM_CONFIRM_TIMEOUT_MS;
+        }
+    }
 
     /** 可作为原生 bash 命令分发的指令名 */
     public static final Set<String> SHELL_COMMANDS;
@@ -1017,7 +1049,7 @@ public class LinuxShell {
                 case "mkdir": return cmdMkdir(cwd, rest);
                 case "rmdir": return cmdRmdir(cwd, rest);
                 case "touch": return cmdTouch(cwd, rest);
-                case "rm":    return cmdRm(cwd, rest);
+                case "rm":    return cmdRm(cwd, sessionKey, sender, rest);
                 case "mv":    return cmdMv(cwd, rest);
                 case "cp":    return cmdCp(cwd, rest);
                 case "cat":   return cmdCat(cwd, rest, pipedInput);
@@ -1426,7 +1458,7 @@ public class LinuxShell {
     }
 
     /** rm — 安全规则最重的指令 */
-    private String cmdRm(File cwd, List<String> args) {
+    private String cmdRm(File cwd, String sessionKey, CommandSender sender, List<String> args) {
         boolean hasR = false, hasF = false, hasAsk = false;
         List<String> targets = new ArrayList<>();
         for (String a : args) {
@@ -1441,6 +1473,23 @@ public class LinuxShell {
             targets.add(a);
         }
         if (targets.isEmpty()) return "§c用法: rm [-rfiy] <目标> [y]";
+        String deny = rmHardDeny(targets, hasR, hasF);
+        if (deny != null) return deny;
+        // ★ rm -i / rm -y（询问后删除）：插件 shell 没有交互式 stdin，但可以挂起等候——
+        //   先登记待确认状态，3 秒内同一会话输入 y 才真正删除，超时或输入其它内容即取消。
+        //   -y 绝不能等同于「直接删」；命令行末尾额外给 y 仍可直接确认（兼容旧用法）。
+        if (hasAsk) {
+            boolean confirmed = targets.size() >= 2
+                    && isYes(targets.get(targets.size() - 1));
+            if (!confirmed) return askRmConfirm(cwd, sessionKey, sender, targets, hasR, hasF);
+            targets.remove(targets.size() - 1);
+            if (targets.isEmpty()) return "§c用法: rm [-rfiy] <目标> [y]";
+        }
+        return deleteTargets(cwd, targets, hasR, hasF);
+    }
+
+    /** rm 的无条件硬性规则（规则1/2）：返回 null 表示通过 */
+    private static String rmHardDeny(List<String> targets, boolean hasR, boolean hasF) {
         // 规则1: rm -rf /* → 无条件直接拒
         boolean targetsRoot = targets.stream().anyMatch(t -> t.equals("/") || t.equals("/*") || t.equals(".") || t.equals("./"));
         if (hasR && hasF && targetsRoot) {
@@ -1452,19 +1501,27 @@ public class LinuxShell {
                 return "§c[安全] 拒绝删除 .jar 文件（毁服操作）: " + t;
             }
         }
-        // ★ rm -i / rm -y（询问后删除）：插件 shell 没有交互式 stdin，约定为
-        //   「命令末尾额外给出独立的 y 才执行删除」，其余任何参数组合都只提示、不删除。
-        //   -y 绝不能等同于「直接删」：它只是「允许在确认后删除」。
-        if (hasAsk) {
-            boolean confirmed = targets.size() >= 2
-                    && "y".equalsIgnoreCase(targets.get(targets.size() - 1));
-            if (!confirmed) {
-                return "§e询问后删除（-i/-y）: 未删除 [" + String.join(" ", targets) + "]。"
-                        + "确认请在命令末尾加 y（如 rm -y " + String.join(" ", targets) + " y），其它输入视为取消";
+        return null;
+    }
+
+    /** 挂起等候 y：登记待确认 rm（同会话只保留最新一条），3 秒后自动超时取消 */
+    private String askRmConfirm(File cwd, String sessionKey, CommandSender sender,
+                                List<String> targets, boolean hasR, boolean hasF) {
+        PendingRm old = pendingRm.remove(sessionKey);
+        if (old != null && old.timer != null) old.timer.cancel();
+        PendingRm pend = new PendingRm(cwd, new ArrayList<>(targets), hasR, hasF);
+        pendingRm.put(sessionKey, pend);
+        pend.timer = Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (pendingRm.remove(sessionKey, pend)) {
+                sender.sendMessage("§7[确认] 已超时（3 秒），取消删除: " + String.join(" ", pend.targets));
             }
-            targets.remove(targets.size() - 1);
-            if (targets.isEmpty()) return "§c用法: rm [-rfiy] <目标> [y]";
-        }
+        }, RM_CONFIRM_TICKS);
+        return "§e询问后删除: 将在 §f3 秒§e内等待确认 [" + String.join(" ", targets) + "]。"
+                + "输入 §fy§e 确认；输入其它内容或指令即取消";
+    }
+
+    /** 真正的删除循环（安全预检 + 逐项 containment + 递归删除） */
+    private String deleteTargets(File cwd, List<String> targets, boolean hasR, boolean hasF) {
         StringBuilder sb = new StringBuilder();
         for (String t : targets) {
             // ★ 通配符展开：rm *.txt → 删除全部匹配文件（不再只删字面量）
@@ -1507,6 +1564,81 @@ public class LinuxShell {
             }
         }
         return sb.toString().trim();
+    }
+
+    // ==================== rm 挂起确认的输入捕获 ====================
+
+    private static String sessionKey(CommandSender sender) {
+        return (sender instanceof Player p) ? p.getName() : "console";
+    }
+
+    private static boolean isYes(String s) {
+        return s != null && (s.equalsIgnoreCase("y") || s.equalsIgnoreCase("yes")
+                || s.equals("确认") || s.equals("是"));
+    }
+
+    private static boolean isNo(String s) {
+        return s != null && (s.equalsIgnoreCase("n") || s.equalsIgnoreCase("no")
+                || s.equals("取消") || s.equals("否"));
+    }
+
+    /**
+     * 处理待确认 rm 的下一段输入。
+     *
+     * @return true = 该输入已被确认流程消费（调用方应取消事件）；
+     *         false = 不是确认输入（已取消待确认状态，这条指令/消息照常执行）
+     */
+    private boolean handlePendingInput(CommandSender sender, String text) {
+        String sk = sessionKey(sender);
+        PendingRm pend = pendingRm.get(sk);
+        if (pend == null) return false;
+        if (System.currentTimeMillis() > pend.deadline) {
+            if (pendingRm.remove(sk, pend) && pend.timer != null) pend.timer.cancel();
+            return false;
+        }
+        pendingRm.remove(sk, pend);
+        if (pend.timer != null) pend.timer.cancel();
+        if (isYes(text)) {
+            hotReloadUserJson();
+            hotReloadBlackfile();
+            if (!isAllowed(sender)) { sender.sendMessage(denyHelpText()); return true; }
+            String deny = rmHardDeny(pend.targets, pend.hasR, pend.hasF);
+            String out = deny != null ? deny : deleteTargets(pend.cwd, pend.targets, pend.hasR, pend.hasF);
+            if (out != null && !out.isEmpty()) sender.sendMessage(out);
+            return true;
+        }
+        sender.sendMessage("§7[确认] 已取消删除: " + String.join(" ", pend.targets));
+        return isNo(text); // n/no 属于取消输入，消费掉；其它指令放行
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onConfirmConsole(ServerCommandEvent e) {
+        if (handlePendingInput(e.getSender(), e.getCommand().trim())) e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onConfirmPlayerCommand(PlayerCommandPreprocessEvent e) {
+        String text = e.getMessage().trim();
+        if (text.startsWith("/")) text = text.substring(1).trim();
+        if (handlePendingInput(e.getPlayer(), text)) e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onConfirmChat(AsyncPlayerChatEvent e) {
+        String sk = sessionKey(e.getPlayer());
+        PendingRm pend = pendingRm.get(sk);
+        if (pend == null) return;
+        String text = e.getMessage().trim();
+        if (isYes(text) || isNo(text)) {
+            // 异步事件里不动文件：取消这条聊天，回主线程执行确认/取消
+            e.setCancelled(true);
+            Bukkit.getScheduler().runTask(plugin, () -> handlePendingInput(e.getPlayer(), text));
+        } else {
+            // 玩家改聊别的 → 视为取消，但这条消息照常发出
+            pendingRm.remove(sk, pend);
+            if (pend.timer != null) pend.timer.cancel();
+            e.getPlayer().sendMessage("§7[确认] 已取消删除: " + String.join(" ", pend.targets));
+        }
     }
 
     /** 文件名以 .jar 结尾（大小写不敏感，含被 glob 展开出来的真实 jar） */

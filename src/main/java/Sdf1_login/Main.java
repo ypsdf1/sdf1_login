@@ -686,6 +686,8 @@ public class Main extends JavaPlugin
         welcome = new WelcomeManager(this);
         twofa = new TwoFactorManager(this);
         linuxShell = new LinuxShell(this);
+        // ★ rm -i/-y 挂起等候确认：监听下一段控制台/玩家输入（3 秒超时）
+        Bukkit.getPluginManager().registerEvents(linuxShell, this);
 
         // ===== 5.5 Web通信管理器 =====
         webManager = new WebManager(this);
