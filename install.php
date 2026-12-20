@@ -102,6 +102,75 @@ function instIsLocal() {
     return $ip === '127.0.0.1' || $ip === '::1';
 }
 
+/** 读 config.php 里已定义的非敏感常量（SMTP 预填等）；未定义返回默认值。 */
+function instCfgConst($name, $default = '') {
+    return defined($name) ? constant($name) : $default;
+}
+
+/** 归一化验证码厂商：'off' | 'cf' | 'va'（与 captcha_guard.php 的口径一致）。 */
+function instProviderNorm($raw) {
+    $v = strtolower(trim((string)$raw));
+    if ($v === '' || $v === 'off' || $v === 'none' || $v === 'false' || $v === '0') return 'off';
+    if (in_array($v, array('va', 'v', 'vaptcha', 'vaptcha-v4', 'vaptcha_v4'), true)) return 'va';
+    return 'cf';
+}
+
+/**
+ * 读现有验证码密钥，仅用于判断「是否已配置」和占位提示，不回显明文。
+ * 优先级与 captcha_guard.php 一致：captcha_keys.php > config.php 常量 > robots.json。
+ * @return array{cf:array,va:array,source:string}
+ */
+function instCaptchaKeys() {
+    $out = array('cf' => array('', ''), 'va' => array('', ''), 'source' => '');
+
+    // 1) captcha_keys.php（真实值只在服务器上）
+    $f = __DIR__ . '/captcha_keys.php';
+    if (is_file($f)) {
+        $CF_SITEKEY = ''; $CF_SECRET = ''; $VAPTCHA_VID = ''; $VAPTCHA_VKEY = ''; $VAPTCHA_SCENE = 0;
+        try { include $f; } catch (Throwable $e) { /* 模板/半成品文件不该拦住安装 */ }
+        if ($CF_SITEKEY !== '' || $VAPTCHA_VID !== '') {
+            $out['cf'] = array((string)$CF_SITEKEY, (string)$CF_SECRET);
+            $out['va'] = array((string)$VAPTCHA_VID, (string)$VAPTCHA_VKEY);
+            $out['source'] = 'captcha_keys.php';
+            return $out;
+        }
+    }
+
+    // 2) config.php 常量
+    $cf1 = (string)instCfgConst('CF_TURNSTILE_SITEKEY', '');
+    $cf2 = (string)instCfgConst('CF_TURNSTILE_SECRET', '');
+    $v1  = (string)instCfgConst('VAPTCHA_VID', '');
+    $v2  = (string)instCfgConst('VAPTCHA_VKEY', '');
+    if ($cf1 !== '' || $v1 !== '') {
+        $out['cf'] = array($cf1, $cf2);
+        $out['va'] = array($v1, $v2);
+        $out['source'] = 'config.php 常量';
+        return $out;
+    }
+
+    // 3) robots.json 兜底
+    $rj = __DIR__ . '/robots.json';
+    if (is_file($rj)) {
+        $arr = json_decode((string)@file_get_contents($rj), true);
+        if (is_array($arr)) {
+            foreach ($arr as $it) {
+                if (!is_array($it) || !isset($it['名字'])) continue;
+                if ($it['名字'] === 'CF') {
+                    $out['cf'] = array(
+                        (string)(isset($it['站点密钥']) ? $it['站点密钥'] : ''),
+                        (string)(isset($it['密钥']) ? $it['密钥'] : ''));
+                } elseif ($it['名字'] === 'vaptcha') {
+                    $out['va'] = array(
+                        (string)(isset($it['VID']) ? $it['VID'] : ''),
+                        (string)(isset($it['VKey']) ? $it['VKey'] : ''));
+                }
+            }
+            if ($out['cf'][0] !== '' || $out['va'][0] !== '') $out['source'] = 'robots.json';
+        }
+    }
+    return $out;
+}
+
 /**
  * 第一关：扩展检测。
  * sqlite3      —— db（SQLite 文件）模式的硬依赖（core.php / security.php 全用 new SQLite3）
@@ -1270,8 +1339,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!in_array($provider, array('off', 'cf', 'va'), true)) $provider = 'off';
                 $cap1 = isset($_POST['cap_k1']) ? trim((string)$_POST['cap_k1']) : '';
                 $cap2 = isset($_POST['cap_k2']) ? trim((string)$_POST['cap_k2']) : '';
-                if ($provider !== 'off' && ($cap1 === '' || $cap2 === '')) {
-                    throw new Exception('选择了验证码厂商就必须把两个密钥都填上；不想配就选「关闭」。');
+                // 密钥留空 = 沿用现有配置（同一厂商且已有密钥），不回显也不重写
+                $capKeys = instCaptchaKeys();
+                $capCurProvider = instProviderNorm(instCfgConst('CAPTCHA_PROVIDER', 'off'));
+                $capCurKeys = ($capCurProvider === 'cf') ? $capKeys['cf']
+                            : (($capCurProvider === 'va') ? $capKeys['va'] : array('', ''));
+                $capKeep = ($provider !== 'off' && $cap1 === '' && $cap2 === ''
+                            && $provider === $capCurProvider
+                            && $capCurKeys[0] !== '' && $capCurKeys[1] !== '');
+                $capWrite = ($provider !== 'off' && !$capKeep);
+                if ($capWrite && ($cap1 === '' || $cap2 === '')) {
+                    throw new Exception('选择了验证码厂商就必须把两个密钥都填上（留空 = 沿用现有配置，但当前厂商没有已保存的密钥）；不想配就选「关闭」。');
                 }
                 $go2fa = !empty($_POST['go2fa']);
                 $_SESSION['inst_raw4'] = $_POST;
@@ -1297,10 +1375,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 instConfigDefine($kv);
                 $written[] = '人机验证码 = ' . ($provider === 'off' ? '关闭' : strtoupper($provider));
 
-                // ② captcha_keys.php（选了厂商才有）
-                if ($provider !== 'off') {
+                // ② captcha_keys.php（选了厂商才有；留空沿用时不重写）
+                if ($capWrite) {
                     instWriteCaptchaKeys($provider, $cap1, $cap2);
                     $written[] = '验证码密钥已写入 captcha_keys.php';
+                } elseif ($capKeep) {
+                    $written[] = '验证码密钥沿用现有配置（未修改）';
                 }
 
                 // ③ config.php SEC-UPDATE 区：IP 白名单
@@ -1470,6 +1550,21 @@ function instSmtpCollect(array $post) {
     $port = $g('smtp_port');
     $ssl  = !isset($post['smtp_ssl']) || $post['smtp_ssl'] !== '0';
 
+    // ★ 已配置过的 SMTP：密码框留空且其余项与现有配置一致 = 沿用原配置。
+    //   密码不回显到页面，测试发信时在服务端用原密码。
+    $curHost = (string)instCfgConst('SMTP_HOST', '');
+    $curUser = (string)instCfgConst('SMTP_USER', '');
+    $curPass = (string)instCfgConst('SMTP_PASS', '');
+    $curPort = (string)instCfgConst('SMTP_PORT', '465');
+    $curSsl  = (bool)instCfgConst('SMTP_USE_SSL', true);
+    $keep = ($pass === '' && $curPass !== ''
+             && $host === $curHost && $user === $curUser
+             && ($port === '' ? '465' : $port) === $curPort && $ssl === $curSsl);
+    if ($keep) {
+        if ($to === '') return array('empty' => true, 'keep' => true);   // 不改配置，直接过
+        $pass = $curPass;                                              // 要发测试信：用原密码
+    }
+
     $vals = array('SMTP 服务器' => $host, '用户名/发信账号' => $user,
                   '密码（授权码）' => $pass, '测试邮箱' => $to);
     $filled = array();
@@ -1491,7 +1586,7 @@ function instSmtpCollect(array $post) {
     if ($p < 1 || $p > 65535) throw new Exception('SMTP 端口超出范围（1-65535）。');
     if (strpos($to, '@') === false) throw new Exception('测试邮箱格式不正确。');
     return array('empty' => false, 'host' => $host, 'port' => $p, 'user' => $user,
-                 'pass' => $pass, 'to' => $to, 'ssl' => $ssl);
+                 'pass' => $pass, 'to' => $to, 'ssl' => $ssl, 'keep' => $keep);
 }
 
 /** 测试邮件正文。 */
@@ -1516,17 +1611,24 @@ $purgeStage = is_array($purge) && isset($purge['stage']) ? $purge['stage'] : '';
 // 第三关回显源
 $raw3 = (isset($_SESSION['inst_raw3']) && is_array($_SESSION['inst_raw3'])) ? $_SESSION['inst_raw3'] : array();
 $smtpSent = (isset($_SESSION['inst_code']) && $_SESSION['inst_code'] !== '');
+// 现有 SMTP 配置：只预填非敏感项，密码不回显（留空 = 保持不变）
+$smtpCur = array(
+    'host' => (string)instCfgConst('SMTP_HOST', ''),
+    'port' => (string)instCfgConst('SMTP_PORT', '465'),
+    'user' => (string)instCfgConst('SMTP_USER', ''),
+    'ssl'  => (bool)instCfgConst('SMTP_USE_SSL', true),
+);
+$smtpSaved = ($smtpCur['host'] !== '' && $smtpCur['user'] !== ''
+              && (string)instCfgConst('SMTP_PASS', '') !== '');
 
 // 第四关回显源
 $raw4 = (isset($_SESSION['inst_raw4']) && is_array($_SESSION['inst_raw4'])) ? $_SESSION['inst_raw4'] : array();
 $myIp = secClientIp();
 $curProvider = 'off';
 if (isset($raw4['cap_provider'])) {
-    $curProvider = strtolower(trim((string)$raw4['cap_provider']));
+    $curProvider = instProviderNorm($raw4['cap_provider']);
 } elseif (defined('CAPTCHA_PROVIDER')) {
-    $v = strtolower(trim((string)CAPTCHA_PROVIDER));
-    $curProvider = in_array($v, array('va', 'v', 'vaptcha'), true) ? 'va'
-                 : (($v === '' || $v === 'off' || $v === 'none' || $v === 'false' || $v === '0') ? 'off' : 'cf');
+    $curProvider = instProviderNorm(CAPTCHA_PROVIDER);
 }
 $curWl = '';
 if (isset($raw4['whitelist'])) {
@@ -1538,6 +1640,11 @@ if (isset($raw4['whitelist'])) {
 }
 $curK1 = isset($raw4['cap_k1']) ? (string)$raw4['cap_k1'] : '';
 $curK2 = isset($raw4['cap_k2']) ? (string)$raw4['cap_k2'] : '';
+// 当前厂商是否已有保存好的密钥（有则留空 = 沿用，不回显明文）
+$capKeysNow = instCaptchaKeys();
+$capSaved = ($curProvider === 'cf' && $capKeysNow['cf'][0] !== '' && $capKeysNow['cf'][1] !== '')
+         || ($curProvider === 'va' && $capKeysNow['va'][0] !== '' && $capKeysNow['va'][1] !== '');
+$capSavedSrc = $capSaved ? $capKeysNow['source'] : '';
 
 $modeNow = is_array($cur) && isset($cur['mode']) ? $cur['mode'] : 'db';
 $modeSel = '';
@@ -1898,20 +2005,25 @@ ul{margin:6px 0;padding-left:20px}
     <div class="note info"><strong>要么全填，要么全空。</strong><br>
       全空 → 直接进最后一关（站点不能发邮件：找回密码、订单通知都发不出去）。<br>
       全不空 → 必须收一个测试验证码，确认这个邮箱真的能发信，才放你进下一关。</div>
+    <?php if ($smtpSaved): ?>
+    <div class="note info">已检测到现有 SMTP 配置（<code><?php echo htmlspecialchars($smtpCur['host'], ENT_QUOTES, 'UTF-8'); ?>:<?php echo htmlspecialchars($smtpCur['port'], ENT_QUOTES, 'UTF-8'); ?></code>）。
+      下面已按现有配置预填，<strong>密码不回显</strong>：不改动就保持密码框留空，直接点「下一步」即可沿用原配置；要发测试信也只需补一个测试邮箱。</div>
+    <?php endif; ?>
 
     <div class="row">
       <div style="flex:2"><label>SMTP 服务器</label>
-        <input type="text" name="smtp_host" value="<?php echo htmlspecialchars(isset($raw3['smtp_host']) ? $raw3['smtp_host'] : '', ENT_QUOTES, 'UTF-8'); ?>" placeholder="smtp.qq.com"></div>
+        <input type="text" name="smtp_host" value="<?php echo htmlspecialchars(isset($raw3['smtp_host']) ? $raw3['smtp_host'] : $smtpCur['host'], ENT_QUOTES, 'UTF-8'); ?>" placeholder="smtp.qq.com"></div>
       <div><label>端口</label>
-        <input type="text" name="smtp_port" value="<?php echo htmlspecialchars(isset($raw3['smtp_port']) ? $raw3['smtp_port'] : '465', ENT_QUOTES, 'UTF-8'); ?>" placeholder="465"></div>
+        <input type="text" name="smtp_port" value="<?php echo htmlspecialchars(isset($raw3['smtp_port']) ? $raw3['smtp_port'] : $smtpCur['port'], ENT_QUOTES, 'UTF-8'); ?>" placeholder="465"></div>
     </div>
     <label>用户名 / 发信账号</label>
-    <input type="text" name="smtp_user" value="<?php echo htmlspecialchars(isset($raw3['smtp_user']) ? $raw3['smtp_user'] : '', ENT_QUOTES, 'UTF-8'); ?>" placeholder="you@example.com" autocomplete="off">
+    <input type="text" name="smtp_user" value="<?php echo htmlspecialchars(isset($raw3['smtp_user']) ? $raw3['smtp_user'] : $smtpCur['user'], ENT_QUOTES, 'UTF-8'); ?>" placeholder="you@example.com" autocomplete="off">
     <label>密码 / 授权码 <span class="muted">（不是登录密码，是邮箱后台生成的授权码）</span></label>
-    <input type="password" name="smtp_pass" value="<?php echo htmlspecialchars(isset($raw3['smtp_pass']) ? $raw3['smtp_pass'] : '', ENT_QUOTES, 'UTF-8'); ?>" autocomplete="new-password">
+    <input type="password" name="smtp_pass" value="<?php echo htmlspecialchars(isset($raw3['smtp_pass']) ? $raw3['smtp_pass'] : '', ENT_QUOTES, 'UTF-8'); ?>"
+           placeholder="<?php echo $smtpSaved ? '已配置，留空保持不变' : ''; ?>" autocomplete="new-password">
     <div class="chk">
       <input type="checkbox" id="sslBox" name="smtp_ssl" value="1"
-        <?php echo (!isset($raw3['smtp_ssl']) || $raw3['smtp_ssl'] === '1') ? 'checked' : ''; ?>>
+        <?php echo (!isset($raw3['smtp_ssl']) ? $smtpCur['ssl'] : $raw3['smtp_ssl'] === '1') ? 'checked' : ''; ?>>
       <label for="sslBox" style="margin:0">使用 SSL（465 端口勾选，25/587 明文端口取消勾选）</label>
     </div>
 
@@ -1966,10 +2078,16 @@ ul{margin:6px 0;padding-left:20px}
     <div id="capBox" style="<?php echo $curProvider === 'off' ? 'display:none' : ''; ?>">
       <div class="row">
         <div><label id="capL1">Sitekey / VID</label>
-          <input type="text" name="cap_k1" id="capK1" value="<?php echo htmlspecialchars($curK1, ENT_QUOTES, 'UTF-8'); ?>" autocomplete="off"></div>
+          <input type="text" name="cap_k1" id="capK1" value="<?php echo htmlspecialchars($curK1, ENT_QUOTES, 'UTF-8'); ?>"
+                 placeholder="<?php echo $capSaved ? '已配置，留空保持不变' : ''; ?>" autocomplete="off"></div>
         <div><label id="capL2">Secret / VKey</label>
-          <input type="text" name="cap_k2" id="capK2" value="<?php echo htmlspecialchars($curK2, ENT_QUOTES, 'UTF-8'); ?>" autocomplete="off"></div>
+          <input type="text" name="cap_k2" id="capK2" value="<?php echo htmlspecialchars($curK2, ENT_QUOTES, 'UTF-8'); ?>"
+                 placeholder="<?php echo $capSaved ? '已配置，留空保持不变' : ''; ?>" autocomplete="off"></div>
       </div>
+      <?php if ($capSaved): ?>
+      <p class="muted">已从 <code><?php echo htmlspecialchars($capSavedSrc, ENT_QUOTES, 'UTF-8'); ?></code>
+        读到当前厂商的密钥：<strong>两项都留空 = 沿用现有配置</strong>；填写则会覆盖。</p>
+      <?php endif; ?>
       <p class="muted">CF：控制台 → Workers &amp; Pages → Turnstile → Add site，拿 Sitekey 与 Secret。<br>
         VA：VAPTCHA 控制台 → 创建应用，拿 VID 与 VKey。</p>
     </div>
