@@ -1131,6 +1131,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $step = 2;
                 break;
 
+            // ---------- 第二关：刹车 → 保留现有数据继续（切库/迁移场景，一张表都不删） ----------
+            // n4 只写配置与安装锁，不建表也不初始化数据，所以沿用旧库是安全的：
+            // 例如已安装的站点从 MySQL 切到 SQLite，web.db 里本来就有本站数据，不该被迫重装。
+            case 'pkeep':
+                $p = isset($_SESSION['inst_purge']) ? $_SESSION['inst_purge'] : null;
+                if (!is_array($p) || !isset($p['stage']) || $p['stage'] !== 'warn') {
+                    throw new Exception('状态已失效，请重新提交数据库配置。');
+                }
+                unset($_SESSION['inst_purge']);
+                secLog('install_db_kept', 'tables=' . count($p['scan']['tables'])
+                    . ' mode=' . (isset($_SESSION['inst_d2']['mode']) ? $_SESSION['inst_d2']['mode'] : '?'));
+                $_SESSION['inst_step'] = 3;
+                $step = 3;
+                $notice = '已保留目标库里现有的 ' . count($p['scan']['tables'])
+                        . ' 张表，未删除任何数据，继续下一关。';
+                break;
+
             // ---------- 第二关：刹车 → 继续（展开二次确认输入框） ----------
             case 'pack':
                 $p = isset($_SESSION['inst_purge']) ? $_SESSION['inst_purge'] : null;
@@ -1723,6 +1740,11 @@ ul{margin:6px 0;padding-left:20px}
       <strong>⚠️ 目标数据库不是空白的，已暂停安装。</strong>
       <div class="muted" style="margin-top:4px">继续下去会把下面这些表当作已有数据处理，站点初始化可能报错或串数据。
         先确认它们是不是你需要的。</div>
+      <div class="muted" style="margin-top:6px">
+        <strong>如果这些表就是本站原来的数据</strong>（例如已安装的站点从 MySQL 切到 SQLite，或刚从旧库迁移过来），
+        点 <strong>「保留现有数据，继续」</strong> 即可 —— 不会删除、也不会重建任何表。
+        只有确认它们已经没用了，才选「清空并重装」。
+      </div>
       <table class="tbl">
         <tr><th>库 / 文件</th><th>表</th><th style="width:110px">行数（约）</th></tr>
         <?php foreach ($purge['scan']['tables'] as $t): ?>
@@ -1748,7 +1770,8 @@ ul{margin:6px 0;padding-left:20px}
 
     <div class="acts">
       <?php if ($purgeStage === 'warn'): ?>
-        <button class="btn rd" type="submit" name="act" value="pack">确认要清空，继续</button>
+        <button class="btn" type="submit" name="act" value="pkeep">保留现有数据，继续</button>
+        <button class="btn rd" type="submit" name="act" value="pack">清空并重装</button>
         <button class="btn gh" type="submit" name="act" value="pcancel">取消，回去重新输入数据库</button>
       <?php else: ?>
         <button class="btn rd" type="submit" name="act" value="pdo">输入无误，清空并继续</button>
