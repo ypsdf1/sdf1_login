@@ -46,7 +46,7 @@
 | /skin |  空  |   空   | java打开cli菜单，基岩版GUI | 所有人 |
 | /skin | url | url地址 | url更新皮肤 | 所有人 |
 | /skin | clear | 空 | 清除当前皮肤，恢复默认外观 | 所有人 |
-| /skin | ol | username | 设置正版玩家皮肤，系统会自动拒绝在线的玩家避免皮肤冲突 | 所有人 |
+| /skin | ol | username | 设置正版玩家皮肤；目标玩家在线时拒绝（本人查自己除外），避免皮肤冲突 | 所有人 |
 | /skin | update | 空 | 更新一次自己的皮肤 | 所有人 |
 | /skin | add | url地址 | 加白一个地址 | OP/插件tag管理员 |
 | /skin | remove | url地址 | 删除一个白名单地址 | OP/插件tag管理员 |

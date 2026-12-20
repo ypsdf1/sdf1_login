@@ -902,14 +902,15 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         if (!(sender instanceof Player p)) { sender.sendMessage("§c只有玩家可以使用该指令"); return true; }
         if (args.length < 2) { p.sendMessage("§c用法: /skin ol <玩家名>"); return true; }
         String target = args[1];
-        // ★ 目标玩家在线时拒绝：两个在线玩家同时用同一张皮肤会冲突
+        // ★ 目标玩家在线时拒绝：两个在线玩家同时用同一张皮肤会冲突。
+        //   本人查自己放行（Alex 用 ol steve 才拦；steve 用 ol steve 正常应用）。
         Player online = Bukkit.getPlayerExact(target);
         if (online == null) {
             for (Player op : Bukkit.getOnlinePlayers()) {
                 if (op.getName().equalsIgnoreCase(target)) { online = op; break; }
             }
         }
-        if (online != null) {
+        if (online != null && !online.getUniqueId().equals(p.getUniqueId())) {
             p.sendMessage("§c[皮肤] 玩家 §e" + online.getName()
                     + " §c当前在线，已拒绝：两个在线玩家使用同一张皮肤会冲突，请等他下线后再试");
             return true;
