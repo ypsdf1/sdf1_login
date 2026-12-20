@@ -627,6 +627,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         if (args.length == 0) { help(sender, label); return true; }
         switch (args[0].toLowerCase(Locale.ROOT)) {
             case "url" -> { return cmdUrl(sender, args); }
+            case "clear", "清理", "清除" -> { return cmdClear(sender); }
             case "ol", "正版" -> { return cmdOnline(sender, args); }
             case "update", "更新" -> { return cmdUpdate(sender); }
             case "get", "获取" -> { return cmdGet(sender, args); }
@@ -647,6 +648,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         s.sendMessage("§a§l万用皮肤补丁 §7(" + label + ")");
         s.sendMessage("§e/" + label + " §7- 查看帮助");
         s.sendMessage("§e/" + label + " url <图片直链> §7- 用链接设置自己的皮肤");
+        s.sendMessage("§e/" + label + " clear §7- 清除当前皮肤，恢复默认外观");
         s.sendMessage("§e/" + label + " ol <玩家名> §7- 用正版玩家的皮肤");
         s.sendMessage("§e/" + label + " update §7- 清缓存并重新查询");
         s.sendMessage("§e/" + label + " get [玩家] §7- 查看皮肤缓存");
@@ -694,6 +696,29 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
             apply(p, res.skin());
             p.sendMessage("§a[皮肤] §f已应用链接皮肤: §e" + url);
         }));
+        return true;
+    }
+
+    /**
+     * 清除当前皮肤：删掉本插件缓存的皮肤与「已下发」标记，
+     * 再从玩家 Profile 里移除 textures 属性并重新下发，客户端即回到默认外观。
+     */
+    private boolean cmdClear(CommandSender sender) {
+        if (!(sender instanceof Player p)) { sender.sendMessage("§c只有玩家可以使用该指令"); return true; }
+        String k = key(p.getName());
+        CachedSkin old = cache.remove(k);
+        misses.remove(k);
+        applied.remove(p.getUniqueId());
+        PlayerProfile prof = p.getPlayerProfile();
+        boolean hadTextures = prof.removeProperty("textures");
+        p.setPlayerProfile(prof);
+        if (hadTextures || old != null) {
+            p.sendMessage("§a[皮肤] §f已清除当前皮肤，恢复默认外观"
+                    + (old != null && old.source() != null ? " §7(原皮肤来源: " + old.source() + ")" : ""));
+            p.sendMessage("§7重新设置: §e/skin url <图片直链> §7或 §e/skin ol <玩家名>");
+        } else {
+            p.sendMessage("§7[皮肤] 当前没有已应用的皮肤，缓存已清空");
+        }
         return true;
     }
 
@@ -877,6 +902,18 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         if (!(sender instanceof Player p)) { sender.sendMessage("§c只有玩家可以使用该指令"); return true; }
         if (args.length < 2) { p.sendMessage("§c用法: /skin ol <玩家名>"); return true; }
         String target = args[1];
+        // ★ 目标玩家在线时拒绝：两个在线玩家同时用同一张皮肤会冲突
+        Player online = Bukkit.getPlayerExact(target);
+        if (online == null) {
+            for (Player op : Bukkit.getOnlinePlayers()) {
+                if (op.getName().equalsIgnoreCase(target)) { online = op; break; }
+            }
+        }
+        if (online != null) {
+            p.sendMessage("§c[皮肤] 玩家 §e" + online.getName()
+                    + " §c当前在线，已拒绝：两个在线玩家使用同一张皮肤会冲突，请等他下线后再试");
+            return true;
+        }
         p.sendMessage("§7正在查询 §e" + target + " §7的正版皮肤…");
         fetchMojang(target).whenComplete((skin, t) -> Bukkit.getScheduler().runTask(plugin, () -> {
             if (skin == null) { p.sendMessage("§c未找到 §e" + target + " §c的正版皮肤"); return; }
@@ -1014,7 +1051,7 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) {
-            List<String> base = new ArrayList<>(List.of("url", "ol", "update", "get", "list"));
+            List<String> base = new ArrayList<>(List.of("url", "clear", "ol", "update", "get", "list"));
             if (canAdmin(sender)) {
                 base.addAll(List.of("add", "remove", "addblack", "removeblack", "model", "cache"));
             }
@@ -1022,10 +1059,13 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
         }
         if (args.length == 2) {
             switch (args[0].toLowerCase(Locale.ROOT)) {
-                case "get", "ol":
+                case "get":
                     List<String> names = new ArrayList<>();
                     for (Player p : Bukkit.getOnlinePlayers()) names.add(p.getName());
                     return filter(names, args[1]);
+                case "ol":
+                    // 在线玩家会被 ol 拒绝，不再作为补全候选
+                    return List.of();
                 case "model":
                     return filter(List.of("white", "black", "off"), args[1]);
                 case "removeblack", "delblack", "删黑":

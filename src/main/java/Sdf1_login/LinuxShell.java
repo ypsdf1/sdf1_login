@@ -352,7 +352,7 @@ public class LinuxShell {
     private String shellHelpText() {
         return "§e可用指令: "
                 + "ls [-la] [路径] | pwd | cd <路径> | mkdir [-p] <目录> | rmdir <目录> | "
-                + "touch <文件> | rm [-rfi] <目标> [y] | mv <源> <目标> | cp [-r] <源> <目标> | "
+                + "touch <文件> | rm [-rfiy] <目标> [y]（-i/-y 询问后删除） | mv <源> <目标> | cp [-r] <源> <目标> | "
                 + "cat <文件> | less [-n 行数] <文件> [页码] | tail [-n 行数] <文件> | echo <文本> | nslookup <域名> | grep [-i] [-n] [-v] [-c] [-r] <模式> <文件> | "
                 + "sha256|sha512|md5|sha1 [-model 算法] <文件> [期望哈希]";
     }
@@ -1427,19 +1427,20 @@ public class LinuxShell {
 
     /** rm — 安全规则最重的指令 */
     private String cmdRm(File cwd, List<String> args) {
-        boolean hasR = false, hasF = false, hasI = false;
+        boolean hasR = false, hasF = false, hasAsk = false;
         List<String> targets = new ArrayList<>();
         for (String a : args) {
             if (a.startsWith("-") && a.length() > 1) {
                 String flags = a.substring(1);
                 if (flags.contains("r") || flags.contains("R")) hasR = true;
                 if (flags.contains("f")) hasF = true;
-                if (flags.contains("i")) hasI = true;
+                // -i 与 -y 都表示「询问后删除」
+                if (flags.contains("i") || flags.contains("y")) hasAsk = true;
                 continue;
             }
             targets.add(a);
         }
-        if (targets.isEmpty()) return "§c用法: rm [-rfi] <目标>";
+        if (targets.isEmpty()) return "§c用法: rm [-rfiy] <目标> [y]";
         // 规则1: rm -rf /* → 无条件直接拒
         boolean targetsRoot = targets.stream().anyMatch(t -> t.equals("/") || t.equals("/*") || t.equals(".") || t.equals("./"));
         if (hasR && hasF && targetsRoot) {
@@ -1451,14 +1452,18 @@ public class LinuxShell {
                 return "§c[安全] 拒绝删除 .jar 文件（毁服操作）: " + t;
             }
         }
-        // ★ rm -i（询问后删除）：插件 shell 没有交互式 stdin，约定为
-        //   「命令里额外给出独立的 y 才执行删除」，其余任何参数组合都只提示、不删除。
-        if (hasI) {
-            if (!targets.remove("y")) {
-                return "§e询问后删除: 未删除 [" + String.join(" ", targets) + "]。"
-                        + "确认请加 y（如 rm -i " + String.join(" ", targets) + " y），其它输入视为取消";
+        // ★ rm -i / rm -y（询问后删除）：插件 shell 没有交互式 stdin，约定为
+        //   「命令末尾额外给出独立的 y 才执行删除」，其余任何参数组合都只提示、不删除。
+        //   -y 绝不能等同于「直接删」：它只是「允许在确认后删除」。
+        if (hasAsk) {
+            boolean confirmed = targets.size() >= 2
+                    && "y".equalsIgnoreCase(targets.get(targets.size() - 1));
+            if (!confirmed) {
+                return "§e询问后删除（-i/-y）: 未删除 [" + String.join(" ", targets) + "]。"
+                        + "确认请在命令末尾加 y（如 rm -y " + String.join(" ", targets) + " y），其它输入视为取消";
             }
-            if (targets.isEmpty()) return "§c用法: rm [-rfi] <目标> [y]";
+            targets.remove(targets.size() - 1);
+            if (targets.isEmpty()) return "§c用法: rm [-rfiy] <目标> [y]";
         }
         StringBuilder sb = new StringBuilder();
         for (String t : targets) {
@@ -1622,10 +1627,27 @@ public class LinuxShell {
             if (isUserJson(dst)) { sb.append(denyUserJson()).append('\n'); continue; }
             if (protectLevel(dst) >= 1 || containsProtectedPath(dst)) { sb.append(denyProtected()).append('\n'); continue; }
             try {
-                // ★ 目标在源目录内 → 递归复制会无限套娃，直接拒绝
+                // ★ 目标在源目录内 → 递归复制会无限套娃，直接拒绝。
+                //   注意 Windows 文件系统不区分大小写：shop 与 SHOP 的 canonical 路径相同，
+                //   这种「目标是源本身」的情况要单独说清楚，否则用户只会看到莫名其妙的拒绝。
                 String sp = src.getCanonicalPath(), dp = dst.getCanonicalPath();
-                if (src.isDirectory() && (dp.equals(sp) || dp.startsWith(sp + File.separator))) {
-                    sb.append("§c目标在源目录内，拒绝复制: ").append(s).append('\n'); continue;
+                String bp = dstBase.getCanonicalPath();
+                if (dp.equals(sp)) {
+                    sb.append("§e源与目标是同一个").append(src.isDirectory() ? "目录" : "文件")
+                            .append("（当前系统不区分大小写）: ").append(s).append(" → ").append(dstArg)
+                            .append("，无需复制；要改名请用 mv").append('\n');
+                    continue;
+                }
+                if (src.isDirectory() && bp.equals(sp)) {
+                    sb.append("§e目标目录就是源本身（当前系统不区分大小写）: ").append(dstArg)
+                            .append(" 即 ").append(s).append("；要复制成另一个名字请换一个目标名（如 cp -r ")
+                            .append(s).append(' ').append(s).append("2）").append('\n');
+                    continue;
+                }
+                if (src.isDirectory() && dp.startsWith(sp + File.separator)) {
+                    sb.append("§c目标在源目录内，拒绝复制（会无限套娃）: ").append(s)
+                            .append(" → ").append(dstArg).append('\n');
+                    continue;
                 }
                 if (src.isDirectory()) {
                     copyTree(src, dst);
