@@ -116,6 +116,7 @@ function isServiceProviderInGame($playerName) {
     try {
         $loginDb = new SQLite3($loginDbPath);
         $loginDb->enableExceptions(true);
+        $loginDb->exec('PRAGMA busy_timeout=5000');   // 只读连接也要等锁：Java 写入时别立刻放弃
         $stmt = $loginDb->prepare("SELECT 1 FROM service_providers WHERE player_name = :p AND active = 1");
         $stmt->bindValue(':p', $playerName, SQLITE3_TEXT);
         $result = $stmt->execute();
@@ -1529,6 +1530,7 @@ function ticketProviders() {
     
     try {
         $loginDb = new SQLite3($loginDbPath);
+        $loginDb->exec('PRAGMA busy_timeout=5000');
         $result = $loginDb->query("SELECT player_name, role, join_time FROM service_providers WHERE active = 1");
         $list = [];
         while ($row = $result->fetchArray(SQLITE3_ASSOC)) {

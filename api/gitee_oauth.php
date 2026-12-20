@@ -110,7 +110,7 @@ function getDb() {
         if (file_exists($path)) {
             $db = new PDO('sqlite:' . $path);
             $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-            $db->exec('PRAGMA journal_mode=WAL');
+            $db->exec('PRAGMA busy_timeout=5000'); try { $db->exec('PRAGMA journal_mode=WAL'); } catch (\Throwable $e) { /* 已是 WAL 即可 */ }
             return $db;
         }
     }
@@ -118,7 +118,7 @@ function getDb() {
     if (!is_dir($dir)) @mkdir($dir, 0755, true);
     $db = new PDO('sqlite:' . $possiblePaths[0]);
     $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    $db->exec('PRAGMA journal_mode=WAL');
+    $db->exec('PRAGMA busy_timeout=5000'); try { $db->exec('PRAGMA journal_mode=WAL'); } catch (\Throwable $e) { /* 已是 WAL 即可 */ }
     return $db;
 }
 

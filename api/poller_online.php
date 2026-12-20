@@ -65,8 +65,9 @@ function getSQLite() {
     if ($db === null) {
         $db = new SQLite3($GLOBALS['SQLITE_DB_PATH']);
         $db->enableExceptions(true);
-        $db->exec('PRAGMA journal_mode=WAL');
+        // ★ 先设超时再切 journal_mode：切模式同样要抢锁，超时 0 会立刻 database is locked
         $db->exec('PRAGMA busy_timeout=5000');
+        try { $db->exec('PRAGMA journal_mode=WAL'); } catch (\Throwable $e) { /* 已是 WAL 即可 */ }
         // web_transactions 表（Java 读取补单）
         $db->exec("CREATE TABLE IF NOT EXISTS web_transactions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -90,8 +91,8 @@ function getOrdersSQLite() {
     if ($db === null) {
         $db = new SQLite3($GLOBALS['ORDERS_DB_PATH']);
         $db->enableExceptions(true);
-        $db->exec('PRAGMA journal_mode=WAL');
         $db->exec('PRAGMA busy_timeout=5000');
+        try { $db->exec('PRAGMA journal_mode=WAL'); } catch (\Throwable $e) { /* 已是 WAL 即可 */ }
         // pay_orders 表
         $db->exec("CREATE TABLE IF NOT EXISTS pay_orders (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

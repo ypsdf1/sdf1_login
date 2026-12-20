@@ -786,8 +786,8 @@ function dfGuardMigrateSide($mdb, $side)
 
     $db = new SQLite3($file);
     $db->enableExceptions(true);
-    $db->exec('PRAGMA journal_mode=WAL');
-    $db->exec('PRAGMA busy_timeout=8000');
+    $db->exec('PRAGMA busy_timeout=8000');   // ★ 先设超时，切 journal_mode 也要等锁
+    try { $db->exec('PRAGMA journal_mode=WAL'); } catch (\Throwable $e) { /* 已是 WAL 即可 */ }
     $db->exec('PRAGMA synchronous=NORMAL');
     initTables($db, $side);
 

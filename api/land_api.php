@@ -1586,6 +1586,7 @@ function playerExists($db, $playerName) {
         if (file_exists($loginDbPath)) {
             $loginDb = new SQLite3($loginDbPath);
             $loginDb->enableExceptions(true);
+            $loginDb->exec('PRAGMA busy_timeout=5000');   // 只读连接也要等锁：Java 写入时别立刻放弃
             $stmt = $loginDb->prepare("SELECT COUNT(*) as cnt FROM users WHERE player_name = :player");
             $stmt->bindValue(':player', $playerName, SQLITE3_TEXT);
             $result = $stmt->execute();

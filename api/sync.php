@@ -1548,7 +1548,29 @@ function alignmentRowHash($cfg, $row) {
     return md5(implode(chr(31), $parts));
 }
 
+/**
+ * 对账入口：忙（database is locked）就退避重来。
+ * SQLite 单写者模型下，对账与 Java 落库/其它 PHP 写撞车是常态，
+ * 一次 BUSY 不该直接变成 Java 侧的 400。
+ */
 function checkAlignment() {
+    $tries = 0;
+    while (true) {
+        try {
+            return checkAlignmentOnce();
+        } catch (\Throwable $e) {
+            if ($tries < 2 && dbIsBusy($e)) {
+                $tries++;
+                usleep(200000 * $tries + random_int(0, 80000));
+                continue;
+            }
+            @error_log("[checkAlignment] EXCEPTION: " . $e->getMessage());
+            error('checkAlignment异常: ' . $e->getMessage());
+        }
+    }
+}
+
+function checkAlignmentOnce() {
     // ★ 15 秒必答复：与 syncTransactions 同款，超时就地中断，Java 按「无答复」重试
     @set_time_limit(13);
     try {
@@ -1556,7 +1578,8 @@ function checkAlignment() {
         $token = getParam('token');
         $secret = getParam('secret');
         if ($token) {
-            $tokenInfo = validateToken($token);
+            // 认证查库也可能撞锁：读是幂等的，退避重试
+            $tokenInfo = dbRetry(function () use ($token) { return validateToken($token); }, 3, 150);
             if (!$tokenInfo || ($tokenInfo['purpose'] !== 'admin' && $tokenInfo['purpose'] !== 'all' && $tokenInfo['purpose'] !== 'sync')) {
                 if (!($secret && $secret === SECRET_KEY)) {
                     error('同步需要管理权限token或SECRET_KEY');
@@ -1608,8 +1631,9 @@ function checkAlignment() {
         // ---- PHP 侧全量 key + 指纹（表还没建就当空表）----
         $phpHash = array();
         $phpRows = array();
-        $db = getDB();
-        $db->exec('PRAGMA busy_timeout=6000');
+        $db = dbRetry(function () { return getDB(); }, 3, 150);
+        // ★ 这里不要再下调 busy_timeout：dbOpen 已给两侧各 8 秒，
+        //   原先的 PRAGMA busy_timeout=6000 经路由器只会打到一侧，等于把另一侧晾着。
         try {
             // ★ where 仅来自 alignmentCatConfig 的硬编码常量（非用户输入），可直接拼接。
             //   没配 where 的类别行为与改造前完全一致。
@@ -1797,6 +1821,7 @@ function checkAlignment() {
             'php_count' => count($phpHash),
         ), '对账完成');
     } catch (\Throwable $e) {
+        if (dbIsBusy($e)) throw $e;   // 交给 checkAlignment 外层退避重试
         @error_log("[checkAlignment] EXCEPTION: " . $e->getMessage());
         error('checkAlignment异常: ' . $e->getMessage());
     }

@@ -168,6 +168,7 @@ if (!class_exists('SdfDbRouter')) {
         private $last = 'web';
         private $txn = null;       // 事务已绑定的侧别
         private $txnWait = false;  // 收到 BEGIN，但还没绑定到侧别
+        private $txnBegin = 'BEGIN TRANSACTION';   // 原始 BEGIN 语句（BEGIN IMMEDIATE 不能降级）
 
         /**
          * 定一条语句该走哪一侧。
@@ -185,7 +186,9 @@ if (!class_exists('SdfDbRouter')) {
             $s = dbPickSide($sql, $this->last);
             $this->last = $s;
             if ($this->txnWait) {
-                dbOpen($s)->exec('BEGIN TRANSACTION');
+                // 原样重放：BEGIN IMMEDIATE 在并发下先拿写锁（走 busy_timeout 排队），
+                // 降级成普通 BEGIN 则会「先读后升级」，撞上别人刚提交的写就立刻 BUSY。
+                dbOpen($s)->exec($this->txnBegin);
                 $this->txn = $s;
                 $this->txnWait = false;
             } elseif ($this->txn !== null && $this->txn !== $s) {
@@ -201,6 +204,7 @@ if (!class_exists('SdfDbRouter')) {
             if (preg_match('/^BEGIN\b/', $k)) {
                 if ($this->txnWait) return true;                                        // 重复 BEGIN：忽略
                 if ($this->txn !== null) return dbOpen($this->txn)->exec($sql);         // 嵌套：与改造前一致地抛错
+                $this->txnBegin = $sql;                                                 // 记原样，用于绑定侧别时重放
                 $this->txnWait = true;                                                  // 首个 BEGIN：挂起待绑定
                 return true;
             }
@@ -1450,6 +1454,53 @@ if (!class_exists('SdfMySqlDb', false)) {
 }
 // ===== 数据库初始化 =====
 /**
+ * 建表/迁移版本戳：直接存在库头的 user_version 里（每侧一个库各存各的）。
+ * 版本号 = core.php 的 mtime+size 摘要 → 只要结构定义变过（core.php 重新部署），
+ * 下次请求就会重跑一遍 initTables；没变就整段跳过，不再每请求跑 500 行 DDL 事务。
+ * 存在库里而不是文件标记里：备份/还原、换机器都跟着库走，不会出现"标记在、表没了"。
+ */
+function dbSchemaVersionWanted() {
+    static $v = null;
+    if ($v === null) {
+        $st = @stat(__FILE__);
+        $seed = $st ? ($st['mtime'] . ':' . $st['size']) : '0';
+        $v = crc32($seed) & 0x7fffffff;   // user_version 是 32 位有符号整数，取正
+        if ($v === 0) $v = 1;             // 0 是默认值，不能当版本
+    }
+    return $v;
+}
+
+/**
+ * 这条异常是不是「数据库忙 / 被锁」？SQLITE_BUSY 与 SQLITE_LOCKED 的常见文案都认。
+ */
+function dbIsBusy($e) {
+    if (!($e instanceof \Throwable)) return false;
+    $m = strtolower($e->getMessage());
+    return strpos($m, 'database is locked') !== false
+        || strpos($m, 'database table is locked') !== false
+        || strpos($m, 'database schema is locked') !== false
+        || strpos($m, 'sqlite_busy') !== false
+        || strpos($m, 'sqlite_locked') !== false;
+}
+
+/**
+ * 忙时重试：$fn 抛「database is locked」就退避重试，别的异常原样抛出。
+ * 只用于可重入的操作（读、幂等写）；带副作用的半截事务不要套。
+ */
+function dbRetry($fn, $tries = 3, $delayMs = 120) {
+    $attempt = 0;
+    while (true) {
+        try {
+            return $fn();
+        } catch (\Throwable $e) {
+            if ($attempt >= $tries - 1 || !dbIsBusy($e)) throw $e;
+            $attempt++;
+            usleep((int)($delayMs * 1000 * $attempt) + random_int(0, 40000));
+        }
+    }
+}
+
+/**
  * 打开某一侧的底层连接（SQLite 文件或 MySQL 适配器，由 sql.md 运行模式决定）。
  * ★ 建连前先跑一次 dbSplitMigrateIfNeeded()：迁移必须发生在 Java.db 被创建之前，
  *   否则空库一建出来就被判定"已迁移"，存量数据永远搬不过去。
@@ -1529,22 +1580,70 @@ function dbOpen($side) {
 
     $db = new SQLite3($file);
     $db->enableExceptions(true);
-    $db->exec('PRAGMA journal_mode=WAL');
+    // ★ 顺序要紧：busy_timeout 必须最先设。journal_mode=WAL 在库被别的连接写入/检查点时
+    //   同样要抢锁，超时为 0 就会立刻抛 database is locked（线上 poller_online.php:68 实测）。
     $db->exec('PRAGMA busy_timeout=8000');    // 8秒等待（原60秒太长，Java轮询锁时PHP会卡住近1分钟）
+    try {
+        $db->exec('PRAGMA journal_mode=WAL');
+    } catch (\Throwable $e) {
+        // 已经是 WAL 或一时抢不到锁都无妨：库本来就是 WAL，继续跑
+        debugLog('dbOpen[' . $side . ']: journal_mode=WAL 跳过: ' . $e->getMessage());
+    }
     $db->exec('PRAGMA synchronous=NORMAL');
     $db->exec('PRAGMA cache_size=-64000');    // 64MB 缓存
-    $db->exec('PRAGMA wal_autocheckpoint=100');
+    // ★ 100 页≈400KB 就自动检查点，写频繁时几乎每个事务都在抢检查点锁；1000 页≈4MB 足够。
+    $db->exec('PRAGMA wal_autocheckpoint=1000');
 
-    // initTables/migrateDatabase 加 try-catch，防止初始化写入失败导致整个请求 500
-    try {
-        initTables($db, $side);
-    } catch (\Throwable $e) {
-        debugLog('dbOpen[' . $side . ']: initTables失败（可能数据库只读）: ' . $e->getMessage());
-    }
-    try {
-        migrateDatabase($db, $side);
-    } catch (\Throwable $e) {
-        debugLog('dbOpen[' . $side . ']: migrateDatabase失败: ' . $e->getMessage());
+    // ★ 结构没变就不再跑 initTables：它是一整个 DDL 事务（约 500 行），原先每个请求、
+    //   每侧都要跑一遍，是写锁竞争的大头。版本戳存在库头的 user_version 里，
+    //   跟着库文件走（备份/还原后自动失效重跑），版本号由 core.php 自身指纹决定。
+    $schemaWanted = dbSchemaVersionWanted();
+    $schemaNow = -1;
+    try { $schemaNow = (int)$db->querySingle('PRAGMA user_version'); } catch (\Throwable $e) { $schemaNow = -1; }
+    // 兜底自愈：版本号对得上也每 5 分钟复核一次（表被误删/还原成旧库时最多 5 分钟恢复）
+    $schemaTsFile = $dbDir . '/.schema_' . $side . '.ts';
+    $schemaLast = (int)@file_get_contents($schemaTsFile);
+    $schemaDue = ($schemaNow !== $schemaWanted) || (abs(time() - $schemaLast) > 300);
+
+    if ($schemaDue) {
+        // ★ 部署后首个请求可能几十个并发一起进来：只用非阻塞文件锁放一个进程去跑 DDL，
+        //   其余进程照常服务（旧表结构仍可用），避免几十份建表事务互相排队。
+        $initLockFile = $dbDir . '/.schema_init_' . $side . '.lock';
+        $initLock = @fopen($initLockFile, 'c');
+        $gotLock = $initLock ? @flock($initLock, LOCK_EX | LOCK_NB) : false;
+        // 锁文件建不出来（目录异常）时不因此瘫痪：退化成原来的无锁行为
+        $mayInit = ($initLock === false) || $gotLock;
+        if ($gotLock) {
+            // 拿到锁后复查：等锁的这段时间里别人可能已经建完了
+            $schemaNow = -1;
+            try { $schemaNow = (int)$db->querySingle('PRAGMA user_version'); } catch (\Throwable $e) { $schemaNow = -1; }
+            $schemaLast = (int)@file_get_contents($schemaTsFile);
+            $schemaDue = ($schemaNow !== $schemaWanted) || (abs(time() - $schemaLast) > 300);
+        }
+        if ($mayInit && $schemaDue) {
+            // initTables/migrateDatabase 加 try-catch，防止初始化写入失败导致整个请求 500
+            $schemaOk = false;
+            try {
+                initTables($db, $side);
+                $schemaOk = true;
+            } catch (\Throwable $e) {
+                debugLog('dbOpen[' . $side . ']: initTables失败（可能数据库只读）: ' . $e->getMessage());
+            }
+            try {
+                migrateDatabase($db, $side);
+            } catch (\Throwable $e) {
+                debugLog('dbOpen[' . $side . ']: migrateDatabase失败: ' . $e->getMessage());
+            }
+            // 只有建表真过了才盖版本戳；失败就下次请求再试（宁可多跑一轮，不可漏建表）
+            if ($schemaOk) {
+                try { $db->exec('PRAGMA user_version=' . $schemaWanted); } catch (\Throwable $e) {
+                    debugLog('dbOpen[' . $side . ']: 写入结构版本失败: ' . $e->getMessage());
+                }
+                @file_put_contents($schemaTsFile, (string)time());
+            }
+        }
+        if ($gotLock) @flock($initLock, LOCK_UN);
+        if ($initLock) @fclose($initLock);
     }
 
     // 安全网：仅在首次建连时清掉上一次请求可能残留的未提交事务
@@ -1600,11 +1699,11 @@ function getOrdersDB() {
 
         $db = new SQLite3($ordersDbPath);
         $db->enableExceptions(true);
-        $db->exec('PRAGMA journal_mode=WAL');
-        $db->exec('PRAGMA busy_timeout=5000');   // ★ 独立库，Java 不碰，5秒足矣
+        $db->exec('PRAGMA busy_timeout=5000');   // ★ 先设超时：journal_mode 切换同样要抢锁
+        try { $db->exec('PRAGMA journal_mode=WAL'); } catch (\Throwable $e) { /* 已是 WAL 即可 */ }
         $db->exec('PRAGMA synchronous=NORMAL');
         $db->exec('PRAGMA cache_size=-64000');     // 64MB 缓存
-        $db->exec('PRAGMA wal_autocheckpoint=100');
+        $db->exec('PRAGMA wal_autocheckpoint=1000');
 
         // 建表（仅 PHP 维护）
         $db->exec("CREATE TABLE IF NOT EXISTS cashier_orders (
@@ -1767,9 +1866,18 @@ function fixDbPermissions() {
 function walCheckpoint($db = null) {
     if ($db === null) $db = getDB();
     try {
-        // TRUNCATE模式：将WAL内容合并到主库并清空WAL文件
-        $db->exec('PRAGMA wal_checkpoint(TRUNCATE)');
-    } catch (Exception $e) {
+        // ★ 默认 PASSIVE：不抢独占锁、不等读者，能搬多少搬多少。
+        //   原先固定 TRUNCATE：要求所有读者退场并重置 WAL，Java 高频读写时
+        //   每个请求都要等满 busy_timeout 才放弃，反而把锁窗口越拉越长。
+        //   只有 WAL 已经明显堆积（说明检查点长期跟不上）才升级 TRUNCATE。
+        $walSize = 0;
+        foreach (array('web', 'java') as $s) {
+            $f = sqlDbFile($s) . '-wal';
+            if (is_file($f)) $walSize += (int)@filesize($f);
+        }
+        $mode = ($walSize > 16 * 1024 * 1024) ? 'TRUNCATE' : 'PASSIVE';
+        $db->exec('PRAGMA wal_checkpoint(' . $mode . ')');
+    } catch (\Throwable $e) {
         // checkpoint失败不影响正常流程
     }
 }
@@ -1825,7 +1933,8 @@ function migrateDatabase($db, $side = null) {
 
 function initTables($db, $side = null) {
     if ($side !== null) { $db = new SdfDbSideFilter($db, $side); }
-    $db->exec('BEGIN TRANSACTION');
+    // ★ IMMEDIATE：先排队拿写锁（走 busy_timeout），而不是先读后升级被立刻判 BUSY
+    $db->exec('BEGIN IMMEDIATE');
     try {
         // Token表
         $db->exec("CREATE TABLE IF NOT EXISTS tokens (
@@ -2804,7 +2913,7 @@ function onlineCurveEnsureSnapshot($force = false, $source = 'page') {
     $res = ['count' => 0, 'recorded' => false, 'stale' => true];
     try {
         $db = getDB();
-        $db->exec('PRAGMA busy_timeout=5000');
+        // 不再把超时降到 5 秒（dbOpen 已给 8 秒）；降超时只会让并发写更容易报 locked
         $db->exec("CREATE TABLE IF NOT EXISTS online_snapshots (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             snapshot_time INTEGER NOT NULL,
@@ -2818,15 +2927,16 @@ function onlineCurveEnsureSnapshot($force = false, $source = 'page') {
         while ($cols && ($c = $cols->fetchArray(SQLITE3_ASSOC))) {
             if (($c['name'] ?? '') === 'source') { $hasSource = true; break; }
         }
+        if ($cols) $cols->finalize();   // ★ 必须 finalize：留着未读完的语句就是留着旧读快照
         if (!$hasSource) @$db->exec("ALTER TABLE online_snapshots ADD COLUMN source TEXT DEFAULT ''");
 
         // 心跳判据：<=120秒新鲜 → Java 活着（与 admin 后台归零口径一致）
         $stale = true;
         try {
             @$db->exec("CREATE TABLE IF NOT EXISTS online_player_hb (id INTEGER PRIMARY KEY DEFAULT 1, last_seen INTEGER DEFAULT 0)");
-            $hb = $db->query("SELECT last_seen FROM online_player_hb WHERE id = 1");
-            $hbRow = $hb ? $hb->fetchArray(SQLITE3_ASSOC) : null;
-            if ($hbRow && (int)$hbRow['last_seen'] > 0 && ($now - (int)$hbRow['last_seen']) <= 120) {
+            // ★ querySingle 内部读完即复位，不会像 query()+fetchArray 那样把读快照挂在连接上
+            $hbSeen = (int)$db->querySingle("SELECT last_seen FROM online_player_hb WHERE id = 1");
+            if ($hbSeen > 0 && ($now - $hbSeen) <= 120) {
                 $stale = false;
             }
         } catch (\Throwable $eHeartbeat) {
@@ -2834,25 +2944,25 @@ function onlineCurveEnsureSnapshot($force = false, $source = 'page') {
         }
         $count = 0;
         if (!$stale) {
-            $r = $db->query("SELECT COUNT(*) AS cnt FROM online_players");
-            $row = $r ? $r->fetchArray(SQLITE3_ASSOC) : null;
-            $count = (int)($row['cnt'] ?? 0);
+            $count = (int)$db->querySingle("SELECT COUNT(*) FROM online_players");
         }
         $res = ['count' => $count, 'recorded' => false, 'stale' => $stale];
 
         // 60秒节流：全站唯一写者，防止多路触发在同分钟内重复落样本
         if (!$force) {
-            $mx = $db->query("SELECT MAX(snapshot_time) AS t FROM online_snapshots");
-            $mxRow = $mx ? $mx->fetchArray(SQLITE3_ASSOC) : null;
-            $last = (int)($mxRow['t'] ?? 0);
+            $last = (int)$db->querySingle("SELECT MAX(snapshot_time) FROM online_snapshots");
             if ($last > 0 && ($now - $last) < 60) return $res;
         }
 
-        $stmt = $db->prepare("INSERT INTO online_snapshots (snapshot_time, online_count, source) VALUES (:t, :c, :s)");
-        $stmt->bindValue(':t', $now, SQLITE3_INTEGER);
-        $stmt->bindValue(':c', $count, SQLITE3_INTEGER);
-        $stmt->bindValue(':s', (string)$source, SQLITE3_TEXT);
-        $stmt->execute();
+        // ★ 写忙就退避重试：这一条是纯追加样本，重试不会写重（失败即未写入）
+        dbRetry(function () use ($db, $now, $count, $source) {
+            $stmt = $db->prepare("INSERT INTO online_snapshots (snapshot_time, online_count, source) VALUES (:t, :c, :s)");
+            $stmt->bindValue(':t', $now, SQLITE3_INTEGER);
+            $stmt->bindValue(':c', $count, SQLITE3_INTEGER);
+            $stmt->bindValue(':s', (string)$source, SQLITE3_TEXT);
+            $stmt->execute();
+            $stmt->close();
+        }, 3, 150);
         $res['recorded'] = true;
 
         // 保留7天（聚合取近24小时，多留供回溯排障）
