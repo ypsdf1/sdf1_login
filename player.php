@@ -407,6 +407,12 @@ if ($currentVersion !== $BUILD_VERSION) {
             flex: 1; width: auto; min-width: 0; padding: 8px 10px; border: 1px solid var(--border);
             border-radius: 8px; background: var(--bg); color: var(--text); font-size: 12px; outline: none;
         }
+        /* 详情弹窗上下分栏：上半=现状（信息+图片地址），下半=可直接粘贴的游戏指令 */
+        .skin-part-cmd { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--border); }
+        .skin-sec-label { font-size: 12px; color: var(--dim); margin-top: 14px; }
+        .skin-part-cmd .skin-sec-label { margin-top: 0; }
+        .skin-url-row.cmd input { font-family: ui-monospace, Consolas, monospace; color: var(--accent); }
+        .skin-cmd-tip { font-size: 11px; color: var(--dim); margin-top: 6px; line-height: 1.6; }
         .skin-danger-tip {
             background: rgba(248,81,73,0.08); border: 1px solid rgba(248,81,73,0.35);
             color: var(--red); border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.7;
@@ -1523,18 +1529,29 @@ if ($currentVersion !== $BUILD_VERSION) {
         if (!s) return;
         skinModal(`
             <h3>皮肤详情</h3>
-            <div class="skin-detail">
-                <canvas class="preview" data-skin="${escapeHtml(s.url)}" data-scale="6" title="skin"></canvas>
-                <div class="info">
-                    <div class="skin-kv">尺寸：<b>${s.width}×${s.height}</b></div>
-                    <div class="skin-kv">大小：<b>${(s.file_size / 1024).toFixed(1)} KB</b></div>
-                    <div class="skin-kv">存储：<b>${SKIN_SOURCE_LABEL[s.source] || '本地'}</b></div>
-                    <div class="skin-kv">托管时间：<b>${new Date(s.created_at * 1000).toLocaleString()}</b></div>
+            <div class="skin-part">
+                <div class="skin-detail">
+                    <canvas class="preview" data-skin="${escapeHtml(s.url)}" data-scale="6" title="skin"></canvas>
+                    <div class="info">
+                        <div class="skin-kv">尺寸：<b>${s.width}×${s.height}</b></div>
+                        <div class="skin-kv">大小：<b>${(s.file_size / 1024).toFixed(1)} KB</b></div>
+                        <div class="skin-kv">存储：<b>${SKIN_SOURCE_LABEL[s.source] || '本地'}</b></div>
+                        <div class="skin-kv">托管时间：<b>${new Date(s.created_at * 1000).toLocaleString()}</b></div>
+                    </div>
+                </div>
+                <div class="skin-sec-label">图片地址</div>
+                <div class="skin-url-row">
+                    <input readonly value="${escapeHtml(s.url)}" onclick="this.select()">
+                    <button class="btn btn-primary" onclick="skinCopy('${s.uuid}')">复制</button>
                 </div>
             </div>
-            <div class="skin-url-row">
-                <input readonly value="${escapeHtml(s.url)}" onclick="this.select()">
-                <button class="btn btn-primary" onclick="skinCopy('${s.uuid}')">复制</button>
+            <div class="skin-part-cmd">
+                <div class="skin-sec-label">游戏内指令</div>
+                <div class="skin-url-row cmd">
+                    <input readonly value="${escapeHtml(skinCommand(s.uuid))}" onclick="this.select()">
+                    <button class="btn btn-primary" onclick="skinCopyCommand('${s.uuid}')">复制指令</button>
+                </div>
+                <div class="skin-cmd-tip">复制后直接粘贴到游戏里执行，不用再手动拼接地址。</div>
             </div>
             <div class="skin-modal-actions">
                 <button class="btn btn-red" onclick="skinAskDelete('${s.uuid}')">删除皮肤</button>
@@ -1632,22 +1649,35 @@ if ($currentVersion !== $BUILD_VERSION) {
         }
     }
 
-    async function skinCopy(uuid) {
-        const url = _skinUrls[uuid] || '';
-        if (!url) return;
+    async function skinCopyText(text, okMsg) {
+        if (!text) return;
         try {
-            await navigator.clipboard.writeText(url);
-            showToast('地址已复制', 'success');
+            await navigator.clipboard.writeText(text);
+            showToast(okMsg, 'success');
         } catch (e) {
             // 非 HTTPS / 旧浏览器兜底
             const ta = document.createElement('textarea');
-            ta.value = url;
+            ta.value = text;
             document.body.appendChild(ta);
             ta.select();
-            try { document.execCommand('copy'); showToast('地址已复制', 'success'); }
-            catch (e2) { showToast('复制失败，请手动选择地址', 'error'); }
+            try { document.execCommand('copy'); showToast(okMsg, 'success'); }
+            catch (e2) { showToast('复制失败，请手动选择内容', 'error'); }
             document.body.removeChild(ta);
         }
+    }
+
+    /** 游戏内可直接粘贴的完整换肤指令 */
+    function skinCommand(uuid) {
+        const url = _skinUrls[uuid] || '';
+        return url ? '/skin url ' + url : '';
+    }
+
+    async function skinCopy(uuid) {
+        await skinCopyText(_skinUrls[uuid] || '', '地址已复制');
+    }
+
+    async function skinCopyCommand(uuid) {
+        await skinCopyText(skinCommand(uuid), '指令已复制，粘贴到游戏里即可');
     }
 
     // ==================== 用户协议（玩家端查看协议原文） ====================
