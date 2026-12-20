@@ -1118,10 +1118,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $_SESSION['inst_step'] = 3;
                     $step = 3;
                 } else {
-                    // 立即刹车
-                    $_SESSION['inst_purge'] = array('stage' => 'warn', 'scan' => $scan);
-                    secLog('install_db_notempty', 'tables=' . count($scan['tables']));
-                    $step = 2;
+                    // ★ 表结构/数据对得上 = 本站迁移过来的旧库（如 MySQL 切 SQLite）：
+                    //   直接沿用，不重建也不清空。安装锁在第四关写盘时补回。
+                    $look = instLooksInstalled($scan);
+                    if ($look['ok']) {
+                        unset($_SESSION['inst_purge']);
+                        $_SESSION['inst_adopt'] = $look;
+                        $_SESSION['inst_step'] = 3;
+                        $step = 3;
+                        $notice = '检测到这是本站的旧库（命中 ' . count($look['hit']) . ' 张核心表、约 '
+                                . number_format($look['rows']) . ' 行数据），已自动沿用，不会重建或清空数据库；'
+                                . '安装锁会在最后一步写回。';
+                        secLog('install_db_adopted', 'tables=' . count($scan['tables'])
+                            . ' hit=' . count($look['hit']) . ' mode=' . $cfg['mode']);
+                    } else {
+                        // 认不出来 → 立即刹车
+                        $_SESSION['inst_purge'] = array('stage' => 'warn', 'scan' => $scan);
+                        secLog('install_db_notempty', 'tables=' . count($scan['tables']));
+                        $step = 2;
+                    }
                 }
                 break;
 
@@ -1385,6 +1400,40 @@ function instScanAll(array $cfg) {
     $out['ok'] = true;
     $out['empty'] = empty($out['tables']);
     return $out;
+}
+
+/**
+ * 本站核心表名（只用于识别「这是本站迁移过来的旧库」）。
+ * 只列跨版本长期存在的核心表：老版本 / 插件表差异很大，要求全中会误判，
+ * 因此按「命中数量」判定，不要求完整表清单。
+ */
+function instCoreTables() {
+    return array(
+        'admin_sessions', 'users', 'tokens', 'bond_cache',
+        'cashiers', 'cashier_orders', 'cdk',
+        'credit_records', 'credit_rules',
+        'web_player_skins', 'web_tickets', 'web_ticket_replies',
+        'web_plugin_admins', 'shop_items', 'shop_config',
+        'sync_requests', 'pay_orders', 'game_transactions',
+    );
+}
+
+/**
+ * 扫到的库是不是本站已安装 / 已迁移的旧库（表结构 + 数据能对上）。
+ * 判定：命中 ≥4 张核心表，且（库里有数据行 或 命中 ≥8 张表）。
+ * @return array{ok:bool,hit:array,rows:int}
+ */
+function instLooksInstalled(array $scan) {
+    $core = instCoreTables();
+    $hit = array();
+    $rows = 0;
+    foreach ($scan['tables'] as $t) {
+        if (in_array($t['name'], $core, true)) $hit[$t['name']] = true;
+        if ((int)$t['rows'] > 0) $rows += (int)$t['rows'];
+    }
+    $hit = array_keys($hit);
+    $ok = (count($hit) >= 4 && ($rows > 0 || count($hit) >= 8));
+    return array('ok' => $ok, 'hit' => $hit, 'rows' => $rows);
 }
 
 /** 按第二关配置清空全部侧。 */
