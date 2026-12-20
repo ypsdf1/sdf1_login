@@ -15,7 +15,9 @@
  *   info    GET/POST: web_token                      列出该玩家所有已托管皮肤
  *   delete  POST: web_token + uuid                   删除指定皮肤（本地 + 尽力删上游）
  *   file    GET: file=UUID                          公开取图（本地副本在就直出，否则 302 上游）
- *   lookup  POST: secret + player [+ sources]       插件代查：先看后台托管，没有再代查 Mojang/BlessingSkin
+ *   lookup  POST: secret + player [+ sources] [+ mode=mojang]
+ *                                              插件代查：默认先看后台托管，没有再代查 Mojang/BlessingSkin；
+ *                                              mode=mojang 时只打 Mojang，不查托管与其它平台（/skin ol 用）
  */
 
 while (ob_get_level() > 0) { @ob_end_clean(); }
@@ -421,6 +423,12 @@ if ($action === 'lookup') {
     if (!skinSecretOk()) error('invalid secret', 403);
     $player = trim((string)getParam('player', ''));
     if ($player === '') error('缺少 player 参数');
+    // ★ mode=mojang：只查 Mojang 官方（/skin ol 专用）——不看后台托管，也不查其它皮肤平台
+    $mode = strtolower(trim((string)getParam('mode', '')));
+    if ($mode === 'mojang') {
+        $hit = skinLookupMojang($player);
+        success($hit ? $hit : array('found' => false));
+    }
     $sources = getParam('sources', array());
     if (!is_array($sources)) $sources = explode(',', (string)$sources);
     success(skinServerLookup($player, $sources));
