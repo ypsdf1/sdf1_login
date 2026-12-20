@@ -2581,6 +2581,34 @@ function handleAckAdminChanges($db, $post) {
 
 // ===== 用户组管理函数 =====
 
+/**
+ * ★ 用户组皮肤托管配额（PHP 侧独有表，0=跟随全局/会员档位）。
+ * 不放在 web_user_groups 里：那张表由 Java 同步整行覆盖，配额会被抹掉。
+ */
+function ensureGroupSkinLimits($db) {
+    try {
+        $db->exec("CREATE TABLE IF NOT EXISTS web_group_skin_limits (
+            group_name TEXT PRIMARY KEY,
+            skin_limit INTEGER DEFAULT 0,
+            updated_at INTEGER DEFAULT 0
+        )");
+        return true;
+    } catch (\Throwable $e) { return false; }
+}
+
+/** 组名 => 皮肤上限 的映射（读失败给空数组，调用方按 0 处理） */
+function groupSkinLimitMap($db) {
+    $map = [];
+    if (!ensureGroupSkinLimits($db)) return $map;
+    try {
+        $rs = $db->query("SELECT group_name, skin_limit FROM web_group_skin_limits");
+        while ($row = $rs->fetchArray(SQLITE3_ASSOC)) {
+            $map[(string)$row['group_name']] = (int)$row['skin_limit'];
+        }
+    } catch (\Throwable $e) { /* 忽略 */ }
+    return $map;
+}
+
 function handleListUserGroups($db) {
     $db->exec("CREATE TABLE IF NOT EXISTS web_user_groups (
         group_name TEXT PRIMARY KEY,
@@ -2626,8 +2654,10 @@ function handleListUserGroups($db) {
     }
 
     $rs = $db->query("SELECT * FROM web_user_groups ORDER BY priority DESC");
+    $skinMap = groupSkinLimitMap($db);
     $groups = [];
     while ($row = $rs->fetchArray(SQLITE3_ASSOC)) {
+        $row['skin_limit'] = isset($skinMap[(string)$row['group_name']]) ? (int)$skinMap[(string)$row['group_name']] : 0;
         $groups[] = $row;
     }
     echo json_encode(['success' => true, 'groups' => $groups], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
@@ -2640,6 +2670,8 @@ function handleGetUserGroup($db, $name) {
     $rs = $stmt->execute();
     $row = $rs->fetchArray(SQLITE3_ASSOC);
     if (!$row) { echo json_encode(['success' => false, 'error' => 'group not found']); return; }
+    $skinMap = groupSkinLimitMap($db);
+    $row['skin_limit'] = isset($skinMap[(string)$row['group_name']]) ? (int)$skinMap[(string)$row['group_name']] : 0;
     echo json_encode(['success' => true, 'group' => $row]);
 }
 
@@ -2712,6 +2744,20 @@ function handleUpdateUserGroup($db, $data) {
     $stmt->bindValue(':synced', time(), SQLITE3_INTEGER);
     $stmt->execute();
 
+    // ★ 皮肤托管配额（0/留空=跟随全局或会员档位；后台新建/编辑用户组时直接写入）
+    $skinLimit = (int)($data['skin_limit'] ?? 0);
+    if ($skinLimit < 0) $skinLimit = 0;
+    if (ensureGroupSkinLimits($db)) {
+        try {
+            $stmtS = $db->prepare("INSERT OR REPLACE INTO web_group_skin_limits (group_name, skin_limit, updated_at)
+                VALUES (:name, :limit, :time)");
+            $stmtS->bindValue(':name', $name, SQLITE3_TEXT);
+            $stmtS->bindValue(':limit', $skinLimit, SQLITE3_INTEGER);
+            $stmtS->bindValue(':time', time(), SQLITE3_INTEGER);
+            $stmtS->execute();
+        } catch (\Throwable $e) { /* 静默 */ }
+    }
+
     // ★ 写入变更队列，通知Java端重新加载用户组
     try {
         $db->exec("CREATE TABLE IF NOT EXISTS web_admin_changes (
@@ -2748,6 +2794,15 @@ function handleDeleteUserGroup($db, $name) {
     $stmt = $db->prepare("DELETE FROM web_user_groups WHERE group_name = :name");
     $stmt->bindValue(':name', $name, SQLITE3_TEXT);
     $stmt->execute();
+
+    // ★ 一并清掉该组的皮肤托管配额
+    if (ensureGroupSkinLimits($db)) {
+        try {
+            $stmtS = $db->prepare("DELETE FROM web_group_skin_limits WHERE group_name = :name");
+            $stmtS->bindValue(':name', $name, SQLITE3_TEXT);
+            $stmtS->execute();
+        } catch (\Throwable $e) { /* 静默 */ }
+    }
 
     // ★ 写入变更队列，通知Java端重新加载用户组
     try {

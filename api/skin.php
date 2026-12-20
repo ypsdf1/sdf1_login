@@ -430,6 +430,7 @@ if ($action === 'lookup') {
 if ($action === 'info') {
     $player = skinAuthPlayer();
     $cfg = loadImgJson();
+    $maxSkins = (int)skinLimitForPlayer($player, $cfg);
     $rows = skinRowsOfPlayer($player);
     $list = array();
     foreach ($rows as $row) {
@@ -451,7 +452,7 @@ if ($action === 'info') {
         'player' => $player,
         'base'   => getBaseUrl() . '/api/skin.php?file=',
         'count'  => count($list),
-        'max'    => (int)$cfg['skin_max'],
+        'max'    => $maxSkins,
         'skins'  => $list,
     ), 'ok');
 }
@@ -461,7 +462,7 @@ if ($action === 'upload') {
     $cfg = loadImgJson();
 
     $rows = skinRowsOfPlayer($player);
-    $maxSkins = max(1, (int)$cfg['skin_max']);
+    $maxSkins = max(1, (int)skinLimitForPlayer($player, $cfg));
     if (count($rows) >= $maxSkins) {
         error('最多托管 ' . $maxSkins . ' 张皮肤，请先删除不再使用的');
     }

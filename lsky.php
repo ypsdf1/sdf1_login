@@ -174,6 +174,8 @@ function loadImgJson() {
         'imgrepo_token'  => '',        // key/登录密码（当 PAT 用）
         // 玩家皮肤托管：每个玩家最多几张（img.json 顶层「玩家皮肤上限」，留空/非法用默认 10）
         'skin_max'       => 10,
+        // 会员档位：组名/显示名 => 该档皮肤上限（「玩家皮肤上限.会员」，留空=跟随全局）
+        'skin_tiers'     => array(),
     ];
     $file = __DIR__ . '/img.json';
     if (!is_readable($file)) return $cfg;
@@ -204,10 +206,23 @@ function loadImgJson() {
     $cfg['key'] = $pickApi('key');
 
     // 玩家皮肤上限（顶层键）：配置文件说了算，数字支持阿拉伯/英文/中文大小写/罗马写法。
-    //   两种结构都认： "玩家皮肤上限": 5  或  "玩家皮肤上限": {"max": "五", "备注": [...]}
-    // 留空/解析不出/<=0 时用默认值。
-    $skinMaxRaw = isset($j['玩家皮肤上限']) ? $j['玩家皮肤上限'] : null;
-    if (is_array($skinMaxRaw)) $skinMaxRaw = isset($skinMaxRaw['max']) ? $skinMaxRaw['max'] : null;
+    //   两种结构都认： "玩家皮肤上限": 5  或  "玩家皮肤上限": {"max": "五", "会员": {"小会员": "二十"}}
+    //   max 留空/解析不出/<=0 时用默认值；会员档位留空/非法则跳过（=该档跟随全局）。
+    $skinSection = isset($j['玩家皮肤上限']) ? $j['玩家皮肤上限'] : null;
+    $skinMaxRaw = $skinSection;
+    if (is_array($skinSection)) {
+        $skinMaxRaw = isset($skinSection['max']) ? $skinSection['max'] : null;
+        $tiersRaw = isset($skinSection['会员']) ? $skinSection['会员'] : null;
+        if (is_array($tiersRaw)) {
+            foreach ($tiersRaw as $tierName => $tierVal) {
+                $tierName = trim((string)$tierName);
+                $tierNum = imgParseLooseNumber($tierVal);
+                if ($tierName !== '' && $tierNum !== null && $tierNum > 0) {
+                    $cfg['skin_tiers'][$tierName] = $tierNum;
+                }
+            }
+        }
+    }
     $skinMaxNum = imgParseLooseNumber($skinMaxRaw);
     if ($skinMaxNum !== null && $skinMaxNum > 0) {
         $cfg['skin_max'] = $skinMaxNum;
@@ -375,6 +390,110 @@ function loadImgJson() {
     $cfg['gh_type'] = $isGhType;
     $cfg['gh_enabled'] = $cfg['gh_type'];
     return $cfg;
+}
+
+/**
+ * 玩家的有效用户组（按优先级从高到低，已排除过期）。
+ * web_user_groups 在 Java 库，成员表也在 Java 库；表缺失时返回空数组。
+ */
+function skinPlayerGroups($player) {
+    $player = trim((string)$player);
+    if ($player === '' || !function_exists('getDB')) return array();
+    try { $db = getDB(); } catch (\Throwable $e) { return array(); }
+    $rows = array();
+    try {
+        $st = $db->prepare("SELECT g.group_name, g.display_name, g.priority FROM web_user_group_members m
+            LEFT JOIN web_user_groups g ON m.group_name = g.group_name
+            WHERE m.player_name = :p AND (m.expiry_time = 0 OR m.expiry_time > :now)
+            ORDER BY g.priority DESC");
+        if ($st) {
+            $st->bindValue(':p', $player, SQLITE3_TEXT);
+            $st->bindValue(':now', time(), SQLITE3_INTEGER);
+            $rs = $st->execute();
+            if ($rs) {
+                while ($row = $rs->fetchArray(SQLITE3_ASSOC)) $rows[] = $row;
+                if ($rs instanceof SQLite3Result) $rs->finalize();
+            }
+            $st->close();
+        }
+    } catch (\Throwable $e) { /* 表缺失等：当作无用户组 */ }
+    return $rows;
+}
+
+/**
+ * 后台给用户组单独配的皮肤上限：组名 => 上限（0/缺省=跟随全局）。
+ * 存 PHP 侧 web.db 的 web_group_skin_limits，避免 Java 同步用户组时被覆盖。
+ */
+function skinGroupLimits() {
+    if (!function_exists('getDB')) return array();
+    try { $db = getDB(); } catch (\Throwable $e) { return array(); }
+    $map = array();
+    try {
+        $rs = $db->query("SELECT group_name, skin_limit FROM web_group_skin_limits");
+        if ($rs) {
+            while ($row = $rs->fetchArray(SQLITE3_ASSOC)) {
+                $map[(string)$row['group_name']] = (int)$row['skin_limit'];
+            }
+            if ($rs instanceof SQLite3Result) $rs->finalize();
+        }
+    } catch (\Throwable $e) { /* 表还没建：全部跟随全局 */ }
+    return $map;
+}
+
+/**
+ * 会员档位匹配：组ID或显示名与 img.json「会员」下的键同名即命中（忽略大小写/首尾空格）。
+ * 命中返回档位键名，否则 null。
+ */
+function skinTierMatch($name, $tiers) {
+    $name = trim((string)$name);
+    if ($name === '' || !is_array($tiers)) return null;
+    $norm = function ($s) {
+        $s = trim((string)$s);
+        return function_exists('mb_strtolower') ? mb_strtolower($s, 'UTF-8') : strtolower($s);
+    };
+    $target = $norm($name);
+    foreach ($tiers as $k => $v) {
+        if ($norm($k) === $target) return $k;
+    }
+    return null;
+}
+
+/**
+ * 玩家实际可托管的皮肤张数（按用户组等级分档）。
+ *
+ * 取值顺序（优先级从高到低看玩家的有效用户组，先命中先用）：
+ *   ① 后台用户组里单独写的配额（web_group_skin_limits.skin_limit > 0）
+ *   ② img.json「玩家皮肤上限.会员」里按组ID/显示名配的档位
+ *   ③ img.json「玩家皮肤上限.max」全局上限（再兜底内置 10）
+ * 留空的档位不参与匹配，所以「留空=跟随全局」。
+ */
+function skinLimitForPlayer($player, $cfg = null) {
+    if ($cfg === null) $cfg = loadImgJson();
+    $global = (int)($cfg['skin_max'] ?? 10);
+    if ($global <= 0) $global = 10;
+
+    $groups = skinPlayerGroups($player);
+    if (empty($groups)) return $global;
+
+    $ownLimits = skinGroupLimits();
+    $tiers = isset($cfg['skin_tiers']) && is_array($cfg['skin_tiers']) ? $cfg['skin_tiers'] : array();
+
+    // ① 后台显式配额（组优先级最高的先看）
+    foreach ($groups as $g) {
+        $name = (string)($g['group_name'] ?? '');
+        if ($name !== '' && !empty($ownLimits[$name]) && (int)$ownLimits[$name] > 0) {
+            return (int)$ownLimits[$name];
+        }
+    }
+    // ② img.json 会员档位
+    foreach ($groups as $g) {
+        foreach (array((string)($g['group_name'] ?? ''), (string)($g['display_name'] ?? '')) as $name) {
+            $hit = skinTierMatch($name, $tiers);
+            if ($hit !== null) return (int)$tiers[$hit];
+        }
+    }
+    // ③ 全局
+    return $global;
 }
 
 /**

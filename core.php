@@ -2343,6 +2343,14 @@ function initTables($db, $side = null) {
             PRIMARY KEY(player_name, group_name)
         )");
 
+        // ★ 用户组皮肤托管配额（PHP 侧独有，0=跟随全局/会员档位）。
+        //   不放 web_user_groups 表：那张表归 Java 管，同步时会整行覆盖，配额会被抹掉。
+        $db->exec("CREATE TABLE IF NOT EXISTS web_group_skin_limits (
+            group_name TEXT PRIMARY KEY,
+            skin_limit INTEGER DEFAULT 0,
+            updated_at INTEGER DEFAULT 0
+        )");
+
         // 管理员变更队列
         $db->exec("CREATE TABLE IF NOT EXISTS web_admin_changes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

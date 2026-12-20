@@ -3670,6 +3670,7 @@ async function loadUserGroups(el) {
                 html += `<span>🔑 ${permCount}项默认权限</span>`;
                 html += `<span>📦 二手上架: ${(g.shop_max_listings ?? -1) >= 0 ? '最多'+g.shop_max_listings+'件' : '跟随全局'}</span>`;
                 html += `<span>🛡️ 保底价: ${(g.shop_min_price ?? -1) >= 0 ? g.shop_min_price+'债券' : '跟随全局'}</span>`;
+                html += `<span>🎨 皮肤托管: ${(g.skin_limit ?? 0) > 0 ? '最多'+g.skin_limit+'张' : '跟随全局'}</span>`;
                 html += `</div>`;
                 // 默认权限预览
                 if (permCount > 0) {
@@ -4160,6 +4161,10 @@ function showAddUserGroup() {
                 <input id="ugShopMinPrice" type="number" value="-1" style="width:100%;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--fg)">
             </div>
         </div>
+        <div style="margin-bottom:10px">
+            <label style="display:block;font-size:12px;color:var(--dim);margin-bottom:4px">皮肤托管上限(0=跟随全局/会员档位)</label>
+            <input id="ugSkinLimit" type="number" value="0" min="0" style="width:100%;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--fg)">
+        </div>
         <div style="font-size:11px;color:var(--dim);margin-bottom:10px">普通玩家按各效果的生存可获取上限封顶（如抗性提升最高 2 级、海豚的恩惠最高 1 级），严禁超限。填 256 表示不额外限制。</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">
             <div>
@@ -4208,6 +4213,7 @@ async function doAddUserGroup() {
     const autoRenew = document.getElementById('ugAutoRenew')?.checked ? '1' : '0';
     const shopMaxListings = document.getElementById('ugShopMaxListings')?.value || '-1';
     const shopMinPrice = document.getElementById('ugShopMinPrice')?.value || '-1';
+    const skinLimit = document.getElementById('ugSkinLimit')?.value || '0';
 
     if (!name || !/^[a-zA-Z0-9_]{2,20}$/.test(name)) {
         glassAlert('组ID仅允许英文字母、数字和下划线，2-20位');
@@ -4221,6 +4227,7 @@ async function doAddUserGroup() {
             home_limit: homeLimit, join_price: joinPrice, renew_price: renewPrice,
             duration_minutes: duration, auto_renew: autoRenew,
             shop_max_listings: shopMaxListings, shop_min_price: shopMinPrice,
+            skin_limit: skinLimit,
             default_perms: '{}'
         }, 'POST');
         if (res.success) {
@@ -4290,6 +4297,11 @@ async function showEditUserGroup(groupName) {
             <input id="eugShopMinPrice" type="number" value="${(g.shop_min_price ?? -1)}" style="width:100%;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--fg)"></div>
         </div>`;
         html += `<div style="margin-bottom:12px">
+            <label style="display:block;font-size:12px;color:var(--dim);margin-bottom:4px">皮肤托管上限(0=跟随全局/会员档位)</label>
+            <input id="eugSkinLimit" type="number" min="0" value="${(g.skin_limit ?? 0)}" style="width:100%;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--fg)">
+            <div style="font-size:11px;color:var(--dim);margin-top:4px">0 或留空 = 跟随全局；img.json 的「玩家皮肤上限.会员」按组ID/显示名分档。</div>
+        </div>`;
+        html += `<div style="margin-bottom:12px">
             <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dim);cursor:pointer">
                 <input type="checkbox" id="eugAutoRenew" ${g.auto_renew == 1 ? 'checked' : ''} style="accent-color:#4caf50;width:14px;height:14px">
                 启用自动续费
@@ -4330,6 +4342,7 @@ async function doEditUserGroup(groupName) {
     const autoRenew = document.getElementById('eugAutoRenew')?.checked ? '1' : '0';
     const shopMaxListings = document.getElementById('eugShopMaxListings')?.value || '-1';
     const shopMinPrice = document.getElementById('eugShopMinPrice')?.value || '-1';
+    const skinLimit = document.getElementById('eugSkinLimit')?.value || '0';
 
     // 收集权限
     const perms = {};
@@ -4344,6 +4357,7 @@ async function doEditUserGroup(groupName) {
             home_limit: homeLimit, duration_minutes: duration,
             join_price: joinPrice, renew_price: renewPrice, auto_renew: autoRenew,
             shop_max_listings: shopMaxListings, shop_min_price: shopMinPrice,
+            skin_limit: skinLimit,
             default_perms: JSON.stringify(perms)
         }, 'POST');
         if (res.success) {
