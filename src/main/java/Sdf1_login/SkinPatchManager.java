@@ -915,16 +915,63 @@ public class SkinPatchManager implements Listener, CommandExecutor, TabCompleter
                     + " §c当前在线，已拒绝：两个在线玩家使用同一张皮肤会冲突，请等他下线后再试");
             return true;
         }
-        p.sendMessage("§7正在查询 §e" + target + " §7的正版皮肤…");
-        fetchMojang(target).whenComplete((skin, t) -> Bukkit.getScheduler().runTask(plugin, () -> {
-            if (skin == null) { p.sendMessage("§c未找到 §e" + target + " §c的正版皮肤"); return; }
-            CachedSkin s = new CachedSkin(skin.value(), skin.signature(),
-                    "Mojang(" + target + ")", System.currentTimeMillis());
-            cache.put(key(p.getName()), s);
-            apply(p, s);
-            p.sendMessage("§a[皮肤] §f已应用 §e" + target + " §f的正版皮肤");
-        }));
+        p.sendMessage("§7正在通过后台查询 §e" + target + " §7的正版皮肤…");
+        webMojangLookup(p, target);
         return true;
+    }
+
+    /**
+     * /skin ol：经 PHP 后台代查 Mojang。
+     * 与进服兜底不同，后台这次只打 Mojang，不查 PHP 自己的托管皮肤，也不查其它平台。
+     * 后台未配置时才退回本地直查，避免功能整体不可用。
+     */
+    private void webMojangLookup(Player p, String target) {
+        String wb = webBase();
+        String secret = plugin.webManager == null ? null : plugin.webManager.getSecretKey();
+        if (wb == null || secret == null || secret.isBlank()) {
+            p.sendMessage("§7[皮肤] 后台未配置，改为直接查询 Mojang…");
+            fetchMojang(target).whenComplete((skin, t) -> Bukkit.getScheduler().runTask(plugin, () -> {
+                if (!p.isOnline()) return;
+                if (skin == null) { p.sendMessage("§c[皮肤] 未找到 §e" + target + " §c的正版皮肤"); return; }
+                CachedSkin s = new CachedSkin(skin.value(), skin.signature(),
+                        "Mojang(" + target + ")", System.currentTimeMillis());
+                cache.put(key(p.getName()), s);
+                evictIfNeeded();
+                apply(p, s);
+                p.sendMessage("§a[皮肤] §f已应用 §e" + target + " §f的正版皮肤");
+            }));
+            return;
+        }
+        JsonObject body = new JsonObject();
+        body.addProperty("player", target);
+        // ★ 只查 Mojang：后台不读托管皮肤表，也不查 BlessingSkin 等其它平台
+        body.addProperty("mode", "mojang");
+        String url = trimSlash(wb) + "/api/skin.php?action=lookup&secret=" + enc(secret);
+        plugin.getLogger().info("[皮肤] " + target + " 转后台代查 Mojang");
+        request("POST", url, body.toString(), WEB_LOOKUP_TIMEOUT_S).whenComplete((res, t) ->
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (!p.isOnline()) return;
+                    JsonObject data = null;
+                    if (res != null && res.isJsonObject()) {
+                        JsonElement d = res.getAsJsonObject().get("data");
+                        if (d != null && d.isJsonObject()) data = d.getAsJsonObject();
+                    }
+                    boolean found = data != null && data.has("found")
+                            && !data.get("found").isJsonNull() && data.get("found").getAsBoolean();
+                    String value = found ? optString(data, "value") : null;
+                    if (value == null || value.isBlank()) {
+                        p.sendMessage("§c[皮肤] 未找到 §e" + target + " §c的正版皮肤");
+                        return;
+                    }
+                    String source = optString(data, "source");
+                    CachedSkin skin = new CachedSkin(value, optString(data, "signature"),
+                            "后台代查Mojang(" + (source == null || source.isBlank() ? "Mojang" : source) + ")",
+                            System.currentTimeMillis());
+                    cache.put(key(p.getName()), skin);
+                    evictIfNeeded();
+                    apply(p, skin);
+                    p.sendMessage("§a[皮肤] §f已应用 §e" + target + " §f的正版皮肤");
+                }));
     }
 
     private boolean cmdUpdate(CommandSender sender) {
