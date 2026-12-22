@@ -1382,27 +1382,26 @@ public class AssistFeatures implements Listener {
             Material.FARMLAND, Material.SOUL_SAND, Material.SAND);
 
     /** 每格种植成功后立即扣 1 个对应作物（手持优先，不够扫背包） */
+    /** 扣 1 个对应作物：手持（≥1 个）→ 热键 → 主背包。扣不到返回 false。 */
     private boolean deductOneSeed(Player p, Material mat) {
         PlayerInventory inv = p.getInventory();
-        // 手持优先扣
+        // 手持（amount ≥ 1 就扣）
         ItemStack mainHand = inv.getItemInMainHand();
-        if (mainHand.getType() == mat && mainHand.getAmount() > 1) {
+        if (mainHand.getType() == mat && mainHand.getAmount() >= 1) {
             mainHand.setAmount(mainHand.getAmount() - 1);
             inv.setItemInMainHand(mainHand);
             return true;
         }
-        // 扫背包（热键+主背包）
+        // 扫热键+主背包
         for (int s = 0; s < inv.getSize(); s++) {
             if (s >= 36 && s <= 43) continue;
             ItemStack it = inv.getItem(s);
             if (it == null || it.getType() != mat) continue;
-            if (it.getAmount() > 1) {
-                it.setAmount(it.getAmount() - 1);
-                inv.setItem(s, it);
-                return true;
-            }
+            it.setAmount(it.getAmount() - 1);
+            inv.setItem(s, it);
+            return true;
         }
-        return false; // 没有可扣的
+        return false;
     }
 
     /**
@@ -1420,15 +1419,14 @@ public class AssistFeatures implements Listener {
         if (!CROP_BLOCKS.contains(placedMat)) return;
         org.bukkit.World w = placed.getWorld();
         int px = placed.getX(), py = placed.getY(), pz = placed.getZ();
-        int total = 0;
+        int placedCount = 0, deductedCount = 0;
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 if (dx == 0 && dz == 0) continue; // 中心格刚种过，跳过
-                // 检查同一层（Y）的格子：应为 AIR（待种状态），下方为可种植底面
                 Block cell = w.getBlockAt(px + dx, py, pz + dz);
-                if (cell.getType() != Material.AIR) continue; // 非空，跳过（已有东西）
+                if (cell.getType() != Material.AIR) continue;
                 Block ground = cell.getRelative(BlockFace.DOWN);
-                if (!TILLABLE_GROUND.contains(ground.getType())) continue; // 下方不是种植底面，跳过
+                if (!TILLABLE_GROUND.contains(ground.getType())) continue;
                 try {
                     if (placedMat.isBlock()) {
                         cell.setType(placedMat, false);
@@ -1437,11 +1435,14 @@ public class AssistFeatures implements Listener {
                         bs.setType(placedMat);
                         bs.update(false);
                     }
-                    // 放置后校验：格子确实变成了放置的作物才算数
                     if (cell.getType() == placedMat) {
-                        total++;
-                        // ★ 立即扣 1 个，扣不到也种（不退还，种成功才扣）
-                        deductOneSeed(p, placedMat);
+                        placedCount++;
+                        if (deductOneSeed(p, placedMat)) deductedCount++;
+                        else {
+                            // 扣不到 → 撤销这格，不白种
+                            cell.setType(Material.AIR, false);
+                            placedCount--;
+                        }
                     }
                 } catch (Exception ex) {
                     plugin.getLogger().warning("[辅助功能] 种植失败 " + p.getName() + " @("
@@ -1450,9 +1451,9 @@ public class AssistFeatures implements Listener {
                 }
             }
         }
-        if (total <= 0) return;
+        if (placedCount <= 0) return;
         plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: "
-                + placedMat.name() + " 3×3 补种了 " + total + " 格，已扣 " + total + " 个");
+                + placedMat.name() + " 3×3 补种了 " + placedCount + " 格，已扣 " + deductedCount + " 个");
     }
 
     // ================= 自适应武器（纯事件驱动：攻击时触发，无轮询） =================
