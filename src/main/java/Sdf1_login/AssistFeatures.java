@@ -230,12 +230,13 @@ public class AssistFeatures implements Listener {
                 plugin.getLogger().warning("[辅助功能] 补列失败 " + col[0] + ": " + e.getMessage());
             }
         }
-        // 老库数据迁移：weapon_mode 旧默认 'off'，若 auto_weapon=1 则修正为 'sword'
-        if (have.contains("weapon_mode") && have.contains("auto_weapon")) {
+        // 老库补列后，已有行 weapon_mode 为 NULL（SQLite ALTER ADD 不填默认值）
+        // 补一次：NULL → 'sword'；但 'off' 是玩家显式关闭，不动
+        if (have.contains("weapon_mode")) {
             try {
                 int n = st.executeUpdate(
-                        "UPDATE assist_settings SET weapon_mode='sword' WHERE weapon_mode='off' AND auto_weapon=1");
-                if (n > 0) plugin.getLogger().info("[辅助功能] 老库数据迁移: weapon_mode off→sword 更新了 " + n + " 行");
+                        "UPDATE assist_settings SET weapon_mode='sword' WHERE weapon_mode IS NULL");
+                if (n > 0) plugin.getLogger().info("[辅助功能] 老库数据迁移: weapon_mode NULL→sword 更新了 " + n + " 行");
             } catch (SQLException e) {
                 plugin.getLogger().warning("[辅助功能] 老库数据迁移失败: " + e.getMessage());
             }
@@ -1378,8 +1379,7 @@ public class AssistFeatures implements Listener {
 
     /** 可作为种植底面的方块（作物种在这些方块上面） */
     private static final java.util.Set<Material> TILLABLE_GROUND = java.util.Set.of(
-            Material.FARMLAND, Material.SOUL_SAND, Material.SAND, Material.CLAY,
-            Material.PODZOL, Material.COARSE_DIRT, Material.GRASS_BLOCK, Material.DIRT);
+            Material.FARMLAND, Material.SOUL_SAND, Material.SAND);
 
     /**
      * ★ 事件驱动：玩家种下作物（放置方块）时，以放置点为中心 3×3 补种周围空地。
