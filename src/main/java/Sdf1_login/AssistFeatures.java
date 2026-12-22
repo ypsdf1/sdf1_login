@@ -152,8 +152,40 @@ public class AssistFeatures implements Listener {
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) return rs.getInt(1) != 0;
             }
-        } catch (SQLException ignored) {}
+        } catch (SQLException e) {
+            // 列不存在（老库）→ 自动补列后重试一次
+            if (e.getMessage() != null && e.getMessage().contains("no such column")) {
+                addMissingColumn(col);
+                try (PreparedStatement ps2 = conn.prepareStatement(
+                        "SELECT " + col + " FROM assist_settings WHERE player_name=?")) {
+                    ps2.setString(1, playerName);
+                    try (ResultSet rs = ps2.executeQuery()) {
+                        if (rs.next()) return rs.getInt(1) != 0;
+                    }
+                } catch (SQLException ignored) {}
+                return true;
+            }
+        }
         return true; // 默认全开
+    }
+
+    /** 老库补列（幂等） */
+    private void addMissingColumn(String col) {
+        if (conn == null) return;
+        String def = switch (col) {
+            case "auto_plant" -> "INTEGER NOT NULL DEFAULT 1";
+            case "auto_weapon" -> "INTEGER NOT NULL DEFAULT 0";
+            case "weapon_mode" -> "TEXT NOT NULL DEFAULT 'off'";
+            case "potion_renew" -> "INTEGER NOT NULL DEFAULT 1";
+            case "auto_pick_place" -> "INTEGER NOT NULL DEFAULT 1";
+            case "auto_correct_orient" -> "INTEGER NOT NULL DEFAULT 1";
+            case "auto_restock" -> "INTEGER NOT NULL DEFAULT 1";
+            default -> "INTEGER NOT NULL DEFAULT 1";
+        };
+        try (Statement st = conn.createStatement()) {
+            st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN " + col + " " + def);
+            plugin.getLogger().info("[辅助功能] 老库补列: " + col + " " + def);
+        } catch (SQLException ignored) {}
     }
 
     private void setSetting(String playerName, String col, boolean v) {
@@ -185,7 +217,21 @@ public class AssistFeatures implements Listener {
                     return (m != null && !m.isBlank()) ? m : "off";
                 }
             }
-        } catch (SQLException ignored) {}
+        } catch (SQLException e) {
+            if (e.getMessage() != null && e.getMessage().contains("no such column")) {
+                addMissingColumn("weapon_mode");
+                try (PreparedStatement ps2 = conn.prepareStatement(
+                        "SELECT weapon_mode FROM assist_settings WHERE player_name=?")) {
+                    ps2.setString(1, playerName);
+                    try (ResultSet rs = ps2.executeQuery()) {
+                        if (rs.next()) {
+                            String m = rs.getString(1);
+                            return (m != null && !m.isBlank()) ? m : "off";
+                        }
+                    }
+                } catch (SQLException ignored) {}
+            }
+        }
         return "off";
     }
 
@@ -199,8 +245,19 @@ public class AssistFeatures implements Listener {
             ps.setString(2, mode);
             ps.executeUpdate();
         } catch (SQLException e) {
-            plugin.getLogger().warning("[辅助功能] 保存武器偏好失败 " + playerName
-                    + ": " + e.getMessage());
+            if (e.getMessage() != null && e.getMessage().contains("no such column")) {
+                addMissingColumn("weapon_mode");
+                try (PreparedStatement ps2 = conn.prepareStatement(
+                        "INSERT INTO assist_settings(player_name, weapon_mode) VALUES(?, ?) "
+                                + "ON CONFLICT(player_name) DO UPDATE SET weapon_mode=excluded.weapon_mode")) {
+                    ps2.setString(1, playerName);
+                    ps2.setString(2, mode);
+                    ps2.executeUpdate();
+                } catch (SQLException ignored) {}
+            } else {
+                plugin.getLogger().warning("[辅助功能] 保存武器偏好失败 " + playerName
+                        + ": " + e.getMessage());
+            }
         }
     }
 
@@ -212,7 +269,7 @@ public class AssistFeatures implements Listener {
         try {
             File f = new File(dbDir(), "配置文件.md");
             if (!f.exists()) {
-                try { plugin.saveResource("辅助功能/配置文件.md", false); } catch (Exception ignored) {}
+                try { plugin.saveResource("辅助功能/配置文件.md", true); } catch (Exception ignored) {}
             }
             if (!f.exists()) return;
             long mt = f.lastModified();
