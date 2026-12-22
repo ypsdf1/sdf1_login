@@ -1382,7 +1382,10 @@ public class AssistFeatures implements Listener {
             Material.FARMLAND, Material.SOUL_SAND, Material.SAND);
 
     /** 每格种植成功后立即扣 1 个对应作物（手持优先，不够扫背包） */
-    /** 扣 1 个对应作物：手持（≥1 个）→ 热键 → 主背包。扣不到返回 false。 */
+    /**
+     * 扣 1 个对应作物：手持（≥1 个）→ 热键 → 主背包。扣不到返回 false。
+     * ★ 必须返回 true 才能种下一格——先扣后种，扣不到立即刹车。
+     */
     private boolean deductOneSeed(Player p, Material mat) {
         PlayerInventory inv = p.getInventory();
         // 手持（amount ≥ 1 就扣）
@@ -1406,8 +1409,10 @@ public class AssistFeatures implements Listener {
 
     /**
      * ★ 事件驱动：玩家种下作物（放置方块）时，以放置点为中心 3×3 补种周围空地。
-     * 检查个人/服务端开关 → 检查 3×3 范围有没有空地 → 有就播种 → 每成功 1 格立即扣 1 个。
-     * 目标格判定：周围格的「脚下」是可种植底面（耕地/沙地），且「自身」为 AIR。
+     * 双关卡互锁（必须先过扣款，再种地）：
+     *   关卡1：目标格脚下是耕地/沙地 且 自身为 AIR（没作物）
+     *   关卡2：背包/手持同款作物库存 ≥1 → 先扣 1 个
+     * 扣不到 → 刹车，该格不种。两关卡都过才种。
      */
     @EventHandler
     public void onAutoPlant(BlockPlaceEvent e) {
@@ -1419,14 +1424,18 @@ public class AssistFeatures implements Listener {
         if (!CROP_BLOCKS.contains(placedMat)) return;
         org.bukkit.World w = placed.getWorld();
         int px = placed.getX(), py = placed.getY(), pz = placed.getZ();
-        int placedCount = 0, deductedCount = 0;
+        int placedCount = 0;
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 if (dx == 0 && dz == 0) continue; // 中心格刚种过，跳过
                 Block cell = w.getBlockAt(px + dx, py, pz + dz);
+                // 关卡1：目标格必须是 AIR 且 脚下是耕地
                 if (cell.getType() != Material.AIR) continue;
                 Block ground = cell.getRelative(BlockFace.DOWN);
                 if (!TILLABLE_GROUND.contains(ground.getType())) continue;
+                // 关卡2：先扣 1 个，扣不到立即刹车
+                if (!deductOneSeed(p, placedMat)) return;
+                // 双关卡都过，种这格
                 try {
                     if (placedMat.isBlock()) {
                         cell.setType(placedMat, false);
@@ -1437,12 +1446,6 @@ public class AssistFeatures implements Listener {
                     }
                     if (cell.getType() == placedMat) {
                         placedCount++;
-                        if (deductOneSeed(p, placedMat)) deductedCount++;
-                        else {
-                            // 扣不到 → 撤销这格，不白种
-                            cell.setType(Material.AIR, false);
-                            placedCount--;
-                        }
                     }
                 } catch (Exception ex) {
                     plugin.getLogger().warning("[辅助功能] 种植失败 " + p.getName() + " @("
@@ -1453,7 +1456,7 @@ public class AssistFeatures implements Listener {
         }
         if (placedCount <= 0) return;
         plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: "
-                + placedMat.name() + " 3×3 补种了 " + placedCount + " 格，已扣 " + deductedCount + " 个");
+                + placedMat.name() + " 3×3 补种了 " + placedCount + " 格，已扣 " + placedCount + " 个");
     }
 
     // ================= 自适应武器（纯事件驱动：攻击时触发，无轮询） =================
