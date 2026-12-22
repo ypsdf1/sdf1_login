@@ -103,6 +103,9 @@ replay_pid*.log
 backup/
 # 屏蔽根目录下的所有json
 /*.json
+# 屏蔽根目录下的测试java代码
+/*.java
+/*.class
 # 屏蔽垃圾文件
 *.idx
 *.pack

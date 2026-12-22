@@ -329,7 +329,8 @@
       ]
     },
     "subq": "https://api.subq.ai/v1",
-    "runcomputer": "https://api.runcomputer.id/v1"
+    "runcomputer": "https://api.runcomputer.id/v1",
+    "megaseek": "https://api.megaseek.dev/v1"
   },
   "芯片厂商": {
     "nvidia": "https://integrate.api.nvidia.com/v1",
