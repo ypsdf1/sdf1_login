@@ -1285,13 +1285,27 @@ public class AssistFeatures implements Listener {
         // 以玩家位置为中心，铺开 3×3（9 格），每格种 1 个
         int px = at.getX(), pz = at.getZ();
         int total = 0;
+        Material cropBlock = plantCropFor(handMat);
+        boolean cropOk = cropBlock.isBlock();
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 Block b = w.getBlockAt(px + dx, below.getY(), pz + dz);
                 if (b.getType() != target) continue;
                 // 种子上方不能已经有作物
                 if (b.getRelative(BlockFace.UP).getType() != Material.AIR) continue;
-                b.getRelative(BlockFace.UP).setType(plantCropFor(handMat), false);
+                if (cropOk) {
+                    b.getRelative(BlockFace.UP).setType(cropBlock, false);
+                } else {
+                    // Paper 26.3 里 WHEAT 等作物 Material 可能 isBlock()=false，
+                    // 改用 BlockState 方式放置，绕开 createBlockData 校验
+                    try {
+                        org.bukkit.block.BlockState bs = b.getRelative(BlockFace.UP).getState();
+                        bs.setType(cropBlock);
+                        bs.update(false);
+                    } catch (Exception ignored) {
+                        continue; // 该格无法放置，跳过
+                    }
+                }
                 total++;
             }
         }
@@ -1326,9 +1340,9 @@ public class AssistFeatures implements Listener {
     private static Material plantCropFor(Material seedMat) {
         return switch (seedMat) {
             case WHEAT_SEEDS -> Material.WHEAT;
-            case BEETROOT_SEEDS -> Material.BEETROOT;
-            case POTATO -> Material.POTATO;
-            case CARROT -> Material.CARROT;
+            case BEETROOT_SEEDS -> Material.BEETROOTS;
+            case POTATO -> Material.POTATOES;
+            case CARROT -> Material.CARROTS;
             case NETHER_WART -> Material.NETHER_WART;
             case COCOA_BEANS -> Material.COCOA;
             case MELON_SEEDS -> Material.MELON_STEM;
