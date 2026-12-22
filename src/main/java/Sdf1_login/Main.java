@@ -635,6 +635,8 @@ public class Main extends JavaPlugin
         assistFeatures = new AssistFeatures(this);
         getServer().getPluginManager().registerEvents(assistFeatures, this);
         assistFeatures.startPotionScanner();
+        assistFeatures.startPlantScanner();
+        assistFeatures.startWeaponScanner();
 
         // ===== 万用皮肤补丁：上线并发查询多个皮肤源，谁先返回用谁的；内存缓存，下次进服优先命中 =====
         skinPatch = new SkinPatchManager(this);

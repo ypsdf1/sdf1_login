@@ -8,9 +8,8 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
-import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerItemDamageEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -44,6 +43,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *   4) 放置自动选材：放置方块时匹配相邻方块材质，自动从背包选同材质物品与手持物品对调。
  *   5) 自动修正方块角度：楼梯/半砖放置时自动修正朝向与相邻方块一致。
  *   6) 自动补货：手持物品数量≤5时，扫背包找同物品更多数量对调（独立于工具切换）。
+ *   7) 自动种植：站在耕地内时，以自身为中心铺开 3×3，自动播种手中农作物并扣背包。
+ *   8) 自适应武器：近战攻击时按玩家偏好（剑/斧/关闭）自动切换主手武器。
  *   玩家级开关存 辅助功能/辅助功能.db；
  *   全局前提读 辅助功能/配置文件.md（各项开启才生效）。
  */
@@ -70,6 +71,8 @@ public class AssistFeatures implements Listener {
     private volatile boolean globalAutoPickPlace = false;
     private volatile boolean globalAutoCorrectOrient = false;
     private volatile boolean globalAutoRestock = false;
+    private volatile boolean globalAutoPlant = false;
+    private volatile boolean globalAutoWeapon = false;
 
     // ===== 进阶配置（配置文件.md 的 json 块）：药水续费按效果类型分别授权 =====
     // ★ 基础配置的「药水自动续费」+ 这里对应类型（正面/中性/负面 3 选 1）全开才续费。
@@ -113,12 +116,18 @@ public class AssistFeatures implements Listener {
                         + " potion_renew INTEGER NOT NULL DEFAULT 1,"
                         + " auto_pick_place INTEGER NOT NULL DEFAULT 1,"
                         + " auto_correct_orient INTEGER NOT NULL DEFAULT 1,"
-                        + " auto_restock INTEGER NOT NULL DEFAULT 1)");
+                        + " auto_restock INTEGER NOT NULL DEFAULT 1,"
+                        + " auto_plant INTEGER NOT NULL DEFAULT 1,"
+                        + " auto_weapon INTEGER NOT NULL DEFAULT 0,"
+                        + " weapon_mode TEXT NOT NULL DEFAULT 'off')");
                 // 老库补列（已存在则忽略）
                 try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN potion_renew INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
                 try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_pick_place INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
                 try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_correct_orient INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
                 try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_restock INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
+                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_plant INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
+                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_weapon INTEGER NOT NULL DEFAULT 0"); } catch (SQLException ignored) {}
+                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN weapon_mode TEXT NOT NULL DEFAULT 'off'"); } catch (SQLException ignored) {}
             }
         } catch (Exception e) {
             plugin.getLogger().warning("[辅助功能] DB初始化失败: " + e.getMessage());
@@ -164,6 +173,37 @@ public class AssistFeatures implements Listener {
         }
     }
 
+    /** 读取武器偏好模式：sword / axe / off */
+    private String getWeaponMode(String playerName) {
+        if (conn == null) return "off";
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT weapon_mode FROM assist_settings WHERE player_name=?")) {
+            ps.setString(1, playerName);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    String m = rs.getString(1);
+                    return (m != null && !m.isBlank()) ? m : "off";
+                }
+            }
+        } catch (SQLException ignored) {}
+        return "off";
+    }
+
+    /** 保存武器偏好模式 */
+    private void setWeaponMode(String playerName, String mode) {
+        if (conn == null) return;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO assist_settings(player_name, weapon_mode) VALUES(?, ?) "
+                        + "ON CONFLICT(player_name) DO UPDATE SET weapon_mode=excluded.weapon_mode")) {
+            ps.setString(1, playerName);
+            ps.setString(2, mode);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            plugin.getLogger().warning("[辅助功能] 保存武器偏好失败 " + playerName
+                    + ": " + e.getMessage());
+        }
+    }
+
     // ================= 全局配置（配置文件.md 前提开关） =================
     private long cfgMtime = -1;
 
@@ -183,6 +223,8 @@ public class AssistFeatures implements Listener {
             globalPotion = false;
             globalAutoPickPlace = false;
             globalAutoRestock = false;
+            globalAutoPlant = false;
+            globalAutoWeapon = false;
             String md = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
             // ★ 只解析第一张表（配置区域开始→结束），第二张是文档表（默认值列会污染真实配置）
             java.util.Map<String, String> kv = new java.util.LinkedHashMap<>();
@@ -214,6 +256,10 @@ public class AssistFeatures implements Listener {
             globalAutoCorrectOrient = ao != null && (ao.equals("是") || ao.equals("开") || ao.equals("true") || ao.equals("1"));
             String ar = kv.get("自动补货");
             globalAutoRestock = ar != null && (ar.equals("是") || ar.equals("开") || ar.equals("true") || ar.equals("1"));
+            String ap2 = kv.get("自动种植");
+            globalAutoPlant = ap2 != null && (ap2.equals("是") || ap2.equals("开") || ap2.equals("true") || ap2.equals("1"));
+            String aw = kv.get("自适应武器");
+            globalAutoWeapon = aw != null && (aw.equals("是") || aw.equals("开") || aw.equals("true") || aw.equals("1"));
             // ★ 进阶配置 json 块（药水续费按效果类型授权）
             parsePotionAdvanced(md);
         } catch (Exception e) {
@@ -445,6 +491,11 @@ public class AssistFeatures implements Listener {
         e.setCancelled(true);
         int raw = e.getRawSlot();
         if (raw == 49) { plugin.getGui().openMain(p); return; }
+        // ★ 武器槽位：左键=剑、右键=斧、中键=关闭
+        if (raw == 27) {
+            onWeaponGuiClick(p, raw, e.getClick());
+            return;
+        }
         for (ToggleDef t : TOGGLES) {
             if (t.slot() == raw) { toggle(p, t.col()); return; }
         }
@@ -474,6 +525,8 @@ public class AssistFeatures implements Listener {
             case "auto_correct_orient": return globalAutoCorrectOrient;
             case "auto_pick_place": return globalAutoPickPlace;
             case "auto_restock": return globalAutoRestock;
+            case "auto_plant": return globalAutoPlant;
+            case "auto_weapon": return globalAutoWeapon;
             default: return true;
         }
     }
@@ -486,6 +539,8 @@ public class AssistFeatures implements Listener {
             case "auto_correct_orient": return "自动修正方块角度";
             case "auto_pick_place": return "放置自动选材";
             case "auto_restock": return "自动补货";
+            case "auto_plant": return "自动种植";
+            case "auto_weapon": return "自适应武器";
             default: return "自动更换低耐久工具";
         }
     }
@@ -1096,6 +1151,7 @@ public class AssistFeatures implements Listener {
         wasOnGround.remove(name);
         elytraTriggered.remove(name);
         activePotions.remove(name);
+        lastPlantTs.remove(name);
         // 清理该玩家的触发去重键（防 Map 无限增长）
         lastScanTs.keySet().removeIf(k -> k.startsWith(name + ":"));
     }
@@ -1129,6 +1185,228 @@ public class AssistFeatures implements Listener {
         }, 10L, 10L);
     }
 
+    // ================= 自动种植 =================
+    /** 手持材质 → 对应耕地/作物映射 */
+    private static final Map<Material, Material> SEED_BLOCKS = Map.of(
+            Material.WHEAT_SEEDS, Material.FARMLAND,
+            Material.BEETROOT_SEEDS, Material.FARMLAND,
+            Material.POTATO, Material.FARMLAND,
+            Material.CARROT, Material.FARMLAND,
+            Material.NETHER_WART, Material.SOUL_SAND,
+            Material.COCOA_BEANS, Material.JUNGLE_LOG,
+            Material.MELON_SEEDS, Material.FARMLAND,
+            Material.PUMPKIN_SEEDS, Material.FARMLAND,
+            Material.BAMBOO, Material.SAND,
+            Material.SUGAR_CANE, Material.SAND);
+
+    /** 种植去重：玩家名 → 上次种植时间戳 */
+    private final Map<String, Long> lastPlantTs = new ConcurrentHashMap<>();
+
+    /**
+     * 自动种植：玩家站在耕地/作物上时，以自身为中心铺开 3×3 范围播种。
+     * 每次触发扣 9 个对应农作物（中心 1 + 周围 8）。
+     * 每 2 秒最多触发一次（防重复）；手持作物数量不足 9 个时按实际数量种植。
+     */
+    private void checkAutoPlant(Player p) {
+        if (!globalAutoPlant) return;
+        if (!getSetting(p.getName(), "auto_plant")) return;
+        long now = System.currentTimeMillis();
+        Long last = lastPlantTs.get(p.getName());
+        if (last != null && now - last < 2000L) return;
+        // 手持必须是可种植作物
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        if (hand == null || hand.getAmount() <= 0) return;
+        Material handMat = hand.getType();
+        Material target = SEED_BLOCKS.get(handMat);
+        if (target == null) return;
+        // 玩家所在方块或脚下的方块是目标耕地
+        org.bukkit.World w = p.getWorld();
+        if (w == null) return;
+        Block at = w.getBlockAt(p.getLocation());
+        Block below = at.getRelative(BlockFace.DOWN);
+        if (at.getType() != target && below.getType() != target) return;
+        lastPlantTs.put(p.getName(), now);
+        // 以玩家位置为中心，铺开 3×3（9 格），每格种 1 个
+        int px = at.getX(), pz = at.getZ();
+        int total = 0;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                Block b = w.getBlockAt(px + dx, below.getY(), pz + dz);
+                if (b.getType() != target) continue;
+                // 种子上方不能已经有作物
+                if (b.getRelative(BlockFace.UP).getType() != Material.AIR) continue;
+                b.getRelative(BlockFace.UP).setType(plantCropFor(handMat), false);
+                total++;
+            }
+        }
+        if (total <= 0) return;
+        // 扣背包作物（从手持开始扣，不够再扫背包）
+        int need = total;
+        PlayerInventory inv = p.getInventory();
+        ItemStack mainHand = inv.getItemInMainHand();
+        if (mainHand.getType() == handMat) {
+            int have = mainHand.getAmount();
+            int take = Math.min(need, have);
+            mainHand.setAmount(have - take);
+            inv.setItemInMainHand(mainHand);
+            need -= take;
+            if (need <= 0) return;
+        }
+        // 扫背包找剩余作物
+        for (int s = 0; s < inv.getSize() && need > 0; s++) {
+            if (s >= 36 && s <= 43) continue; // armor/offhand
+            ItemStack it = inv.getItem(s);
+            if (it == null || it.getType() != handMat) continue;
+            int take = Math.min(need, it.getAmount());
+            it.setAmount(it.getAmount() - take);
+            inv.setItem(s, it);
+            need -= take;
+        }
+        plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: " + handMat.name()
+                + " 3×3 范围种了 " + total + " 格");
+    }
+
+    private static Material plantCropFor(Material seedMat) {
+        return switch (seedMat) {
+            case WHEAT_SEEDS -> Material.WHEAT;
+            case BEETROOT_SEEDS -> Material.BEETROOTS;
+            case POTATO -> Material.POTATO;
+            case CARROT -> Material.CARROT;
+            case NETHER_WART -> Material.NETHER_WART;
+            case COCOA_BEANS -> Material.COCOA;
+            case MELON_SEEDS -> Material.MELON_STEM;
+            case PUMPKIN_SEEDS -> Material.PUMPKIN_STEM;
+            case BAMBOO -> Material.BAMBOO;
+            case SUGAR_CANE -> Material.SUGAR_CANE;
+            default -> Material.WHEAT;
+        };
+    }
+
+    /** 每 2 秒轮询：自动种植扫描 */
+    private long lastPlantScan = 0;
+
+    public void startPlantScanner() {
+        Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            reloadGlobal();
+            if (!globalAutoPlant) return;
+            long now = System.currentTimeMillis();
+            if (now - lastPlantScan < 1000L) return;
+            lastPlantScan = now;
+            for (Player p : Bukkit.getOnlinePlayers()) checkAutoPlant(p);
+        }, 20L, 20L);
+    }
+
+    // ================= 自适应武器 =================
+    /**
+     * 武器偏好：GUI 左键→剑、右键→斧、中键→关闭。
+     * 近战攻击时自动切换主手到偏好武器。
+     */
+    @EventHandler
+    public void onEntityDamageByEntity(EntityDamageByEntityEvent e) {
+        if (!(e.getDamager() instanceof Player p)) return;
+        if (e.getEntity() instanceof org.bukkit.entity.Projectile) return;
+        // 只有攻击玩家或敌对生物才触发
+        if (!(e.getEntity() instanceof org.bukkit.entity.Player)
+                && !(e.getEntity() instanceof org.bukkit.entity.Monster)) {
+            return;
+        }
+        if (!globalAutoWeapon || !getSetting(p.getName(), "auto_weapon")) return;
+        String mode = getWeaponMode(p.getName());
+        if (mode.equals("off")) return;
+        Material want;
+        if (mode.equals("sword")) {
+            want = p.getInventory().getItemInMainHand().getType().name().endsWith("_SWORD")
+                    ? p.getInventory().getItemInMainHand().getType() : findBestWeapon(p, true);
+        } else { // axe
+            want = p.getInventory().getItemInMainHand().getType().name().endsWith("_AXE")
+                    ? p.getInventory().getItemInMainHand().getType() : findBestWeapon(p, false);
+        }
+        if (want == null) return;
+        PlayerInventory inv = p.getInventory();
+        int slot = findWeaponSlot(inv, want, mode.equals("sword"));
+        if (slot < 0) return;
+        inv.setItemInMainHand(inv.getItem(slot));
+        inv.setItem(slot, null);
+        plugin.getLogger().info("[辅助功能] " + p.getName() + " 自适应武器: 切换为 " + want.name());
+    }
+
+    private static int findWeaponSlot(PlayerInventory inv, Material want, boolean sword) {
+        // 优先找同款
+        for (int s = 0; s < inv.getSize(); s++) {
+            if (s >= 36 && s <= 43) continue;
+            ItemStack it = inv.getItem(s);
+            if (it != null && it.getType() == want && it.getAmount() == 1) return s;
+        }
+        return -1;
+    }
+
+    private Material findBestWeapon(Player p, boolean sword) {
+        // 背包里找最好的同类武器（最高耐久优先）
+        PlayerInventory inv = p.getInventory();
+        Material best = null;
+        float bestDur = -1f;
+        for (int s = 0; s < inv.getSize(); s++) {
+            if (s >= 36 && s <= 43) continue;
+            ItemStack it = inv.getItem(s);
+            if (it == null || it.getAmount() != 1) continue;
+            Material m = it.getType();
+            if (sword ? !m.name().endsWith("_SWORD") : !m.name().endsWith("_AXE")) continue;
+            float dur = 1f - usedRatio(it);
+            if (dur > bestDur) { bestDur = dur; best = m; }
+        }
+        return best;
+    }
+
+    /** GUI 交互：auto_weapon 槽位特殊处理——左键=剑、右键=斧、中键=关闭 */
+    private void onWeaponGuiClick(Player p, int rawSlot, org.bukkit.event.inventory.ClickType click) {
+        if (rawSlot != 27) return; // 27 = auto_weapon 槽位
+        String mode;
+        switch (click) {
+            case LEFT: mode = "sword"; break;
+            case RIGHT: mode = "axe"; break;
+            case MIDDLE: case SWAP_OFFHAND: mode = "off"; break;
+            default: return;
+        }
+        setWeaponMode(p.getName(), mode);
+        String label = mode.equals("sword") ? "剑" : mode.equals("axe") ? "斧" : "关闭";
+        p.sendMessage("§a[辅助功能] 自适应武器偏好：§e" + label);
+        openAssistGui(p);
+    }
+
+    /** 每 2 秒轮询：自适应武器扫描 */
+    private long lastWeaponScan = 0;
+
+    public void startWeaponScanner() {
+        Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            reloadGlobal();
+            if (!globalAutoWeapon) return;
+            long now = System.currentTimeMillis();
+            if (now - lastWeaponScan < 1000L) return;
+            lastWeaponScan = now;
+            for (Player p : Bukkit.getOnlinePlayers()) {
+                checkWeaponSwap(p);
+            }
+        }, 20L, 20L);
+    }
+
+    private void checkWeaponSwap(Player p) {
+        String name = p.getName();
+        if (!globalAutoWeapon || !getSetting(name, "auto_weapon")) return;
+        String mode = getWeaponMode(name);
+        if (mode.equals("off")) return;
+        boolean wantSword = mode.equals("sword");
+        Material want = wantSword ? findBestWeapon(p, true) : findBestWeapon(p, false);
+        if (want == null) return;
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        if (hand != null && hand.getType() == want) return; // 已经拿着正确的
+        PlayerInventory inv = p.getInventory();
+        int slot = findWeaponSlot(inv, want, wantSword);
+        if (slot < 0) return;
+        inv.setItemInMainHand(inv.getItem(slot));
+        inv.setItem(slot, null);
+        plugin.getLogger().info("[辅助功能] " + name + " 自适应武器: 切换为 " + want.name());
+    }
+
     // ================= 辅助功能 GUI =================
     /** 一个开关项：槽位 / 图标 / 名称 / 说明 / 数据库列 */
     private record ToggleDef(int slot, Material icon, String name, String desc, String col) {}
@@ -1147,7 +1425,11 @@ public class AssistFeatures implements Listener {
             new ToggleDef(21, Material.STONE, "§a§l放置自动选材",
                     "放置方块时匹配相邻材质\n自动从背包选同材质物品对调", "auto_pick_place"),
             new ToggleDef(23, Material.BREAD, "§a§l自动补货",
-                    "手持物品≤5时扫背包\n找同物品更多数量对调", "auto_restock"));
+                    "手持物品≤5时扫背包\n找同物品更多数量对调", "auto_restock"),
+            new ToggleDef(25, Material.WHEAT, "§a§l自动种植",
+                    "站在耕地上时自动铺开3×3播种\n扣9个对应农作物", "auto_plant"),
+            new ToggleDef(27, Material.IRON_AXE, "§a§l自适应武器",
+                    "近战攻击时按偏好自动切换武器\n左键=剑 / 右键=斧 / 中键=关闭", "auto_weapon"));
 
     public void openAssistGui(Player p) {
         reloadGlobal(); // GUI 反映最新总开关
@@ -1190,7 +1472,22 @@ public class AssistFeatures implements Listener {
         List<String> lore = new ArrayList<>();
         lore.add(t.desc());
         lore.add("");
-        if (global) {
+        if (t.col().equals("auto_weapon")) {
+            // ★ 武器槽位特殊：显示当前偏好模式
+            String mode = getWeaponMode(p.getName());
+            String modeLabel = mode.equals("sword") ? "剑" : mode.equals("axe") ? "斧" : "关闭";
+            if (global) {
+                im.setDisplayName(t.name());
+                lore.add("§7当前状态: " + (on ? "§a开" : "§c关"));
+                lore.add("§7偏好: " + modeLabel);
+                lore.add("§a左键=剑 / 右键=斧 / 中键=关闭");
+            } else {
+                im.setDisplayName("§7§l" + t.name().replaceAll("§.", ""));
+                lore.add("§7当前状态: §c关 §8(服务端禁用)");
+                lore.add("§7偏好: " + modeLabel + " §8(保留)");
+                lore.add("§c该辅助功能已被服务器关闭");
+            }
+        } else if (global) {
             im.setDisplayName(t.name());
             lore.add("§7当前状态: " + (on ? "§a开" : "§c关"));
             lore.add("§a左键切换");
