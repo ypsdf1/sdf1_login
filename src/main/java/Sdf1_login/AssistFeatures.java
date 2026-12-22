@@ -8,6 +8,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.player.PlayerItemDamageEvent;
@@ -1236,7 +1237,6 @@ public class AssistFeatures implements Listener {
         wasOnGround.remove(name);
         elytraTriggered.remove(name);
         activePotions.remove(name);
-        lastPlantTs.remove(name);
         // 清理该玩家的触发去重键（防 Map 无限增长）
         lastScanTs.keySet().removeIf(k -> k.startsWith(name + ":"));
     }
@@ -1270,132 +1270,73 @@ public class AssistFeatures implements Listener {
         }, 10L, 10L);
     }
 
-    // ================= 自动种植 =================
-    /** 手持材质 → 对应耕地/作物映射 */
-    private static final Map<Material, Material> SEED_BLOCKS = Map.of(
-            Material.WHEAT_SEEDS, Material.FARMLAND,
-            Material.BEETROOT_SEEDS, Material.FARMLAND,
-            Material.POTATO, Material.FARMLAND,
-            Material.CARROT, Material.FARMLAND,
-            Material.NETHER_WART, Material.SOUL_SAND,
-            Material.COCOA_BEANS, Material.JUNGLE_LOG,
-            Material.MELON_SEEDS, Material.FARMLAND,
-            Material.PUMPKIN_SEEDS, Material.FARMLAND,
-            Material.BAMBOO, Material.SAND,
-            Material.SUGAR_CANE, Material.SAND);
-
-    /** 种植去重：玩家名 → 上次种植时间戳 */
-    private final Map<String, Long> lastPlantTs = new ConcurrentHashMap<>();
+    // ================= 自动种植（纯事件驱动：放置方块时触发 3×3 补种，无轮询） =================
+    /** 可种植的作物方块集合（放在耕地/沙地上面的方块） */
+    private static final java.util.Set<Material> CROP_BLOCKS = java.util.Set.of(
+            Material.WHEAT, Material.BEETROOTS, Material.POTATOES, Material.CARROTS,
+            Material.NETHER_WART, Material.COCOA, Material.MELON_STEM, Material.PUMPKIN_STEM,
+            Material.BAMBOO, Material.SUGAR_CANE);
 
     /**
-     * 自动种植：玩家站在耕地/作物上时，以自身为中心铺开 3×3 范围播种。
-     * 每次触发扣 9 个对应农作物（中心 1 + 周围 8）。
-     * 每 2 秒最多触发一次（防重复）；手持作物数量不足 9 个时按实际数量种植。
+     * ★ 事件驱动：玩家种下作物（放置方块）时，以放置点为中心 3×3 补种周围空地。
+     * 检查个人/服务端开关 → 检查 3×3 范围有没有空地 → 有就播种 → 种多少扣多少。
      */
-    private void checkAutoPlant(Player p) {
-        if (!globalAutoPlant) return;
-        if (!getSetting(p.getName(), "auto_plant")) return;
-        long now = System.currentTimeMillis();
-        Long last = lastPlantTs.get(p.getName());
-        if (last != null && now - last < 500L) return;
-        // 手持必须是可种植作物
-        ItemStack hand = p.getInventory().getItemInMainHand();
-        if (hand == null || hand.getAmount() <= 0) return;
-        Material handMat = hand.getType();
-        Material target = SEED_BLOCKS.get(handMat);
-        if (target == null) return;
-        // 玩家所在方块或脚下的方块是目标耕地
-        org.bukkit.World w = p.getWorld();
-        if (w == null) return;
-        Block at = w.getBlockAt(p.getLocation());
-        Block below = at.getRelative(BlockFace.DOWN);
-        if (at.getType() != target && below.getType() != target) return;
-        // 以玩家位置为中心，铺开 3×3（9 格），每格种 1 个
-        int px = at.getX(), pz = at.getZ();
+    @EventHandler
+    public void onAutoPlant(BlockPlaceEvent e) {
+        if (!(e.getPlayer() instanceof Player p)) return;
+        if (!globalAutoPlant || !getSetting(p.getName(), "auto_plant")) return;
+        Block placed = e.getBlockPlaced();
+        Material placedMat = placed.getType();
+        // 只有放置"作物方块"才触发补种
+        if (!CROP_BLOCKS.contains(placedMat)) return;
+        org.bukkit.World w = placed.getWorld();
+        int px = placed.getX(), py = placed.getY(), pz = placed.getZ();
         int total = 0;
-        Material cropBlock = plantCropFor(handMat);
-        boolean cropOk = cropBlock.isBlock();
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
-                Block b = w.getBlockAt(px + dx, below.getY(), pz + dz);
-                if (b.getType() != target) continue;
-                // 种子上方不能已经有作物
-                if (b.getRelative(BlockFace.UP).getType() != Material.AIR) continue;
-                if (cropOk) {
-                    b.getRelative(BlockFace.UP).setType(cropBlock, false);
-                } else {
-                    // Paper 26.3 里 WHEAT 等作物 Material 可能 isBlock()=false，
-                    // 改用 BlockState 方式放置，绕开 createBlockData 校验
-                    try {
+                if (dx == 0 && dz == 0) continue; // 中心格刚种过，跳过
+                Block b = w.getBlockAt(px + dx, py, pz + dz);
+                if (b.getType() == placedMat) continue;          // 已是同作物，跳过
+                if (!CROP_BLOCKS.contains(b.getType())) continue; // 非作物方块（如泥土），跳过
+                if (b.getRelative(BlockFace.UP).getType() != Material.AIR) continue; // 上面已有东西
+                try {
+                    if (placedMat.isBlock()) {
+                        b.getRelative(BlockFace.UP).setType(placedMat, false);
+                    } else {
                         org.bukkit.block.BlockState bs = b.getRelative(BlockFace.UP).getState();
-                        bs.setType(cropBlock);
+                        bs.setType(placedMat);
                         bs.update(false);
-                    } catch (Exception ignored) {
-                        continue; // 该格无法放置，跳过
                     }
-                }
-                total++;
+                    total++;
+                } catch (Exception ignored) {}
             }
         }
-        if (total <= 0) return; // ★ 没有实际种到，不锁时间戳，下一秒继续试
-        lastPlantTs.put(p.getName(), now);
-        // 扣背包作物（从手持开始扣，不够再扫背包）
+        if (total <= 0) return;
+        // 扣背包：手持先扣，不够扫背包
         int need = total;
         PlayerInventory inv = p.getInventory();
         ItemStack mainHand = inv.getItemInMainHand();
-        if (mainHand.getType() == handMat) {
-            int have = mainHand.getAmount();
-            int take = Math.min(need, have);
-            mainHand.setAmount(have - take);
+        if (mainHand.getType() == placedMat) {
+            int take = Math.min(need, mainHand.getAmount());
+            mainHand.setAmount(mainHand.getAmount() - take);
             inv.setItemInMainHand(mainHand);
             need -= take;
             if (need <= 0) return;
         }
-        // 扫背包找剩余作物
         for (int s = 0; s < inv.getSize() && need > 0; s++) {
-            if (s >= 36 && s <= 43) continue; // armor/offhand
+            if (s >= 36 && s <= 43) continue;
             ItemStack it = inv.getItem(s);
-            if (it == null || it.getType() != handMat) continue;
+            if (it == null || it.getType() != placedMat) continue;
             int take = Math.min(need, it.getAmount());
             it.setAmount(it.getAmount() - take);
             inv.setItem(s, it);
             need -= take;
         }
-        plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: " + handMat.name()
-                + " 3×3 范围种了 " + total + " 格");
+        plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: "
+                + placedMat.name() + " 3×3 补种了 " + total + " 格");
     }
 
-    private static Material plantCropFor(Material seedMat) {
-        return switch (seedMat) {
-            case WHEAT_SEEDS -> Material.WHEAT;
-            case BEETROOT_SEEDS -> Material.BEETROOTS;
-            case POTATO -> Material.POTATOES;
-            case CARROT -> Material.CARROTS;
-            case NETHER_WART -> Material.NETHER_WART;
-            case COCOA_BEANS -> Material.COCOA;
-            case MELON_SEEDS -> Material.MELON_STEM;
-            case PUMPKIN_SEEDS -> Material.PUMPKIN_STEM;
-            case BAMBOO -> Material.BAMBOO;
-            case SUGAR_CANE -> Material.SUGAR_CANE;
-            default -> Material.WHEAT;
-        };
-    }
-
-    /** 每 2 秒轮询：自动种植扫描 */
-    private long lastPlantScan = 0;
-
-    public void startPlantScanner() {
-        Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-            reloadGlobal();
-            if (!globalAutoPlant) return;
-            long now = System.currentTimeMillis();
-            if (now - lastPlantScan < 500L) return;
-            lastPlantScan = now;
-            for (Player p : Bukkit.getOnlinePlayers()) checkAutoPlant(p);
-        }, 5L, 5L);
-    }
-
-    // ================= 自适应武器 =================
+    // ================= 自适应武器（纯事件驱动：攻击时触发，无轮询） =================
     /**
      * 武器偏好：GUI 左键→剑、右键→斧、中键→关闭。
      * 近战攻击时自动切换主手到偏好武器。
@@ -1476,40 +1417,6 @@ public class AssistFeatures implements Listener {
         String label = mode.equals("sword") ? "剑" : mode.equals("axe") ? "斧" : "关闭";
         p.sendMessage("§a[辅助功能] 自适应武器偏好：§e" + label);
         openAssistGui(p);
-    }
-
-    /** 每 2 秒轮询：自适应武器扫描 */
-    private long lastWeaponScan = 0;
-
-    public void startWeaponScanner() {
-        Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-            reloadGlobal();
-            if (!globalAutoWeapon) return;
-            long now = System.currentTimeMillis();
-            if (now - lastWeaponScan < 500L) return;
-            lastWeaponScan = now;
-            for (Player p : Bukkit.getOnlinePlayers()) {
-                checkWeaponSwap(p);
-            }
-        }, 5L, 5L);
-    }
-
-    private void checkWeaponSwap(Player p) {
-        String name = p.getName();
-        if (!globalAutoWeapon || !getSetting(name, "auto_weapon")) return;
-        String mode = getWeaponMode(name);
-        if (mode.equals("off")) return;
-        boolean wantSword = mode.equals("sword");
-        Material want = wantSword ? findBestWeapon(p, true) : findBestWeapon(p, false);
-        if (want == null) return;
-        ItemStack hand = p.getInventory().getItemInMainHand();
-        if (hand != null && hand.getType() == want) return; // 已经拿着正确的
-        PlayerInventory inv = p.getInventory();
-        int slot = findWeaponSlot(inv, want, wantSword);
-        if (slot < 0) return;
-        inv.setItemInMainHand(inv.getItem(slot));
-        inv.setItem(slot, null);
-        plugin.getLogger().info("[辅助功能] " + name + " 自适应武器: 切换为 " + want.name());
     }
 
     // ================= 辅助功能 GUI =================
