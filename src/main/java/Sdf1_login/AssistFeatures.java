@@ -232,16 +232,17 @@ public class AssistFeatures implements Listener {
         }
     }
 
-    /** 读取武器偏好模式：sword / axe / off */
+    /** 读取武器偏好模式：sword / axe / off。行不存在或值为空时默认 sword（开启）。 */
     private String getWeaponMode(String playerName) {
-        if (conn == null) return "off";
+        if (conn == null) return "sword";
         try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT weapon_mode FROM assist_settings WHERE player_name=?")) {
             ps.setString(1, playerName);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     String m = rs.getString(1);
-                    return (m != null && !m.isBlank()) ? m : "off";
+                    // 显式写了 "off" 才返回 off；null/空 = 未设置 = 默认 sword
+                    return (m != null && !m.isBlank()) ? m : "sword";
                 }
             }
         } catch (SQLException e) {
@@ -253,13 +254,13 @@ public class AssistFeatures implements Listener {
                     try (ResultSet rs = ps2.executeQuery()) {
                         if (rs.next()) {
                             String m = rs.getString(1);
-                            return (m != null && !m.isBlank()) ? m : "off";
+                            return (m != null && !m.isBlank()) ? m : "sword";
                         }
                     }
                 } catch (SQLException ignored) {}
             }
         }
-        return "off";
+        return "sword"; // 查不到行 = 未设置 = 默认开启
     }
 
     /** 保存武器偏好模式 */
@@ -1296,7 +1297,7 @@ public class AssistFeatures implements Listener {
         if (!getSetting(p.getName(), "auto_plant")) return;
         long now = System.currentTimeMillis();
         Long last = lastPlantTs.get(p.getName());
-        if (last != null && now - last < 2000L) return;
+        if (last != null && now - last < 500L) return;
         // 手持必须是可种植作物
         ItemStack hand = p.getInventory().getItemInMainHand();
         if (hand == null || hand.getAmount() <= 0) return;
@@ -1388,10 +1389,10 @@ public class AssistFeatures implements Listener {
             reloadGlobal();
             if (!globalAutoPlant) return;
             long now = System.currentTimeMillis();
-            if (now - lastPlantScan < 1000L) return;
+            if (now - lastPlantScan < 500L) return;
             lastPlantScan = now;
             for (Player p : Bukkit.getOnlinePlayers()) checkAutoPlant(p);
-        }, 20L, 20L);
+        }, 5L, 5L);
     }
 
     // ================= 自适应武器 =================
@@ -1462,7 +1463,7 @@ public class AssistFeatures implements Listener {
         String mode;
         switch (click) {
             case LEFT:
-                // 循环：off→sword→axe→sword→axe…
+                // 循环：sword→axe→sword→axe…（默认 sword）
                 mode = cur.equals("sword") ? "axe" : "sword";
                 break;
             case RIGHT:
@@ -1485,12 +1486,12 @@ public class AssistFeatures implements Listener {
             reloadGlobal();
             if (!globalAutoWeapon) return;
             long now = System.currentTimeMillis();
-            if (now - lastWeaponScan < 1000L) return;
+            if (now - lastWeaponScan < 500L) return;
             lastWeaponScan = now;
             for (Player p : Bukkit.getOnlinePlayers()) {
                 checkWeaponSwap(p);
             }
-        }, 20L, 20L);
+        }, 5L, 5L);
     }
 
     private void checkWeaponSwap(Player p) {
