@@ -1225,7 +1225,6 @@ public class AssistFeatures implements Listener {
         Block at = w.getBlockAt(p.getLocation());
         Block below = at.getRelative(BlockFace.DOWN);
         if (at.getType() != target && below.getType() != target) return;
-        lastPlantTs.put(p.getName(), now);
         // 以玩家位置为中心，铺开 3×3（9 格），每格种 1 个
         int px = at.getX(), pz = at.getZ();
         int total = 0;
@@ -1239,7 +1238,8 @@ public class AssistFeatures implements Listener {
                 total++;
             }
         }
-        if (total <= 0) return;
+        if (total <= 0) return; // ★ 没有实际种到，不锁时间戳，下一秒继续试
+        lastPlantTs.put(p.getName(), now);
         // 扣背包作物（从手持开始扣，不够再扫背包）
         int need = total;
         PlayerInventory inv = p.getInventory();
@@ -1269,7 +1269,7 @@ public class AssistFeatures implements Listener {
     private static Material plantCropFor(Material seedMat) {
         return switch (seedMat) {
             case WHEAT_SEEDS -> Material.WHEAT;
-            case BEETROOT_SEEDS -> Material.BEETROOTS;
+            case BEETROOT_SEEDS -> Material.BEETROOT;
             case POTATO -> Material.POTATO;
             case CARROT -> Material.CARROT;
             case NETHER_WART -> Material.NETHER_WART;
@@ -1357,15 +1357,21 @@ public class AssistFeatures implements Listener {
         return best;
     }
 
-    /** GUI 交互：auto_weapon 槽位特殊处理——左键=剑、右键=斧、中键=关闭 */
+    /** GUI 交互：auto_weapon 槽位特殊处理——左键循环 剑→斧→剑、右键关闭 */
     private void onWeaponGuiClick(Player p, int rawSlot, org.bukkit.event.inventory.ClickType click) {
         if (rawSlot != 27) return; // 27 = auto_weapon 槽位
+        String cur = getWeaponMode(p.getName());
         String mode;
         switch (click) {
-            case LEFT: mode = "sword"; break;
-            case RIGHT: mode = "axe"; break;
-            case MIDDLE: case SWAP_OFFHAND: mode = "off"; break;
-            default: return;
+            case LEFT:
+                // 循环：off→sword→axe→sword→axe…
+                mode = cur.equals("sword") ? "axe" : "sword";
+                break;
+            case RIGHT:
+                mode = "off";
+                break;
+            default:
+                return;
         }
         setWeaponMode(p.getName(), mode);
         String label = mode.equals("sword") ? "剑" : mode.equals("axe") ? "斧" : "关闭";
@@ -1429,7 +1435,7 @@ public class AssistFeatures implements Listener {
             new ToggleDef(25, Material.WHEAT, "§a§l自动种植",
                     "站在耕地上时自动铺开3×3播种\n扣9个对应农作物", "auto_plant"),
             new ToggleDef(27, Material.IRON_AXE, "§a§l自适应武器",
-                    "近战攻击时按偏好自动切换武器\n左键=剑 / 右键=斧 / 中键=关闭", "auto_weapon"));
+                    "近战攻击时按偏好自动切换武器\n左键循环(剑/斧) / 右键关闭", "auto_weapon"));
 
     public void openAssistGui(Player p) {
         reloadGlobal(); // GUI 反映最新总开关
@@ -1480,7 +1486,7 @@ public class AssistFeatures implements Listener {
                 im.setDisplayName(t.name());
                 lore.add("§7当前状态: " + (on ? "§a开" : "§c关"));
                 lore.add("§7偏好: " + modeLabel);
-                lore.add("§a左键=剑 / 右键=斧 / 中键=关闭");
+                lore.add("§a左键循环切换(剑/斧) / 右键关闭");
             } else {
                 im.setDisplayName("§7§l" + t.name().replaceAll("§.", ""));
                 lore.add("§7当前状态: §c关 §8(服务端禁用)");
