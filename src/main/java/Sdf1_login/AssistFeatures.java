@@ -1381,11 +1381,34 @@ public class AssistFeatures implements Listener {
     private static final java.util.Set<Material> TILLABLE_GROUND = java.util.Set.of(
             Material.FARMLAND, Material.SOUL_SAND, Material.SAND);
 
+    /** 每格种植成功后立即扣 1 个对应作物（手持优先，不够扫背包） */
+    private boolean deductOneSeed(Player p, Material mat) {
+        PlayerInventory inv = p.getInventory();
+        // 手持优先扣
+        ItemStack mainHand = inv.getItemInMainHand();
+        if (mainHand.getType() == mat && mainHand.getAmount() > 1) {
+            mainHand.setAmount(mainHand.getAmount() - 1);
+            inv.setItemInMainHand(mainHand);
+            return true;
+        }
+        // 扫背包（热键+主背包）
+        for (int s = 0; s < inv.getSize(); s++) {
+            if (s >= 36 && s <= 43) continue;
+            ItemStack it = inv.getItem(s);
+            if (it == null || it.getType() != mat) continue;
+            if (it.getAmount() > 1) {
+                it.setAmount(it.getAmount() - 1);
+                inv.setItem(s, it);
+                return true;
+            }
+        }
+        return false; // 没有可扣的
+    }
+
     /**
      * ★ 事件驱动：玩家种下作物（放置方块）时，以放置点为中心 3×3 补种周围空地。
-     * 检查个人/服务端开关 → 检查 3×3 范围有没有空地 → 有就播种 → 种多少扣多少。
+     * 检查个人/服务端开关 → 检查 3×3 范围有没有空地 → 有就播种 → 每成功 1 格立即扣 1 个。
      * 目标格判定：周围格的「脚下」是可种植底面（耕地/沙地），且「自身」为 AIR。
-     * 作物种在底面之上，所以 3×3 以作物所在层 Y 为基准，检查 Y 层各格是否为 AIR、Y-1 层是否为底面。
      */
     @EventHandler
     public void onAutoPlant(BlockPlaceEvent e) {
@@ -1417,10 +1440,8 @@ public class AssistFeatures implements Listener {
                     // 放置后校验：格子确实变成了放置的作物才算数
                     if (cell.getType() == placedMat) {
                         total++;
-                    } else {
-                        plugin.getLogger().warning("[辅助功能] 种植校验失败 " + p.getName()
-                                + " @(" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
-                                + ") 期望=" + placedMat.name() + " 实际=" + cell.getType().name());
+                        // ★ 立即扣 1 个，扣不到也种（不退还，种成功才扣）
+                        deductOneSeed(p, placedMat);
                     }
                 } catch (Exception ex) {
                     plugin.getLogger().warning("[辅助功能] 种植失败 " + p.getName() + " @("
@@ -1430,28 +1451,8 @@ public class AssistFeatures implements Listener {
             }
         }
         if (total <= 0) return;
-        // 扣背包：手持先扣，不够扫背包
-        int need = total;
-        PlayerInventory inv = p.getInventory();
-        ItemStack mainHand = inv.getItemInMainHand();
-        if (mainHand.getType() == placedMat) {
-            int take = Math.min(need, mainHand.getAmount());
-            mainHand.setAmount(mainHand.getAmount() - take);
-            inv.setItemInMainHand(mainHand);
-            need -= take;
-            if (need <= 0) return;
-        }
-        for (int s = 0; s < inv.getSize() && need > 0; s++) {
-            if (s >= 36 && s <= 43) continue;
-            ItemStack it = inv.getItem(s);
-            if (it == null || it.getType() != placedMat) continue;
-            int take = Math.min(need, it.getAmount());
-            it.setAmount(it.getAmount() - take);
-            inv.setItem(s, it);
-            need -= take;
-        }
         plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: "
-                + placedMat.name() + " 3×3 补种了 " + total + " 格");
+                + placedMat.name() + " 3×3 补种了 " + total + " 格，已扣 " + total + " 个");
     }
 
     // ================= 自适应武器（纯事件驱动：攻击时触发，无轮询） =================
@@ -1470,10 +1471,7 @@ public class AssistFeatures implements Listener {
         }
         if (!globalAutoWeapon || !getSetting(p.getName(), "auto_weapon")) return;
         String mode = getWeaponMode(p.getName());
-        if (mode.equals("off")) {
-            plugin.getLogger().info("[辅助功能] " + p.getName() + " 武器 mode=off, 跳过切换");
-            return;
-        }
+        if (!mode.equals("sword") && !mode.equals("axe")) return; // 未知模式不切换
         Material want;
         if (mode.equals("sword")) {
             want = p.getInventory().getItemInMainHand().getType().name().endsWith("_SWORD")
@@ -1518,26 +1516,28 @@ public class AssistFeatures implements Listener {
         return best;
     }
 
-    /** GUI 交互：auto_weapon 槽位特殊处理——左键循环 剑→斧→剑、右键关闭 */
+    /** GUI 交互：auto_weapon 槽位——左键循环 剑→斧→剑、右键切换开/关（不改偏好） */
     private void onWeaponGuiClick(Player p, int rawSlot, org.bukkit.event.inventory.ClickType click) {
         if (rawSlot != 27) return; // 27 = auto_weapon 槽位
-        String cur = getWeaponMode(p.getName());
-        String mode;
         switch (click) {
             case LEFT:
                 // 循环：sword→axe→sword→axe…（默认 sword）
-                mode = cur.equals("sword") ? "axe" : "sword";
+                String cur = getWeaponMode(p.getName());
+                String mode = cur.equals("sword") ? "axe" : "sword";
+                setWeaponMode(p.getName(), mode);
+                p.sendMessage("§a[辅助功能] 自适应武器偏好：§e" + (mode.equals("sword") ? "剑" : "斧"));
+                openAssistGui(p);
                 break;
             case RIGHT:
-                mode = "off";
+                // 右键只切换个人开关 auto_weapon 的 开/关，不改偏好
+                boolean on = getSetting(p.getName(), "auto_weapon");
+                setSetting(p.getName(), "auto_weapon", !on);
+                p.sendMessage("§a[辅助功能] 自适应武器：" + (!on ? "§a开" : "§c关"));
+                openAssistGui(p);
                 break;
             default:
-                return;
+                break;
         }
-        setWeaponMode(p.getName(), mode);
-        String label = mode.equals("sword") ? "剑" : mode.equals("axe") ? "斧" : "关闭";
-        p.sendMessage("§a[辅助功能] 自适应武器偏好：§e" + label);
-        openAssistGui(p);
     }
 
     // ================= 辅助功能 GUI =================
@@ -1562,7 +1562,7 @@ public class AssistFeatures implements Listener {
             new ToggleDef(25, Material.WHEAT, "§a§l自动种植",
                     "站在耕地上时自动铺开3×3播种\n扣9个对应农作物", "auto_plant"),
             new ToggleDef(27, Material.IRON_AXE, "§a§l自适应武器",
-                    "近战攻击时按偏好自动切换武器\n左键循环(剑/斧) / 右键关闭", "auto_weapon"));
+                    "近战攻击时按偏好自动切换武器\n左键循环(剑/斧) / 右键开关", "auto_weapon"));
 
     public void openAssistGui(Player p) {
         reloadGlobal(); // GUI 反映最新总开关
@@ -1606,14 +1606,14 @@ public class AssistFeatures implements Listener {
         lore.add(t.desc());
         lore.add("");
         if (t.col().equals("auto_weapon")) {
-            // ★ 武器槽位特殊：显示当前偏好模式
+            // ★ 武器槽位特殊：右键开关、左键循环偏好
             String mode = getWeaponMode(p.getName());
-            String modeLabel = mode.equals("sword") ? "剑" : mode.equals("axe") ? "斧" : "关闭";
+            String modeLabel = mode.equals("axe") ? "斧" : "剑";
             if (global) {
                 im.setDisplayName(t.name());
                 lore.add("§7当前状态: " + (on ? "§a开" : "§c关"));
                 lore.add("§7偏好: " + modeLabel);
-                lore.add("§a左键循环切换(剑/斧) / 右键关闭");
+                lore.add("§a左键循环偏好(剑/斧) / 右键开关");
             } else {
                 im.setDisplayName("§7§l" + t.name().replaceAll("§.", ""));
                 lore.add("§7当前状态: §c关 §8(服务端禁用)");
