@@ -120,18 +120,43 @@ public class AssistFeatures implements Listener {
                         + " auto_plant INTEGER NOT NULL DEFAULT 1,"
                         + " auto_weapon INTEGER NOT NULL DEFAULT 0,"
                         + " weapon_mode TEXT NOT NULL DEFAULT 'off')");
-                // 老库补列（已存在则忽略）
-                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN potion_renew INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
-                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_pick_place INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
-                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_correct_orient INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
-                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_restock INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
-                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_plant INTEGER NOT NULL DEFAULT 1"); } catch (SQLException ignored) {}
-                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN auto_weapon INTEGER NOT NULL DEFAULT 0"); } catch (SQLException ignored) {}
-                try { st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN weapon_mode TEXT NOT NULL DEFAULT 'off'"); } catch (SQLException ignored) {}
+                // 老库补列：显式检查每列是否存在，缺哪列补哪列（幂等 + 打日志确认）
+                ensureColumns(st);
             }
         } catch (Exception e) {
             plugin.getLogger().warning("[辅助功能] DB初始化失败: " + e.getMessage());
         }
+    }
+
+    /** 老库补列：用 PRAGMA table_info 读已有列名，缺列才 ALTER，缺哪补哪并打日志。 */
+    private void ensureColumns(Statement st) throws SQLException {
+        // 期望列 → 定义
+        String[][] expected = {
+            {"potion_renew", "INTEGER NOT NULL DEFAULT 1"},
+            {"auto_pick_place", "INTEGER NOT NULL DEFAULT 1"},
+            {"auto_correct_orient", "INTEGER NOT NULL DEFAULT 1"},
+            {"auto_restock", "INTEGER NOT NULL DEFAULT 1"},
+            {"auto_plant", "INTEGER NOT NULL DEFAULT 1"},
+            {"auto_weapon", "INTEGER NOT NULL DEFAULT 0"},
+            {"weapon_mode", "TEXT NOT NULL DEFAULT 'off'"},
+        };
+        // 读现有列名
+        java.util.Set<String> have = new java.util.HashSet<>();
+        try (ResultSet rs = st.executeQuery("PRAGMA table_info(assist_settings)")) {
+            while (rs.next()) have.add(rs.getString("name"));
+        }
+        for (String[] col : expected) {
+            if (have.contains(col[0])) continue; // 已存在，跳过
+            try {
+                st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN " + col[0] + " " + col[1]);
+                have.add(col[0]);
+                plugin.getLogger().info("[辅助功能] 老库补列成功: " + col[0]);
+            } catch (SQLException e) {
+                plugin.getLogger().warning("[辅助功能] 补列失败 " + col[0] + ": " + e.getMessage());
+            }
+        }
+        // 最终确认
+        plugin.getLogger().info("[辅助功能] assist_settings 现有列: " + have);
     }
 
     /** 插件卸载时关闭连接（否则 /reload 后旧连接仍占锁，新实例写入会丢） */
@@ -185,7 +210,9 @@ public class AssistFeatures implements Listener {
         try (Statement st = conn.createStatement()) {
             st.executeUpdate("ALTER TABLE assist_settings ADD COLUMN " + col + " " + def);
             plugin.getLogger().info("[辅助功能] 老库补列: " + col + " " + def);
-        } catch (SQLException ignored) {}
+        } catch (SQLException e) {
+            plugin.getLogger().warning("[辅助功能] 老库补列失败 " + col + ": " + e.getMessage());
+        }
     }
 
     private void setSetting(String playerName, String col, boolean v) {
