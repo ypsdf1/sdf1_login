@@ -123,10 +123,84 @@ public class AssistFeatures implements Listener {
                         + " weapon_mode TEXT NOT NULL DEFAULT 'sword')");
                 // 老库补列：显式检查每列是否存在，缺哪列补哪列（幂等 + 打日志确认）
                 ensureColumns(st);
+                // 老库行名迁移：历史上按原始大小写存行（如 "YoupaishidIfu"），
+                // 现在统一按 NFKC+小写 存储，避免大小写变体产生重复行、丢失个性化配置。
+                migrateRowNames(st);
             }
         } catch (Exception e) {
             plugin.getLogger().warning("[辅助功能] DB初始化失败: " + e.getMessage());
         }
+    }
+
+    /** 老库行名迁移：把历史按原始大小写存储的行统一为 NFKC+小写，
+     *  若两个大小写变体指向同一归一化名则合并（保留目标行，旧行差异列吸收后删除）。 */
+    private void migrateRowNames(Statement st) {
+        try {
+            java.util.List<String> oldNames = new java.util.ArrayList<>();
+            try (java.sql.ResultSet rs = st.executeQuery(
+                    "SELECT player_name FROM assist_settings")) {
+                while (rs.next()) oldNames.add(rs.getString(1));
+            }
+            int changed = 0;
+            for (String old : oldNames) {
+                String norm = normName(old);
+                if (old.equals(norm)) continue; // 已是归一化形式
+                boolean targetExists;
+                try (java.sql.PreparedStatement chk = conn.prepareStatement(
+                        "SELECT 1 FROM assist_settings WHERE player_name=?")) {
+                    chk.setString(1, norm);
+                    targetExists = chk.executeQuery().next();
+                } catch (SQLException e) { continue; }
+                if (!targetExists) {
+                    // 无冲突：直接改名
+                    st.executeUpdate("UPDATE assist_settings SET player_name='"
+                            + norm.replace("'", "''") + "' WHERE player_name='"
+                            + old.replace("'", "''") + "'");
+                    changed++;
+                    plugin.getLogger().info("[辅助功能] 行名迁移: '" + old + "' → '" + norm + "'");
+                } else {
+                    // 冲突：合并（旧行各列值若为目标行默认值，保持目标值；否则覆盖目标行）
+                    try (java.sql.PreparedStatement getRow = conn.prepareStatement(
+                            "SELECT * FROM assist_settings WHERE player_name=?")) {
+                        getRow.setString(1, old);
+                        try (java.sql.ResultSet r = getRow.executeQuery()) {
+                            if (r.next()) {
+                                java.sql.ResultSetMetaData md = r.getMetaData();
+                                int n = md.getColumnCount();
+                                for (int i = 1; i <= n; i++) {
+                                    String colName = md.getColumnLabel(i).toLowerCase(java.util.Locale.ROOT);
+                                    if (colName.equals("player_name")) continue;
+                                    String def = defaultColValue(colName);
+                                    Object valObj = r.getObject(i);
+                                    String val = valObj == null ? null : valObj.toString();
+                                    if (val == null || val.equals(def)) continue; // 与默认相同，不覆盖
+                                    st.executeUpdate("UPDATE assist_settings SET " + colName
+                                            + "='" + val.replace("'", "''") + "' WHERE player_name='"
+                                            + norm.replace("'", "''") + "'");
+                                }
+                            }
+                        }
+                    }
+                    st.executeUpdate("DELETE FROM assist_settings WHERE player_name='"
+                            + old.replace("'", "''") + "'");
+                    changed++;
+                    plugin.getLogger().info("[辅助功能] 行名迁移(合并): '" + old + "' → '" + norm
+                            + "'，已合并差异列并删除旧行");
+                }
+            }
+            if (changed > 0) plugin.getLogger().info("[辅助功能] 行名迁移完成: 共处理 " + changed + " 行");
+        } catch (SQLException e) {
+            plugin.getLogger().warning("[辅助功能] 行名迁移失败: " + e.getMessage());
+        }
+    }
+
+    /** 列默认值（与建表/补列定义保持一致） */
+    private static String defaultColValue(String col) {
+        return switch (col) {
+            case "weapon_mode" -> "sword";
+            case "player_name" -> "";
+            default -> "1";
+        };
     }
 
     /** 老库补列：用 PRAGMA table_info 读已有列名，缺列才 ALTER，缺哪补哪并打日志。 */
@@ -180,11 +254,23 @@ public class AssistFeatures implements Listener {
         conn = null;
     }
 
+    /**
+     * 玩家名归一化：NFKC + 纯小写（Locale.ROOT）。
+     * 与 AreaProtection.normName 保持一致——本服离线模式，名字大小写不同视为同一人。
+     * 所有 DB 读写必须走此函数，禁止直接用 p.getName() 精确匹配。
+     */
+    private static String normName(String s) {
+        if (s == null || s.isEmpty()) return "";
+        return java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC)
+                .toLowerCase(java.util.Locale.ROOT);
+    }
+
     private boolean getSetting(String playerName, String col) {
+        String key = normName(playerName);
         if (conn == null) return true;
         try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT " + col + " FROM assist_settings WHERE player_name=?")) {
-            ps.setString(1, playerName);
+            ps.setString(1, key);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) return rs.getInt(1) != 0;
             }
@@ -194,7 +280,7 @@ public class AssistFeatures implements Listener {
                 addMissingColumn(col);
                 try (PreparedStatement ps2 = conn.prepareStatement(
                         "SELECT " + col + " FROM assist_settings WHERE player_name=?")) {
-                    ps2.setString(1, playerName);
+                    ps2.setString(1, key);
                     try (ResultSet rs = ps2.executeQuery()) {
                         if (rs.next()) return rs.getInt(1) != 0;
                     }
@@ -227,6 +313,7 @@ public class AssistFeatures implements Listener {
     }
 
     private void setSetting(String playerName, String col, boolean v) {
+        String key = normName(playerName);
         if (conn == null) return;
         // ★ UPSERT：只改目标列。原来的 INSERT OR REPLACE 会先删行再插入，
         //   未列出的列全部回落默认值(1) → 玩家每切一个开关，其它开关被静默重置，
@@ -234,21 +321,22 @@ public class AssistFeatures implements Listener {
         try (PreparedStatement ps = conn.prepareStatement(
                 "INSERT INTO assist_settings(player_name, " + col + ") VALUES(?, ?) "
                         + "ON CONFLICT(player_name) DO UPDATE SET " + col + "=excluded." + col)) {
-            ps.setString(1, playerName);
+            ps.setString(1, key);
             ps.setInt(2, v ? 1 : 0);
             ps.executeUpdate();
         } catch (SQLException e) {
-            plugin.getLogger().warning("[辅助功能] 保存开关失败 " + playerName + "." + col
+            plugin.getLogger().warning("[辅助功能] 保存开关失败 " + key + "." + col
                     + ": " + e.getMessage());
         }
     }
 
     /** 读取武器偏好模式：sword / axe / off。行不存在或值为空时默认 sword（开启）。 */
     private String getWeaponMode(String playerName) {
+        String key = normName(playerName);
         if (conn == null) return "sword";
         try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT weapon_mode FROM assist_settings WHERE player_name=?")) {
-            ps.setString(1, playerName);
+            ps.setString(1, key);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     String m = rs.getString(1);
@@ -261,7 +349,7 @@ public class AssistFeatures implements Listener {
                 addMissingColumn("weapon_mode");
                 try (PreparedStatement ps2 = conn.prepareStatement(
                         "SELECT weapon_mode FROM assist_settings WHERE player_name=?")) {
-                    ps2.setString(1, playerName);
+                    ps2.setString(1, key);
                     try (ResultSet rs = ps2.executeQuery()) {
                         if (rs.next()) {
                             String m = rs.getString(1);
@@ -276,11 +364,12 @@ public class AssistFeatures implements Listener {
 
     /** 保存武器偏好模式 */
     private void setWeaponMode(String playerName, String mode) {
+        String key = normName(playerName);
         if (conn == null) return;
         try (PreparedStatement ps = conn.prepareStatement(
                 "INSERT INTO assist_settings(player_name, weapon_mode) VALUES(?, ?) "
                         + "ON CONFLICT(player_name) DO UPDATE SET weapon_mode=excluded.weapon_mode")) {
-            ps.setString(1, playerName);
+            ps.setString(1, key);
             ps.setString(2, mode);
             ps.executeUpdate();
         } catch (SQLException e) {
@@ -289,12 +378,12 @@ public class AssistFeatures implements Listener {
                 try (PreparedStatement ps2 = conn.prepareStatement(
                         "INSERT INTO assist_settings(player_name, weapon_mode) VALUES(?, ?) "
                                 + "ON CONFLICT(player_name) DO UPDATE SET weapon_mode=excluded.weapon_mode")) {
-                    ps2.setString(1, playerName);
+                    ps2.setString(1, key);
                     ps2.setString(2, mode);
                     ps2.executeUpdate();
                 } catch (SQLException ignored) {}
             } else {
-                plugin.getLogger().warning("[辅助功能] 保存武器偏好失败 " + playerName
+                plugin.getLogger().warning("[辅助功能] 保存武器偏好失败 " + key
                         + ": " + e.getMessage());
             }
         }
