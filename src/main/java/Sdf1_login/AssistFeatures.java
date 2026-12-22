@@ -119,8 +119,8 @@ public class AssistFeatures implements Listener {
                         + " auto_correct_orient INTEGER NOT NULL DEFAULT 1,"
                         + " auto_restock INTEGER NOT NULL DEFAULT 1,"
                         + " auto_plant INTEGER NOT NULL DEFAULT 1,"
-                        + " auto_weapon INTEGER NOT NULL DEFAULT 0,"
-                        + " weapon_mode TEXT NOT NULL DEFAULT 'off')");
+                        + " auto_weapon INTEGER NOT NULL DEFAULT 1,"
+                        + " weapon_mode TEXT NOT NULL DEFAULT 'sword')");
                 // 老库补列：显式检查每列是否存在，缺哪列补哪列（幂等 + 打日志确认）
                 ensureColumns(st);
             }
@@ -138,8 +138,8 @@ public class AssistFeatures implements Listener {
             {"auto_correct_orient", "INTEGER NOT NULL DEFAULT 1"},
             {"auto_restock", "INTEGER NOT NULL DEFAULT 1"},
             {"auto_plant", "INTEGER NOT NULL DEFAULT 1"},
-            {"auto_weapon", "INTEGER NOT NULL DEFAULT 0"},
-            {"weapon_mode", "TEXT NOT NULL DEFAULT 'off'"},
+            {"auto_weapon", "INTEGER NOT NULL DEFAULT 1"},
+            {"weapon_mode", "TEXT NOT NULL DEFAULT 'sword'"},
         };
         // 读现有列名
         java.util.Set<String> have = new java.util.HashSet<>();
@@ -154,6 +154,16 @@ public class AssistFeatures implements Listener {
                 plugin.getLogger().info("[辅助功能] 老库补列成功: " + col[0]);
             } catch (SQLException e) {
                 plugin.getLogger().warning("[辅助功能] 补列失败 " + col[0] + ": " + e.getMessage());
+            }
+        }
+        // 老库数据迁移：weapon_mode 旧默认 'off'，若 auto_weapon=1 则修正为 'sword'
+        if (have.contains("weapon_mode") && have.contains("auto_weapon")) {
+            try {
+                int n = st.executeUpdate(
+                        "UPDATE assist_settings SET weapon_mode='sword' WHERE weapon_mode='off' AND auto_weapon=1");
+                if (n > 0) plugin.getLogger().info("[辅助功能] 老库数据迁移: weapon_mode off→sword 更新了 " + n + " 行");
+            } catch (SQLException e) {
+                plugin.getLogger().warning("[辅助功能] 老库数据迁移失败: " + e.getMessage());
             }
         }
         // 最终确认
@@ -200,8 +210,8 @@ public class AssistFeatures implements Listener {
         if (conn == null) return;
         String def = switch (col) {
             case "auto_plant" -> "INTEGER NOT NULL DEFAULT 1";
-            case "auto_weapon" -> "INTEGER NOT NULL DEFAULT 0";
-            case "weapon_mode" -> "TEXT NOT NULL DEFAULT 'off'";
+            case "auto_weapon" -> "INTEGER NOT NULL DEFAULT 1";
+            case "weapon_mode" -> "TEXT NOT NULL DEFAULT 'sword'";
             case "potion_renew" -> "INTEGER NOT NULL DEFAULT 1";
             case "auto_pick_place" -> "INTEGER NOT NULL DEFAULT 1";
             case "auto_correct_orient" -> "INTEGER NOT NULL DEFAULT 1";
@@ -1277,9 +1287,16 @@ public class AssistFeatures implements Listener {
             Material.NETHER_WART, Material.COCOA, Material.MELON_STEM, Material.PUMPKIN_STEM,
             Material.BAMBOO, Material.SUGAR_CANE);
 
+    /** 可作为种植底面的方块（作物种在这些方块上面） */
+    private static final java.util.Set<Material> TILLABLE_GROUND = java.util.Set.of(
+            Material.FARMLAND, Material.SOUL_SAND, Material.SAND, Material.CLAY,
+            Material.PODZOL, Material.COARSE_DIRT, Material.GRASS_BLOCK, Material.DIRT);
+
     /**
      * ★ 事件驱动：玩家种下作物（放置方块）时，以放置点为中心 3×3 补种周围空地。
      * 检查个人/服务端开关 → 检查 3×3 范围有没有空地 → 有就播种 → 种多少扣多少。
+     * 目标格判定：周围格的「脚下」是可种植底面（耕地/沙地），且「自身」为 AIR。
+     * 作物种在底面之上，所以 3×3 以作物所在层 Y 为基准，检查 Y 层各格是否为 AIR、Y-1 层是否为底面。
      */
     @EventHandler
     public void onAutoPlant(BlockPlaceEvent e) {
@@ -1295,20 +1312,32 @@ public class AssistFeatures implements Listener {
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 if (dx == 0 && dz == 0) continue; // 中心格刚种过，跳过
-                Block b = w.getBlockAt(px + dx, py, pz + dz);
-                if (b.getType() == placedMat) continue;          // 已是同作物，跳过
-                if (!CROP_BLOCKS.contains(b.getType())) continue; // 非作物方块（如泥土），跳过
-                if (b.getRelative(BlockFace.UP).getType() != Material.AIR) continue; // 上面已有东西
+                // 检查同一层（Y）的格子：应为 AIR（待种状态），下方为可种植底面
+                Block cell = w.getBlockAt(px + dx, py, pz + dz);
+                if (cell.getType() != Material.AIR) continue; // 非空，跳过（已有东西）
+                Block ground = cell.getRelative(BlockFace.DOWN);
+                if (!TILLABLE_GROUND.contains(ground.getType())) continue; // 下方不是种植底面，跳过
                 try {
                     if (placedMat.isBlock()) {
-                        b.getRelative(BlockFace.UP).setType(placedMat, false);
+                        cell.setType(placedMat, false);
                     } else {
-                        org.bukkit.block.BlockState bs = b.getRelative(BlockFace.UP).getState();
+                        org.bukkit.block.BlockState bs = cell.getState();
                         bs.setType(placedMat);
                         bs.update(false);
                     }
-                    total++;
-                } catch (Exception ignored) {}
+                    // 放置后校验：格子确实变成了放置的作物才算数
+                    if (cell.getType() == placedMat) {
+                        total++;
+                    } else {
+                        plugin.getLogger().warning("[辅助功能] 种植校验失败 " + p.getName()
+                                + " @(" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
+                                + ") 期望=" + placedMat.name() + " 实际=" + cell.getType().name());
+                    }
+                } catch (Exception ex) {
+                    plugin.getLogger().warning("[辅助功能] 种植失败 " + p.getName() + " @("
+                            + cell.getX() + "," + cell.getY() + "," + cell.getZ() + ") "
+                            + placedMat.name() + ": " + ex.getMessage());
+                }
             }
         }
         if (total <= 0) return;
@@ -1352,7 +1381,10 @@ public class AssistFeatures implements Listener {
         }
         if (!globalAutoWeapon || !getSetting(p.getName(), "auto_weapon")) return;
         String mode = getWeaponMode(p.getName());
-        if (mode.equals("off")) return;
+        if (mode.equals("off")) {
+            plugin.getLogger().info("[辅助功能] " + p.getName() + " 武器 mode=off, 跳过切换");
+            return;
+        }
         Material want;
         if (mode.equals("sword")) {
             want = p.getInventory().getItemInMainHand().getType().name().endsWith("_SWORD")
