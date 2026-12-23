@@ -1452,12 +1452,19 @@ public class AssistFeatures implements Listener {
         }
         if (validCells.isEmpty()) return; // 无合格耕地格，静默
 
-        // ===== 关卡2：先查库存，库存 ≥ 合格格数 才动 =====
+        // ===== 关卡2：先查库存（手持 + 背包 + 副手），库存 ≥1 才动 =====
         int stock = countSeedInInventory(p, placedMat);
         int canPlant = Math.min(validCells.size(), stock);
         if (canPlant <= 0) {
+            PlayerInventory invD = p.getInventory();
+            ItemStack mh = invD.getItemInMainHand();
+            int handN = (mh != null && mh.getType() == placedMat) ? mh.getAmount() : 0;
+            int offN = 0;
+            ItemStack off = invD.getItem(40);
+            if (off != null && off.getType() == placedMat) offN = off.getAmount();
             plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: "
-                    + placedMat.name() + " 有 " + validCells.size() + " 格耕地但库存 0，刹车");
+                    + placedMat.name() + " 有 " + validCells.size() + " 格耕地但库存 0，刹车"
+                    + "（手持 " + handN + " / 副手 " + offN + " / 总查得 " + stock + "）");
             return;
         }
 
@@ -1486,14 +1493,19 @@ public class AssistFeatures implements Listener {
                 + placedCount + " 个（库存 " + stock + "）");
     }
 
-    /** 统计玩家背包（热键 0-8 + 主背包 9-35 + 副手 40）中指定作物的总数量 */
+    /** 统计玩家「手持 + 背包」中指定作物的总数量（与 deductOneSeed 的扣款范围严格一致：先手持、后背包 0-35 + 副手 40）。 */
     private static int countSeedInInventory(Player p, Material mat) {
         PlayerInventory inv = p.getInventory();
         int count = 0;
+        // 手持（主手）单独算 —— 与 deductOneSeed 第一步一致
+        ItemStack mainHand = inv.getItemInMainHand();
+        if (mainHand != null && mainHand.getType() == mat) count += mainHand.getAmount();
+        // 背包（热键 0-8 + 主背包 9-35）
         for (int s = 0; s < 36; s++) {
             ItemStack it = inv.getItem(s);
             if (it != null && it.getType() == mat) count += it.getAmount();
         }
+        // 副手
         ItemStack off = inv.getItem(40);
         if (off != null && off.getType() == mat) count += off.getAmount();
         return count;
