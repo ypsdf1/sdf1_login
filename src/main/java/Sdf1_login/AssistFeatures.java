@@ -1412,7 +1412,7 @@ public class AssistFeatures implements Listener {
      * 双关卡互锁（必须先过扣款，再种地）：
      *   关卡1：目标格脚下是耕地/沙地 且 自身为 AIR（没作物）
      *   关卡2：背包/手持同款作物库存 ≥1 → 先扣 1 个
-     * 扣不到 → 刹车，该格不种。两关卡都过才种。
+     * 扣不到 → 该格不种，跳过（不 return，继续检查下一格）。
      */
     @EventHandler
     public void onAutoPlant(BlockPlaceEvent e) {
@@ -1424,7 +1424,7 @@ public class AssistFeatures implements Listener {
         if (!CROP_BLOCKS.contains(placedMat)) return;
         org.bukkit.World w = placed.getWorld();
         int px = placed.getX(), py = placed.getY(), pz = placed.getZ();
-        int placedCount = 0;
+        int placedCount = 0, skippedNoSeed = 0;
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 if (dx == 0 && dz == 0) continue; // 中心格刚种过，跳过
@@ -1433,8 +1433,11 @@ public class AssistFeatures implements Listener {
                 if (cell.getType() != Material.AIR) continue;
                 Block ground = cell.getRelative(BlockFace.DOWN);
                 if (!TILLABLE_GROUND.contains(ground.getType())) continue;
-                // 关卡2：先扣 1 个，扣不到立即刹车
-                if (!deductOneSeed(p, placedMat)) return;
+                // 关卡2：先扣 1 个，扣不到跳过该格（不 return，继续下一格）
+                if (!deductOneSeed(p, placedMat)) {
+                    skippedNoSeed++;
+                    continue;
+                }
                 // 双关卡都过，种这格
                 try {
                     if (placedMat.isBlock()) {
@@ -1454,9 +1457,17 @@ public class AssistFeatures implements Listener {
                 }
             }
         }
-        if (placedCount <= 0) return;
-        plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: "
-                + placedMat.name() + " 3×3 补种了 " + placedCount + " 格，已扣 " + placedCount + " 个");
+        // 无论有没有补种都打日志——让玩家知道功能跑了
+        if (placedCount > 0 || skippedNoSeed > 0) {
+            StringBuilder sb = new StringBuilder();
+            sb.append("[辅助功能] ").append(p.getName())
+              .append(" 自动种植: ").append(placedMat.name())
+              .append(" 补种了 ").append(placedCount).append(" 格");
+            if (skippedNoSeed > 0) {
+                sb.append("，").append(skippedNoSeed).append(" 格因无种子跳过");
+            }
+            plugin.getLogger().info(sb.toString());
+        }
     }
 
     // ================= 自适应武器（纯事件驱动：攻击时触发，无轮询） =================
@@ -1475,7 +1486,12 @@ public class AssistFeatures implements Listener {
         }
         if (!globalAutoWeapon || !getSetting(p.getName(), "auto_weapon")) return;
         String mode = getWeaponMode(p.getName());
-        if (!mode.equals("sword") && !mode.equals("axe")) return; // 未知模式不切换
+        if (!mode.equals("sword") && !mode.equals("axe")) {
+            // 未知模式（历史残留 off 等）→ 打印一次诊断，避免静默
+            plugin.getLogger().info("[辅助功能] " + p.getName()
+                    + " 武器模式=" + mode + "（非 sword/axe），跳过切换");
+            return;
+        }
         Material want;
         if (mode.equals("sword")) {
             want = p.getInventory().getItemInMainHand().getType().name().endsWith("_SWORD")
@@ -1533,10 +1549,10 @@ public class AssistFeatures implements Listener {
                 openAssistGui(p);
                 break;
             case RIGHT:
-                // 右键只切换个人开关 auto_weapon 的 开/关，不改偏好
+                // 右键切换 auto_weapon 个人开关（开/关），不动偏好
                 boolean on = getSetting(p.getName(), "auto_weapon");
                 setSetting(p.getName(), "auto_weapon", !on);
-                p.sendMessage("§a[辅助功能] 自适应武器：" + (!on ? "§a开" : "§c关"));
+                p.sendMessage("§a[辅助功能] 自适应武器：" + (!on ? "§a已开启" : "§c已关闭"));
                 openAssistGui(p);
                 break;
             default:
