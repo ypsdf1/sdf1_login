@@ -1434,25 +1434,28 @@ public class AssistFeatures implements Listener {
 
     /** 每格种植成功后立即扣 1 个对应作物（手持优先，不够扫背包） */
     /**
-     * 扣 1 个对应作物：手持（≥1 个）→ 热键 → 主背包。扣不到返回 false。
-     * ★ 必须返回 true 才能种下一格——先扣后种，扣不到立即刹车。
+     * 扣 1 个对应作物：扫背包 0-35（含手持所在热键格）→ 副手 40。扣不到返回 false。
+     * ★ 通配匹配：按材质名（如 CARROT），原版和带自定义组件的都不管，只要名字对就扣。
+     * ★ 手持已被热键格覆盖，不再单独扣款（避免重复扣）。
      */
     private boolean deductOneSeed(Player p, Material mat) {
+        String matName = mat.name();
         PlayerInventory inv = p.getInventory();
-        // 手持（amount ≥ 1 就扣）
-        ItemStack mainHand = inv.getItemInMainHand();
-        if (mainHand.getType() == mat && mainHand.getAmount() >= 1) {
-            mainHand.setAmount(mainHand.getAmount() - 1);
-            inv.setItemInMainHand(mainHand);
+        // 扫热键 0-8（含手持所在格）+ 主背包 9-35
+        for (int s = 0; s < 36; s++) {
+            ItemStack it = inv.getItem(s);
+            if (it == null || !it.getType().name().equals(matName)) continue;
+            it.setAmount(it.getAmount() - 1);
+            if (it.getAmount() <= 0) inv.setItem(s, null);
+            else inv.setItem(s, it);
             return true;
         }
-        // 扫热键+主背包
-        for (int s = 0; s < inv.getSize(); s++) {
-            if (s >= 36 && s <= 43) continue;
-            ItemStack it = inv.getItem(s);
-            if (it == null || it.getType() != mat) continue;
-            it.setAmount(it.getAmount() - 1);
-            inv.setItem(s, it);
+        // 副手
+        ItemStack off = inv.getItem(40);
+        if (off != null && off.getType().name().equals(matName) && off.getAmount() >= 1) {
+            off.setAmount(off.getAmount() - 1);
+            if (off.getAmount() <= 0) inv.setItem(40, null);
+            else inv.setItem(40, off);
             return true;
         }
         return false;
@@ -1532,24 +1535,28 @@ public class AssistFeatures implements Listener {
 
         // ===== 逐格执行：先种 1 格成功 → 再扣 1 个（种失败不扣，杜绝"种失败仍扣走"白丢）=====
         int placedCount = 0;
+        int skipped = 0;
         for (int i = 0; i < canPlant; i++) {
             Block cell = validCells.get(i);
             // 种植前先确认该格仍是合格耕地（脚下耕地/沙地 + 自身 AIR），防止中途状态变化
-            if (cell.getType() != Material.AIR) continue;
-            if (!TILLABLE_GROUND.contains(cell.getRelative(BlockFace.DOWN).getType())) continue;
+            if (cell.getType() != Material.AIR) { skipped++; continue; }
+            if (!TILLABLE_GROUND.contains(cell.getRelative(BlockFace.DOWN).getType())) { skipped++; continue; }
             // 诊断：记录本格的种植结果原因（成功 / 异常 / 回读不一致）
             String result = tryPlantSeedDetail(cell, blockMat);
             if (result.equals("OK")) {
                 if (deductOneSeed(p, seedMat)) placedCount++; // 种成功才扣「物品」
+                else { skipped++; }
             } else {
+                skipped++;
                 plugin.getLogger().info("[辅助功能] " + p.getName() + " 种植跳过 @("
                         + cell.getX() + "," + cell.getY() + "," + cell.getZ() + ") "
                         + blockMat.name() + ": " + result);
             }
         }
         plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: "
-                + seedMat.name() + "（种 " + blockMat.name() + "）补种了 " + placedCount + "/" + canPlant
-                + " 格，已扣 " + placedCount + " 个（库存 " + stock + "）");
+                + seedMat.name() + "（种 " + blockMat.name() + "）补种 " + placedCount
+                + " 格" + (skipped > 0 ? "，跳过 " + skipped + " 格" : "")
+                + "，已扣 " + placedCount + " 个（库存 " + stock + "）");
     }
 
     /** 种 1 格：BlockState.setType + update(true)（物理传播），回读校验。 */
@@ -1566,21 +1573,19 @@ public class AssistFeatures implements Listener {
         return "回读=" + actual.name() + "(期望 " + blockMat.name() + ")";
     }
 
-    /** 统计玩家「手持 + 背包」中指定作物的总数量（与 deductOneSeed 的扣款范围严格一致：先手持、后背包 0-35 + 副手 40）。 */
+    /** 统计玩家「背包（含手持所在热键格）+ 副手」中指定作物的总数量。★ 通配匹配：按材质名（如 CARROT），原版和带自定义组件的都不管，只要名字对就算。 */
     private static int countSeedInInventory(Player p, Material mat) {
+        String matName = mat.name();
         PlayerInventory inv = p.getInventory();
         int count = 0;
-        // 手持（主手）单独算 —— 与 deductOneSeed 第一步一致
-        ItemStack mainHand = inv.getItemInMainHand();
-        if (mainHand != null && mainHand.getType() == mat) count += mainHand.getAmount();
-        // 背包（热键 0-8 + 主背包 9-35）
+        // 背包（热键 0-8 含手持所在格 + 主背包 9-35）——手持已被热键格覆盖，不再单独累加
         for (int s = 0; s < 36; s++) {
             ItemStack it = inv.getItem(s);
-            if (it != null && it.getType() == mat) count += it.getAmount();
+            if (it != null && it.getType().name().equals(matName)) count += it.getAmount();
         }
         // 副手
         ItemStack off = inv.getItem(40);
-        if (off != null && off.getType() == mat) count += off.getAmount();
+        if (off != null && off.getType().name().equals(matName)) count += off.getAmount();
         return count;
     }
 
