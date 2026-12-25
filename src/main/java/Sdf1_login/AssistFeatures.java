@@ -1464,7 +1464,22 @@ public class AssistFeatures implements Listener {
                 validCells.add(cell);
             }
         }
-        if (validCells.isEmpty()) return; // 无合格耕地格，静默
+        if (validCells.isEmpty()) {
+            // 诊断：有作物可种但 3×3 里没找到合格耕地格，打印原因避免静默"瞎了"
+            Block under = w.getBlockAt(px, py - 1, pz);
+            int airCells = 0;
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (dx == 0 && dz == 0) continue;
+                    if (w.getBlockAt(px + dx, py, pz + dz).getType() == Material.AIR) airCells++;
+                }
+            }
+            plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: "
+                    + placedMat.name() + " 3×3 内无合格耕地格，跳过"
+                    + "（脚下 " + under.getType().name() + " / 3×3 AIR 格 " + airCells + " / 手持 "
+                    + handMat.name() + "）");
+            return;
+        }
 
         // ===== 关卡2：按玩家实际手持材质查库存（手持+背包+副手），≥1 才动 =====
         // ★ 通配匹配：只认材质类型名（如 potatoes/potato），不管带自定义组件还是纯原版，
