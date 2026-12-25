@@ -97,16 +97,14 @@ public class AssistFeatures implements Listener {
 
     private File dbDir() {
         File cached = dbDirCache;
-        long now = System.currentTimeMillis();
-        if (cached != null && now - dbDirCacheTs < 15_000L) {
-            return cached; // 15s 内复用缓存：零磁盘 I/O
+        if (cached != null) {
+            return cached; // 缓存命中：零磁盘 I/O（目录路径在插件生命周期内不变，无需重探）
         }
         File dir = new File(plugin.getDataFolder(), "辅助功能");
         if (!dir.exists() && !dir.mkdirs()) {
             plugin.getLogger().warning("[辅助功能] 目录创建失败: " + dir.getAbsolutePath());
         }
         dbDirCache = dir;
-        dbDirCacheTs = now;
         return dir;
     }
 
