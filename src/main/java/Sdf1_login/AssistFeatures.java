@@ -1434,15 +1434,15 @@ public class AssistFeatures implements Listener {
 
     /** 每格种植成功后立即扣 1 个对应作物（手持优先，不够扫背包） */
     /**
-     * 扣 1 个对应作物：扫背包 0-35（含手持所在热键格）→ 副手 40。扣不到返回 false。
+     * 扣 1 个对应作物：扫背包 9-35（主背包）→ 副手 40。扣不到返回 false。
+     * ★ 热键栏 0-8 不扣——玩家放方块时原版已扣手持所在格，插件再扣就双扣白嫖。
      * ★ 通配匹配：按材质名（如 CARROT），原版和带自定义组件的都不管，只要名字对就扣。
-     * ★ 手持已被热键格覆盖，不再单独扣款（避免重复扣）。
      */
     private boolean deductOneSeed(Player p, Material mat) {
         String matName = mat.name();
         PlayerInventory inv = p.getInventory();
-        // 扫热键 0-8（含手持所在格）+ 主背包 9-35
-        for (int s = 0; s < 36; s++) {
+        // 只扫主背包 9-35（跳过热键 0-8，原版已扣手持格）
+        for (int s = 9; s < 36; s++) {
             ItemStack it = inv.getItem(s);
             if (it == null || !it.getType().name().equals(matName)) continue;
             it.setAmount(it.getAmount() - 1);
@@ -1522,14 +1522,12 @@ public class AssistFeatures implements Listener {
         int stock = countSeedInInventory(p, seedMat);
         int canPlant = Math.min(validCells.size(), stock);
         if (canPlant <= 0) {
-            ItemStack mh = p.getInventory().getItemInMainHand();
-            int handN = (mh != null && mh.getType() == seedMat) ? mh.getAmount() : 0;
             int offN = 0;
             ItemStack off = p.getInventory().getItem(40);
-            if (off != null && off.getType() == seedMat) offN = off.getAmount();
+            if (off != null && off.getType().name().equals(seedMat.name())) offN = off.getAmount();
             plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: 种子材质 "
-                    + seedMat.name() + " 有 " + validCells.size() + " 格耕地但库存 0，刹车"
-                    + "（手持 " + handN + " / 副手 " + offN + " / 总查得 " + stock + "）");
+                    + seedMat.name() + " 有 " + validCells.size() + " 格耕地但背包库存 0，刹车"
+                    + "（副手 " + offN + " / 主背包查得 " + stock + "）");
             return;
         }
 
@@ -1573,13 +1571,13 @@ public class AssistFeatures implements Listener {
         return "回读=" + actual.name() + "(期望 " + blockMat.name() + ")";
     }
 
-    /** 统计玩家「背包（含手持所在热键格）+ 副手」中指定作物的总数量。★ 通配匹配：按材质名（如 CARROT），原版和带自定义组件的都不管，只要名字对就算。 */
+    /** 统计玩家「主背包 9-35 + 副手 40」中指定作物的总数量。★ 热键 0-8 不算（原版放方块会扣手持格，插件再查就双算）。通配匹配：按材质名（如 CARROT），原版和带自定义组件的都不管。 */
     private static int countSeedInInventory(Player p, Material mat) {
         String matName = mat.name();
         PlayerInventory inv = p.getInventory();
         int count = 0;
-        // 背包（热键 0-8 含手持所在格 + 主背包 9-35）——手持已被热键格覆盖，不再单独累加
-        for (int s = 0; s < 36; s++) {
+        // 主背包 9-35（跳过热键 0-8，原版已扣手持格）
+        for (int s = 9; s < 36; s++) {
             ItemStack it = inv.getItem(s);
             if (it != null && it.getType().name().equals(matName)) count += it.getAmount();
         }
