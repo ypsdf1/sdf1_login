@@ -1395,6 +1395,15 @@ public class AssistFeatures implements Listener {
     private static final java.util.Set<Material> TILLABLE_GROUND = java.util.Set.of(
             Material.FARMLAND, Material.SOUL_SAND, Material.SAND);
 
+    /** 手持「作物物品」→ 该种下的「作物方块」映射（物品不能 setType 成地块，必须翻译） */
+    private static final java.util.Map<Material, Material> CROP_ITEM_TO_BLOCK = java.util.Map.of(
+            Material.POTATO, Material.POTATOES,
+            Material.CARROT, Material.CARROTS,
+            Material.WHEAT, Material.WHEAT,
+            Material.BEETROOT, Material.BEETROOTS,
+            Material.COCOA_BEANS, Material.COCOA,
+            Material.NETHER_WART, Material.NETHER_WART);
+
     /** 每格种植成功后立即扣 1 个对应作物（手持优先，不够扫背包） */
     /**
      * 扣 1 个对应作物：手持（≥1 个）→ 热键 → 主背包。扣不到返回 false。
@@ -1458,9 +1467,12 @@ public class AssistFeatures implements Listener {
         if (validCells.isEmpty()) return; // 无合格耕地格，静默
 
         // ===== 关卡2：按玩家实际手持材质查库存（手持+背包+副手），≥1 才动 =====
-        // ★ 通配匹配：只认材质类型名（如 potatoes），不管是否带自定义组件。
+        // ★ 通配匹配：只认材质类型名（如 potatoes/potato），不管带自定义组件还是纯原版，
         //   手持/背包里 getType()==seedMat 的项都算库存（getType 对带组件物品返回底层材质，组件不影响）。
         Material seedMat = p.getInventory().getItemInMainHand().getType();
+        // ★ 物品→方块翻译：手持是作物物品（如 POTATO）时，翻译成对应作物方块（POTATOES）再种；
+        //   手持本身是作物方块（如 WHEAT 方块）则照原样种。物品直接 setType 会报 "Material must be a block!"。
+        Material blockMat = CROP_ITEM_TO_BLOCK.getOrDefault(seedMat, seedMat);
         int stock = countSeedInInventory(p, seedMat);
         int canPlant = Math.min(validCells.size(), stock);
         if (canPlant <= 0) {
@@ -1475,30 +1487,32 @@ public class AssistFeatures implements Listener {
             return;
         }
 
-        // ===== 逐格执行：先扣 1 个 → 再种 1 格（扣款在前，种植在后）=====
+        // ===== 逐格执行：先种 1 格成功 → 再扣 1 个（种失败不扣，杜绝"种失败仍扣走"白丢）=====
         int placedCount = 0;
         for (int i = 0; i < canPlant; i++) {
-            if (!deductOneSeed(p, seedMat)) break; // 库存意外不足，立即刹车
             Block cell = validCells.get(i);
-            try {
-                // ★ 用实际手持材质 seedMat 种植（自定义材质 poto 也能种下），与扣款材质一致
-                if (seedMat.isBlock()) {
-                    cell.setType(seedMat, false);
-                } else {
-                    org.bukkit.block.BlockState bs = cell.getState();
-                    bs.setType(seedMat);
-                    bs.update(false);
-                }
-                if (cell.getType() == seedMat) placedCount++;
-            } catch (Exception ex) {
-                plugin.getLogger().warning("[辅助功能] 种植失败 " + p.getName() + " @("
-                        + cell.getX() + "," + cell.getY() + "," + cell.getZ() + ") "
-                        + seedMat.name() + ": " + ex.getMessage());
-            }
+            // 种植前先确认该格仍是合格耕地（脚下耕地/沙地 + 自身 AIR），防止中途状态变化
+            if (cell.getType() != Material.AIR) continue;
+            if (!TILLABLE_GROUND.contains(cell.getRelative(BlockFace.DOWN).getType())) continue;
+            boolean planted = tryPlantSeed(cell, blockMat); // 种作物方块（POTATO→POTATOES 已翻译）
+            if (!planted) continue; // 种不上就不扣，立即跳过本格（不算白嫖）
+            if (deductOneSeed(p, seedMat)) placedCount++; // 种成功才扣「物品」
         }
         plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: "
-                + seedMat.name() + " 补种了 " + placedCount + "/" + canPlant + " 格，已扣 "
-                + placedCount + " 个（库存 " + stock + "）");
+                + seedMat.name() + "（种 " + blockMat.name() + "）补种了 " + placedCount + "/" + canPlant
+                + " 格，已扣 " + placedCount + " 个（库存 " + stock + "）");
+    }
+
+    /** 种 1 格：BlockState 通道设类型（对可放置作物物品合法），回读校验成功才算种上。 */
+    private static boolean tryPlantSeed(Block cell, Material seedMat) {
+        org.bukkit.block.BlockState bs = cell.getState();
+        try {
+            bs.setType(seedMat);
+            bs.update(false);
+        } catch (Exception ex) {
+            return false; // 种不上（含 "Material must be a block!" 类异常）→ 不算成功
+        }
+        return cell.getType() == seedMat; // 回读校验：真种上了才算
     }
 
     /** 统计玩家「手持 + 背包」中指定作物的总数量（与 deductOneSeed 的扣款范围严格一致：先手持、后背包 0-35 + 副手 40）。 */
