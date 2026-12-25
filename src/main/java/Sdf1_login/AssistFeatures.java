@@ -1636,17 +1636,25 @@ public class AssistFeatures implements Listener {
                     + " 自适应武器: 未找到 " + want.name() + " 槽位，跳过切换");
             return;
         }
-        inv.setItemInMainHand(inv.getItem(slot));
+        // ★ 深拷贝源物品（保留 NBT/组件/耐久/附魔），避免同一 ItemStack 引用同时占主手+背包格
+        //   导致 MC 服务端校验"幽灵物品"自动消失。
+        ItemStack source = inv.getItem(slot);
+        ItemStack copy = source.clone();
+        inv.setItemInMainHand(copy);
         inv.setItem(slot, null);
-        plugin.getLogger().info("[辅助功能] " + p.getName() + " 自适应武器: 切换为 " + want.name());
+        plugin.getLogger().info("[辅助功能] " + p.getName() + " 自适应武器: 切换为 " + want.name()
+                + "（深拷贝，保留组件）");
     }
 
     private static int findWeaponSlot(PlayerInventory inv, Material want, boolean sword) {
-        // 优先找同款
+        // 按材质名通配匹配（原版/自定义组件都认），不依赖 enum 精确匹配
+        String wantName = want.name();
         for (int s = 0; s < inv.getSize(); s++) {
             if (s >= 36 && s <= 43) continue;
             ItemStack it = inv.getItem(s);
-            if (it != null && it.getType() == want && it.getAmount() == 1) return s;
+            if (it == null || it.getAmount() != 1) continue;
+            if (!it.getType().name().equals(wantName)) continue;
+            return s;
         }
         return -1;
     }
