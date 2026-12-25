@@ -15,7 +15,7 @@ jobs:
           echo "Setting up JDK 25..."
           apt-get update -qq
           apt-get install -y -qq wget unzip
-          wget -q https://api.adoptium.net/v3/binary/latest/25/ga/linux/x64/jdk/hotspot/normal/eclipse?project=jdk -O /tmp/jdk25.tar.gz
+          wget --tries=3 --timeout=60 https://mirrors.huaweicloud.com/openjdk/25/openjdk-25_linux-x64_bin.tar.gz -O /tmp/jdk25.tar.gz
           tar -xzf /tmp/jdk25.tar.gz -C /opt
           export JAVA_HOME=$(ls -d /opt/jdk-25* | head -1)
           echo "JAVA_HOME=$JAVA_HOME" >> $GITHUB_ENV
