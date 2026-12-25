@@ -87,15 +87,26 @@ public class AssistFeatures implements Listener {
     public AssistFeatures(Main plugin) {
         this.plugin = plugin;
         initDb();
-        reloadGlobal();
+        reloadGlobal(true);
     }
 
     // ================= DB =================
+    /** 缓存的「辅助功能」目录（15s 内复用，避免每 2s 周期任务都 File.exists+mkdirs 卡主线程） */
+    private File dbDirCache;
+    private long dbDirCacheTs;
+
     private File dbDir() {
+        File cached = dbDirCache;
+        long now = System.currentTimeMillis();
+        if (cached != null && now - dbDirCacheTs < 15_000L) {
+            return cached; // 15s 内复用缓存：零磁盘 I/O
+        }
         File dir = new File(plugin.getDataFolder(), "辅助功能");
         if (!dir.exists() && !dir.mkdirs()) {
             plugin.getLogger().warning("[辅助功能] 目录创建失败: " + dir.getAbsolutePath());
         }
+        dbDirCache = dir;
+        dbDirCacheTs = now;
         return dir;
     }
 
@@ -406,9 +417,27 @@ public class AssistFeatures implements Listener {
 
     // ================= 全局配置（配置文件.md 前提开关） =================
     private long cfgMtime = -1;
+    /** 周期 reloadGlobal 的节流窗口（15s）：把每 2s 一次的磁盘 I/O 降为 15s 一次，避免主线程卡顿 */
+    private long lastReloadTs;
+    private long lastReloadCfgMtime = -1;
 
+    /** 周期调用（1s 轮询）：15s 节流窗口，窗口内用缓存值零磁盘 I/O。 */
     public void reloadGlobal() {
-        // 热重载：文件 mtime 变化才重读（2s 轮询零开销）
+        reloadGlobal(false);
+    }
+
+    /**
+     * force=true：立即走磁盘（GUI 开关/toggle/工具耐久等用户触发的即时刷新）。
+     * force=false：周期 1s 轮询路径——15s 内且 mtime 未变直接复用缓存，零磁盘 I/O，
+     *   避免每 2s 都 File.exists+mkdirs 把生产慢盘的主线程拖死。
+     */
+    public void reloadGlobal(boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && now - lastReloadTs < 15_000L && lastReloadCfgMtime >= 0) {
+            return; // 15s 节流窗口内：复用缓存（窗口内改配置文件最坏 15s 后生效，可接受）
+        }
+        lastReloadTs = now;
+        // 热重载：文件 mtime 变化才重读
         try {
             File f = new File(dbDir(), "配置文件.md");
             if (!f.exists()) {
@@ -416,8 +445,9 @@ public class AssistFeatures implements Listener {
             }
             if (!f.exists()) return;
             long mt = f.lastModified();
-            if (mt == cfgMtime) return;
+            if (mt == cfgMtime) { lastReloadCfgMtime = cfgMtime; return; }
             cfgMtime = mt;
+            lastReloadCfgMtime = mt;
             globalElytra = false;
             globalTool = false;
             globalPotion = false;
@@ -702,7 +732,7 @@ public class AssistFeatures implements Listener {
     }
 
     private void toggle(Player p, String col) {
-        reloadGlobal(); // 开关切换时顺手刷新全局前提
+        reloadGlobal(true); // 开关切换即时刷新全局前提
         // ★ 服务端总开关关着：不允许玩家开启，GUI 同步显示禁用状态
         if (!globalOf(col)) {
             p.sendMessage("§c[辅助功能] " + labelOf(col) + " 已被服务端禁用，无法开启");
@@ -1068,7 +1098,7 @@ public class AssistFeatures implements Listener {
         if (last == null || now - last >= 60_000L) {
             // 热重载去重：同玩家同工具 1 分钟内只重载一次（mtime 守卫零开销）
             lastScanTs.put(key, now);
-            reloadGlobal();
+            reloadGlobal(true); // 工具耐久用户操作：即时走磁盘刷新
         }
         // ★ 检查每次都做（不被去重窗口拦截）——否则工具从 50% 磨到 <10% 的过程
         //   全被窗口跳过，等窗口过了工具已经炸了，永远不对调
@@ -1366,7 +1396,7 @@ public class AssistFeatures implements Listener {
 
     public void startPotionScanner() {
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-            reloadGlobal(); // mtime 守卫：未变零开销——改完配置文件 1s 内生效，无需重启
+            reloadGlobal(); // 周期轮询路径：15s 节流窗口，窗口内零磁盘 I/O，避免主线程卡顿
             syncOpenGuis(); // 已打开的辅助功能 GUI 与服务端总开关同步
             // TPS 实测：游戏 tick 增量 / 墙钟增量（每次扫描都更新——20tick周期在200tps下仅100ms，
             // 若加 dm>500 门槛则永远测不到 → measuredTps 停在20 → 补buff按20tps换算缩水1/10）
@@ -1531,7 +1561,13 @@ public class AssistFeatures implements Listener {
             bs.setType(blockMat);
             bs.update(false);
         } catch (Exception ex) {
-            return "异常: " + ex.getClass().getSimpleName() + " " + ex.getMessage();
+            // 26.x 部分方块走 BlockState 通道会抛 "Material must be a block!"，
+            // 退回 Block#setType 直接通道再试一次
+            try {
+                cell.setType(blockMat, false);
+            } catch (Exception ex2) {
+                return "异常: " + ex.getClass().getSimpleName() + " " + ex.getMessage();
+            }
         }
         Material actual = cell.getType();
         if (actual == blockMat) return "OK";
@@ -1684,7 +1720,7 @@ public class AssistFeatures implements Listener {
                     "近战攻击时按偏好自动切换武器\n左键循环(剑/斧) / 右键开关", "auto_weapon"));
 
     public void openAssistGui(Player p) {
-        reloadGlobal(); // GUI 反映最新总开关
+        reloadGlobal(true); // GUI 打开：即时走磁盘反映最新总开关
         Inventory g = Bukkit.createInventory(null, 54, TITLE);
         for (ToggleDef t : TOGGLES) g.setItem(t.slot(), mkToggle(p, t));
         ItemStack back = new ItemStack(Material.ARROW);
