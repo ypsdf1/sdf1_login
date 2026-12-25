@@ -1552,20 +1552,14 @@ public class AssistFeatures implements Listener {
                 + " 格，已扣 " + placedCount + " 个（库存 " + stock + "）");
     }
 
-    /** 种 1 格：BlockState 通道设类型，回读校验。返回 "OK" / "异常: msg" / "回读=xxx"。 */
+    /** 种 1 格：BlockState.setType + update(true)（物理传播），回读校验。 */
     private static String tryPlantSeedDetail(Block cell, Material blockMat) {
         org.bukkit.block.BlockState bs = cell.getState();
         try {
             bs.setType(blockMat);
-            bs.update(false);
+            bs.update(true); // 开物理传播，确保作物方块生效
         } catch (Exception ex) {
-            // 26.x 部分方块走 BlockState 通道会抛 "Material must be a block!"，
-            // 退回 Block#setType 直接通道再试一次
-            try {
-                cell.setType(blockMat, false);
-            } catch (Exception ex2) {
-                return "异常: " + ex.getClass().getSimpleName() + " " + ex.getMessage();
-            }
+            return "异常: " + ex.getClass().getSimpleName() + " " + ex.getMessage();
         }
         Material actual = cell.getType();
         if (actual == blockMat) return "OK";
