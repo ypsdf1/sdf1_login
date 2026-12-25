@@ -23,7 +23,9 @@
       "优云胜算",
       "zenmux",
       "altare",
-      "runcomputer"
+      "runcomputer",
+      "flyrouter",
+      "megaseek"
     ],
     "混合类型": [
       "opencode",
@@ -330,7 +332,14 @@
     },
     "subq": "https://api.subq.ai/v1",
     "runcomputer": "https://api.runcomputer.id/v1",
-    "megaseek": "https://api.megaseek.dev/v1"
+    "megaseek": {
+      "url": "https://api.megaseek.dev/v1",
+      "说明": [
+        "1. 目前只有deepseek一个模型",
+        "2. 注册网络环境必须纯净(平台不接受VPN)"
+      ]
+    },
+    "flyrouter": "https://api.flyrouter.ai/v1"
   },
   "芯片厂商": {
     "nvidia": "https://integrate.api.nvidia.com/v1",
