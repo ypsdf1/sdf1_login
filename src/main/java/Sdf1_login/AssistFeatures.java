@@ -1636,14 +1636,23 @@ public class AssistFeatures implements Listener {
                     + " 自适应武器: 未找到 " + want.name() + " 槽位，跳过切换");
             return;
         }
-        // ★ 深拷贝源物品（保留 NBT/组件/耐久/附魔），避免同一 ItemStack 引用同时占主手+背包格
-        //   导致 MC 服务端校验"幽灵物品"自动消失。
-        ItemStack source = inv.getItem(slot);
-        ItemStack copy = source.clone();
-        inv.setItemInMainHand(copy);
-        inv.setItem(slot, null);
+        // ★ 原子交换（swap）：主手 ↔ 背包格互换，保留全部 NBT/组件/附魔/外观。
+        //   Bukkit 里主手 = 热键栏 heldSlot（0-8 共享物理槽位），不能直接 setItemInMainHand + setItem(slot,null)
+        //   （主手和 slot 可能是同一物理格，会互相覆盖）。正确做法：交换 heldSlot 和 weaponSlot 两个独立槽位。
+        //   服务端看到的是"物品在两个合法槽位间移动"，不触发新物品合法性校验 → 不消失（原版按数字键切换的行为）。
+        int heldSlot = inv.getHeldItemSlot(); // 主手对应的热键格（0-8）
+        if (heldSlot == slot) {
+            // 武器已经在主手当前热键格，无需切换
+            return;
+        }
+        // 交换两个槽位的物品（各自保留 NBT/组件/附魔/外观）
+        ItemStack atHeld = inv.getItem(heldSlot);   // 原主手物品（可能是 AIR）
+        ItemStack atWeapon = inv.getItem(slot);      // 背包格武器（含全部 NBT/组件）
+        inv.setItem(slot, atHeld);                   // 背包格 ← 原主手
+        inv.setItem(heldSlot, atWeapon);              // 主手热键格 ← 武器
+        inv.setHeldItemSlot(heldSlot);                // 确保主手选中态不变（仍指向 heldSlot）
         plugin.getLogger().info("[辅助功能] " + p.getName() + " 自适应武器: 切换为 " + want.name()
-                + "（深拷贝，保留组件）");
+                + "（槽位交换 heldSlot=" + heldSlot + " ↔ weaponSlot=" + slot + "，保留全部 NBT/组件）");
     }
 
     private static int findWeaponSlot(PlayerInventory inv, Material want, boolean sword) {
