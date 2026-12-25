@@ -1509,25 +1509,33 @@ public class AssistFeatures implements Listener {
             // 种植前先确认该格仍是合格耕地（脚下耕地/沙地 + 自身 AIR），防止中途状态变化
             if (cell.getType() != Material.AIR) continue;
             if (!TILLABLE_GROUND.contains(cell.getRelative(BlockFace.DOWN).getType())) continue;
-            boolean planted = tryPlantSeed(cell, blockMat); // 种作物方块（POTATO→POTATOES 已翻译）
-            if (!planted) continue; // 种不上就不扣，立即跳过本格（不算白嫖）
-            if (deductOneSeed(p, seedMat)) placedCount++; // 种成功才扣「物品」
+            // 诊断：记录本格的种植结果原因（成功 / 异常 / 回读不一致）
+            String result = tryPlantSeedDetail(cell, blockMat);
+            if (result.equals("OK")) {
+                if (deductOneSeed(p, seedMat)) placedCount++; // 种成功才扣「物品」
+            } else {
+                plugin.getLogger().info("[辅助功能] " + p.getName() + " 种植跳过 @("
+                        + cell.getX() + "," + cell.getY() + "," + cell.getZ() + ") "
+                        + blockMat.name() + ": " + result);
+            }
         }
         plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: "
                 + seedMat.name() + "（种 " + blockMat.name() + "）补种了 " + placedCount + "/" + canPlant
                 + " 格，已扣 " + placedCount + " 个（库存 " + stock + "）");
     }
 
-    /** 种 1 格：BlockState 通道设类型（对可放置作物物品合法），回读校验成功才算种上。 */
-    private static boolean tryPlantSeed(Block cell, Material seedMat) {
+    /** 种 1 格：BlockState 通道设类型，回读校验。返回 "OK" / "异常: msg" / "回读=xxx"。 */
+    private static String tryPlantSeedDetail(Block cell, Material blockMat) {
         org.bukkit.block.BlockState bs = cell.getState();
         try {
-            bs.setType(seedMat);
+            bs.setType(blockMat);
             bs.update(false);
         } catch (Exception ex) {
-            return false; // 种不上（含 "Material must be a block!" 类异常）→ 不算成功
+            return "异常: " + ex.getClass().getSimpleName() + " " + ex.getMessage();
         }
-        return cell.getType() == seedMat; // 回读校验：真种上了才算
+        Material actual = cell.getType();
+        if (actual == blockMat) return "OK";
+        return "回读=" + actual.name() + "(期望 " + blockMat.name() + ")";
     }
 
     /** 统计玩家「手持 + 背包」中指定作物的总数量（与 deductOneSeed 的扣款范围严格一致：先手持、后背包 0-35 + 副手 40）。 */
