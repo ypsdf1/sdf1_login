@@ -1435,7 +1435,12 @@ public class AssistFeatures implements Listener {
         if (!globalAutoPlant || !getSetting(p.getName(), "auto_plant")) return;
         Block placed = e.getBlockPlaced();
         Material placedMat = placed.getType();
-        if (!CROP_BLOCKS.contains(placedMat)) return;
+        // 诊断：玩家实际手持材质（可能 ≠ 种下的方块材质，自定义材质场景）
+        Material handMat = p.getInventory().getItemInMainHand().getType();
+        if (!CROP_BLOCKS.contains(placedMat)) {
+            // 种下的不是作物方块，但若手持是可种植作物（自定义材质），仍允许触发
+            if (!CROP_BLOCKS.contains(handMat)) return;
+        }
         org.bukkit.World w = placed.getWorld();
         int px = placed.getX(), py = placed.getY(), pz = placed.getZ();
 
@@ -1452,18 +1457,20 @@ public class AssistFeatures implements Listener {
         }
         if (validCells.isEmpty()) return; // 无合格耕地格，静默
 
-        // ===== 关卡2：先查库存（手持 + 背包 + 副手），库存 ≥1 才动 =====
-        int stock = countSeedInInventory(p, placedMat);
+        // ===== 关卡2：按玩家实际手持材质查库存（手持+背包+副手），≥1 才动 =====
+        // ★ 通配匹配：只认材质类型名（如 potatoes），不管是否带自定义组件。
+        //   手持/背包里 getType()==seedMat 的项都算库存（getType 对带组件物品返回底层材质，组件不影响）。
+        Material seedMat = p.getInventory().getItemInMainHand().getType();
+        int stock = countSeedInInventory(p, seedMat);
         int canPlant = Math.min(validCells.size(), stock);
         if (canPlant <= 0) {
-            PlayerInventory invD = p.getInventory();
-            ItemStack mh = invD.getItemInMainHand();
-            int handN = (mh != null && mh.getType() == placedMat) ? mh.getAmount() : 0;
+            ItemStack mh = p.getInventory().getItemInMainHand();
+            int handN = (mh != null && mh.getType() == seedMat) ? mh.getAmount() : 0;
             int offN = 0;
-            ItemStack off = invD.getItem(40);
-            if (off != null && off.getType() == placedMat) offN = off.getAmount();
-            plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: "
-                    + placedMat.name() + " 有 " + validCells.size() + " 格耕地但库存 0，刹车"
+            ItemStack off = p.getInventory().getItem(40);
+            if (off != null && off.getType() == seedMat) offN = off.getAmount();
+            plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: 种子材质 "
+                    + seedMat.name() + " 有 " + validCells.size() + " 格耕地但库存 0，刹车"
                     + "（手持 " + handN + " / 副手 " + offN + " / 总查得 " + stock + "）");
             return;
         }
@@ -1471,25 +1478,26 @@ public class AssistFeatures implements Listener {
         // ===== 逐格执行：先扣 1 个 → 再种 1 格（扣款在前，种植在后）=====
         int placedCount = 0;
         for (int i = 0; i < canPlant; i++) {
-            if (!deductOneSeed(p, placedMat)) break; // 库存意外不足，立即刹车
+            if (!deductOneSeed(p, seedMat)) break; // 库存意外不足，立即刹车
             Block cell = validCells.get(i);
             try {
-                if (placedMat.isBlock()) {
-                    cell.setType(placedMat, false);
+                // ★ 用实际手持材质 seedMat 种植（自定义材质 poto 也能种下），与扣款材质一致
+                if (seedMat.isBlock()) {
+                    cell.setType(seedMat, false);
                 } else {
                     org.bukkit.block.BlockState bs = cell.getState();
-                    bs.setType(placedMat);
+                    bs.setType(seedMat);
                     bs.update(false);
                 }
-                if (cell.getType() == placedMat) placedCount++;
+                if (cell.getType() == seedMat) placedCount++;
             } catch (Exception ex) {
                 plugin.getLogger().warning("[辅助功能] 种植失败 " + p.getName() + " @("
                         + cell.getX() + "," + cell.getY() + "," + cell.getZ() + ") "
-                        + placedMat.name() + ": " + ex.getMessage());
+                        + seedMat.name() + ": " + ex.getMessage());
             }
         }
         plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: "
-                + placedMat.name() + " 补种了 " + placedCount + "/" + canPlant + " 格，已扣 "
+                + seedMat.name() + " 补种了 " + placedCount + "/" + canPlant + " 格，已扣 "
                 + placedCount + " 个（库存 " + stock + "）");
     }
 
