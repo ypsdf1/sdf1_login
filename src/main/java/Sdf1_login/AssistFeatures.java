@@ -1495,8 +1495,8 @@ public class AssistFeatures implements Listener {
         m.put(Material.WHEAT, Material.WHEAT);
         m.put(Material.BEETROOTS, Material.BEETROOT);
         m.put(Material.POTATOES, Material.POTATO);
-        // ★ 收成口径=原版：收 CARROTS 方块掉 CARROTS 方块（种地用），不是 CARROT 胡萝卜（吃/胡萝卜块）
-        m.put(Material.CARROTS, Material.CARROTS);
+        // ★ 收成口径=原版：CARROTS 方块收成熟后掉 CARROT 胡萝卜物品（CARROTS 是方块不是物品，不能 new ItemStack）
+        m.put(Material.CARROTS, Material.CARROT);
         m.put(Material.NETHER_WART, Material.NETHER_WART);
         m.put(Material.COCOA, Material.COCOA_BEANS);
         m.put(Material.MELON_STEM, Material.MELON_SLICE);
