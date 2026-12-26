@@ -1573,13 +1573,14 @@ public class AssistFeatures implements Listener {
     }
 
     /**
-     * ★ 事件驱动 + 5tick 延时：玩家种下作物（放置方块）时，以玩家所在格为中心 3×3。
+     * ★ 事件驱动 + 5tick 延时：玩家种下作物（放置方块）时，以种子种下的位置（placed）为中心 3×3。
      * 流程：
      *   1. 原版放方块 → 扣 1 个种子（BlockPlaceEvent 同步触发）
-     *   2. 5 tick 后插件执行：先收获（3×3 成熟作物 → 收成物品给玩家）→ 再补种（3×3 空耕地格 → 种 1 扣 1）
+     *   2. 5 tick 后插件执行：先收获（3×3 成熟作物/果实 → 收成物品给玩家）→ 再补种（3×3 空耕地格 → 种 1 扣 1）
      *   3. 无成熟作物则跳过收获；无库存或无空耕地则刹车补种
      * 延时 5 tick 让原版走完结算流程，插件不会多扣。
      * 收获和种植共用 auto_plant 开关。收获只收成熟的，种子不收。
+     * ★ 中心点=种子实际种下的位置（placed），不依赖玩家脚部坐标（站在耕地外也能扫到周边耕地）。
      */
     @EventHandler
     public void onAutoPlant(BlockPlaceEvent e) {
@@ -1596,7 +1597,8 @@ public class AssistFeatures implements Listener {
 
         final org.bukkit.World w = placed.getWorld();
         final String playerName = p.getName();
-        // ★ 坐标在 5tick 任务里重新取（事件触发时玩家可能已移动，用旧坐标扫 3×3 会偏）
+        // ★ 中心点=种子实际种下的位置（placed），不依赖玩家脚部坐标
+        final int cx = placed.getX(), cy = placed.getY(), cz = placed.getZ();
 
         // ===== 5 tick 后执行（让原版扣款完成）=====
         Bukkit.getScheduler().runTask(plugin, () -> {
@@ -1604,21 +1606,19 @@ public class AssistFeatures implements Listener {
             Player onlineP = Bukkit.getPlayerExact(playerName);
             if (onlineP == null || !onlineP.isOnline()) return;
 
-            // ★ 重新取玩家当前位置（5tick 内玩家可能已移动）
-            final int cx = onlineP.getLocation().getBlockX(), cz = onlineP.getLocation().getBlockZ();
-            final int ly = onlineP.getLocation().getBlockY();      // 脚部所在方块层
-            final int hy = onlineP.getLocation().getBlockY() + 1;  // 脚部上面一层（脚踩耕地时=作物层）
+            // ===== 阶段A：收获 3×3 内成熟作物/果实（以种子位置为中心，扫 cy/cy+1/cy+2 三层）=====
+            int harvested = doHarvest(onlineP, w, cx, cz, cy);
 
-            // ===== 阶段A：收获 3×3 内成熟作物/果实（先收再种，避免刚收完又种）=====
-            int harvested = doHarvest(onlineP, w, cx, cz, ly, hy);
-
-            // ===== 阶段B：补种 3×3 内空耕地格（含自身，不要求脚下是耕地）=====
+            // ===== 阶段B：补种 3×3 内空耕地格（以种子位置为中心，含自身）=====
+            // ★ 只扫 cy（种子所在层）和 cy+1（种子上一层），不扫脚部层（避免偏层）
             java.util.List<Block> validCells = new java.util.ArrayList<>();
-            for (int y : new int[]{ly, hy}) {
+            for (int y = cy; y <= cy + 1; y++) {
                 for (int dx = -1; dx <= 1; dx++) {
                     for (int dz = -1; dz <= 1; dz++) {
                         Block cell = w.getBlockAt(cx + dx, y, cz + dz);
+                        // 该格必须是 AIR（无作物/无方块）
                         if (cell.getType() != Material.AIR) continue;
+                        // 该格下方必须是耕地/沙地（TILLABLE_GROUND）
                         if (!TILLABLE_GROUND.contains(cell.getRelative(BlockFace.DOWN).getType())) continue;
                         validCells.add(cell);
                     }
@@ -1645,6 +1645,7 @@ public class AssistFeatures implements Listener {
             int skipped = 0;
             for (int i = 0; i < canPlant; i++) {
                 Block cell = validCells.get(i);
+                // ★ 种植前双重校验：该格仍是 AIR 且下方仍是耕地（防止中途被其它逻辑占据）
                 if (cell.getType() != Material.AIR) { skipped++; continue; }
                 if (!TILLABLE_GROUND.contains(cell.getRelative(BlockFace.DOWN).getType())) { skipped++; continue; }
                 String result = tryPlantSeedDetail(cell, blockMat);
@@ -1676,16 +1677,16 @@ public class AssistFeatures implements Listener {
     }
 
     /**
-     * 收获 3×3 范围内（以玩家脚部为中心，含脚部层和上一层，各 3×3）的成熟作物/果实方块。
+     * 收获 3×3 范围内（以种子所在格为中心，扫 cy/cy+1/cy+2 三层）的成熟作物/果实方块。
      * 只收成熟的（Ageable.getAge() == getMaximumAge()），未成熟/种子不收。
      * 果实方块（MELON/PUMPKIN）无 Ageable，直接收。
      * 收成 CROP_BLOCK_TO_ITEM 映射的物品给玩家（扫背包，满则扔地上）。
      * 收完设 AIR + update(true) 物理传播。
      * @return 实际收获格数
      */
-    private int doHarvest(Player p, org.bukkit.World w, int cx, int cz, int ly, int hy) {
+    private int doHarvest(Player p, org.bukkit.World w, int cx, int cz, int cy) {
         int harvested = 0;
-        for (int y : new int[]{ly, hy}) {
+        for (int y = cy; y <= cy + 2; y++) {
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
                     Block cell = w.getBlockAt(cx + dx, y, cz + dz);
@@ -1700,7 +1701,7 @@ public class AssistFeatures implements Listener {
                     // 果实方块（MELON/PUMPKIN）：无 Ageable，直接收
                     else if (!FRUIT_BLOCKS.contains(cellMat)) continue;
 
-                    // 收获物品映射（WHEAT→WHEAT, COCOA→COCOA_BEANS, MELON_STEM→MELON_SLICE, MELON→MELON_SLICE, PUMPKIN→PUMPKIN 等）
+                    // 收获物品映射（WHEAT→WHEAT, COCOA→COCOA_BEANS, MELON→MELON_SLICE, PUMPKIN→PUMPKIN 等）
                     Material dropMat = CROP_BLOCK_TO_ITEM.getOrDefault(cellMat, cellMat);
 
                     // 给玩家 1 个收获物品（扫背包，放不下扔地上）
