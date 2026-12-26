@@ -1664,15 +1664,18 @@ public class AssistFeatures implements Listener {
                     + "（中心 " + cx + "," + cy + "," + cz + "）");
 
             Material seedMat = onlineP.getInventory().getItemInMainHand().getType();
+            // ★ 种下材质=原版放方块时该格实际变成的方块（placedMat，如 CARROTS），
+            //   不是手持物品（CARROT）。库存判定和扣款都按 placedMat 口径。
             Material blockMat = CROP_ITEM_TO_BLOCK.getOrDefault(seedMat, seedMat);
-            int stock = countSeedInInventory(onlineP, seedMat);
+            // ★ 库存判定：查背包里有几个 blockMat（如 CARROTS 方块），不是 seedMat（CARROT 物品）
+            int stock = countSeedInInventory(onlineP, blockMat);
             int canPlant = Math.min(validCells.size(), stock);
             if (canPlant <= 0) {
                 int offN = 0;
                 ItemStack off = onlineP.getInventory().getItem(40);
-                if (off != null && off.getType().name().equals(seedMat.name())) offN = off.getAmount();
-                plugin.getLogger().info("[辅助功能] " + playerName + " 纯种植刹车: 种子材质 "
-                        + seedMat.name() + " 有效耕地 " + validCells.size() + " 格但背包库存 0"
+                if (off != null && off.getType().name().equals(blockMat.name())) offN = off.getAmount();
+                plugin.getLogger().info("[辅助功能] " + playerName + " 纯种植刹车: 种下材质 "
+                        + blockMat.name() + " 有效耕地 " + validCells.size() + " 格但背包库存 0"
                         + "（副手 " + offN + " / 全背包查得 " + stock + "）");
                 return;
             }
@@ -1698,7 +1701,8 @@ public class AssistFeatures implements Listener {
             // ===== 一次性全量扣款：「扣那一组就把那一组扣完」，从数量最少的格集中扣 =====
             int deducted = 0;
             if (placedCount > 0) {
-                deducted = deductNSeeds(onlineP, seedMat, placedCount);
+                // ★ 扣款材质=blockMat（如 CARROTS 方块），和原版种地扣的保持一致
+                deducted = deductNSeeds(onlineP, blockMat, placedCount);
                 if (deducted < placedCount) {
                     plugin.getLogger().warning("[辅助功能] " + playerName
                             + " 种植扣款不足: 种了 " + placedCount + " 格但只扣到 " + deducted
@@ -1706,7 +1710,7 @@ public class AssistFeatures implements Listener {
                 }
             }
             plugin.getLogger().info("[辅助功能] " + playerName + " 纯种植: "
-                    + seedMat.name() + "（种 " + blockMat.name() + "）补种 " + placedCount
+                    + blockMat.name() + " 补种 " + placedCount
                     + " 格" + (skipped > 0 ? "，跳过 " + skipped + " 格" : "")
                     + "，已扣 " + deducted + " 个（全背包库存 " + stock + "）");
         });
