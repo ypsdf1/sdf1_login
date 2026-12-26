@@ -1511,15 +1511,16 @@ public class AssistFeatures implements Listener {
     }
 
     /**
-     * 一次扣 N 个对应作物：「扣那一组就把那一组扣完」——优先找数量最多的匹配格集中扣完，
-     * 该格不够 N 时扣到 0 再续下一格（仍按数量多→少顺序）。扣不到 N 个返回实际扣到的数量。
+     * 一次扣 N 个对应作物：「先扣最少的」——优先扣数量最少的那格，扣完再续下一格（仍按数量少→多）。
+     * 例：3 格 64 + 1 格 50，扣 50 → 先扣 50 那格（50→0），不碰 64 那格。
+     * 扣不到 N 个返回实际扣到的数量（可能 < N，甚至 0）。
      */
     private int deductNSeeds(Player p, Material mat, int n) {
         if (n <= 0) return 0;
         String matName = mat.name();
         PlayerInventory inv = p.getInventory();
 
-        // 第一遍：收集所有匹配槽位的数量，按数量多→少排序（同数量按槽位号小→大）
+        // 第一遍：收集所有匹配槽位的数量，按数量少→多排序（同数量按槽位号小→大）
         java.util.List<int[]> slots = new java.util.ArrayList<>(); // [slot, amount]
         for (int s = 0; s <= 40; s++) {
             ItemStack it = inv.getItem(s);
@@ -1527,9 +1528,9 @@ public class AssistFeatures implements Listener {
                 slots.add(new int[]{s, it.getAmount()});
             }
         }
-        slots.sort((a, b) -> b[1] != a[1] ? Integer.compare(b[1], a[1]) : Integer.compare(a[0], b[0]));
+        slots.sort((a, b) -> a[1] != b[1] ? Integer.compare(a[1], b[1]) : Integer.compare(a[0], b[0]));
 
-        // 第二遍：从最大的格开始扣，扣完才续下一格
+        // 第二遍：从最少的格开始扣，扣完才续下一格
         int remaining = n;
         int deducted = 0;
         for (int[] slot : slots) {
