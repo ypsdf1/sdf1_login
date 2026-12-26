@@ -65,6 +65,19 @@ public class AssistFeatures implements Listener {
     /** 调试：只打印一次扫描记录 */
     private boolean debugLoggedRenew = false;
 
+    // ===== 辅助功能设置内存缓存（主线程零 DB I/O） =====
+    /**
+     * 缓存 assist_settings 表全部行（键=normName，值=各列原始值）。
+     * 主线程热路径（startPotionScanner 每 0.5s 跑一次）读的是这份内存 map，
+     * 绝不碰 SQLite——WAL 写锁等待 5000ms 不会拖死主线程。
+     * 值用 String 存（统一各列类型），读取时再转型。
+     */
+    private volatile Map<String, Map<String, String>> settingCache = new ConcurrentHashMap<>();
+    /** 缓存是否已从 DB 加载过（首次 getSetting 冷启动时同步加载一次） */
+    private volatile boolean cacheLoaded = false;
+    /** 异步全量刷新计时（30s 一次，防外部改库失步） */
+    private long lastCacheRefreshTs = 0;
+
     // ===== 全局前提（配置文件.md）=====
     private volatile boolean globalElytra = false;
     private volatile boolean globalTool = false;
@@ -138,6 +151,52 @@ public class AssistFeatures implements Listener {
             }
         } catch (Exception e) {
             plugin.getLogger().warning("[辅助功能] DB初始化失败: " + e.getMessage());
+        }
+        // 启动时同步加载一次设置缓存（此时主线程刚构造，DB 锁竞争最小）
+        if (conn != null) refreshSettingCache(true);
+    }
+
+    /**
+     * 全量刷新 assist_settings 缓存（DB → 内存）。
+     * @param sync true=同步执行（启动/写后）；false=异步（周期兜底）
+     */
+    private void refreshSettingCache(boolean sync) {
+        lastCacheRefreshTs = System.currentTimeMillis();
+        if (conn == null) return;
+        Runnable task = () -> {
+            if (conn == null) return;
+            try (java.sql.Statement st = conn.createStatement();
+                 java.sql.ResultSet rs = st.executeQuery(
+                         "SELECT player_name, fall_elytra, land_restore, tool_swap, potion_renew, "
+                                 + "auto_pick_place, auto_correct_orient, auto_restock, auto_plant, "
+                                 + "auto_weapon, weapon_mode FROM assist_settings")) {
+                Map<String, Map<String, String>> fresh = new ConcurrentHashMap<>();
+                while (rs.next()) {
+                    String name = normName(rs.getString(1));
+                    Map<String, String> row = new java.util.HashMap<>();
+                    row.put("fall_elytra", rs.getString(2));
+                    row.put("land_restore", rs.getString(3));
+                    row.put("tool_swap", rs.getString(4));
+                    row.put("potion_renew", rs.getString(5));
+                    row.put("auto_pick_place", rs.getString(6));
+                    row.put("auto_correct_orient", rs.getString(7));
+                    row.put("auto_restock", rs.getString(8));
+                    row.put("auto_plant", rs.getString(9));
+                    row.put("auto_weapon", rs.getString(10));
+                    row.put("weapon_mode", rs.getString(11));
+                    fresh.put(name, row);
+                }
+                this.settingCache = fresh;
+                this.cacheLoaded = true;
+            } catch (SQLException e) {
+                // 刷新失败不清缓存（沿用旧值），避免一次锁库把已读到的设置全丢了
+                plugin.getLogger().warning("[辅助功能] 缓存刷新失败(沿用旧缓存): " + e.getMessage());
+            }
+        };
+        if (sync) {
+            task.run();
+        } else {
+            Bukkit.getScheduler().runTaskAsynchronously(plugin, task);
         }
     }
 
@@ -275,44 +334,32 @@ public class AssistFeatures implements Listener {
                 .toLowerCase(java.util.Locale.ROOT);
     }
 
+    /**
+     * 读玩家某开关列（0/1 → boolean）。
+     * ★ 缓存优先：主线程热路径（startPotionScanner 每 0.5s）只读内存 map，绝不碰 SQLite。
+     *   WAL 写锁等待 5000ms 不再拖死主线程。缓存未加载时同步加载一次（冷启动）。
+     *   行不存在 → 默认 true（全开）。
+     */
     private boolean getSetting(String playerName, String col) {
         String key = normName(playerName);
-        if (conn == null) return true;
-        try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT " + col + " FROM assist_settings WHERE player_name=?")) {
-            ps.setString(1, key);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) return rs.getInt(1) != 0;
-            }
-        } catch (SQLException e) {
-            // 列不存在（老库）→ 自动补列后重试一次
-            if (e.getMessage() != null && e.getMessage().contains("no such column")) {
-                addMissingColumn(col);
-                try (PreparedStatement ps2 = conn.prepareStatement(
-                        "SELECT " + col + " FROM assist_settings WHERE player_name=?")) {
-                    ps2.setString(1, key);
-                    try (ResultSet rs = ps2.executeQuery()) {
-                        if (rs.next()) return rs.getInt(1) != 0;
-                    }
-                } catch (SQLException ignored) {}
-                return true;
-            }
+        if (!cacheLoaded && conn != null) {
+            refreshSettingCache(true); // 冷启动同步加载一次
         }
-        return true; // 默认全开
+        Map<String, String> row = settingCache.get(key);
+        if (row == null) return true; // 无行 = 未设置 = 默认开
+        String v = row.get(col);
+        if (v == null) return true;   // 列缺失 = 默认开
+        return !v.equals("0");
     }
 
-    /** 诊断用：读某列原始 0/1 值（行/列不存在返回 "?"），用于定位“开关到底存成什么”。 */
+    /** 诊断用：读某列原始 0/1 值（行/列不存在返回 "?"），用于定位"开关到底存成什么"。 */
     private String queryRawSetting(String playerName, String col) {
         String key = normName(playerName);
-        if (conn == null) return "?";
-        try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT " + col + " FROM assist_settings WHERE player_name=?")) {
-            ps.setString(1, key);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) return String.valueOf(rs.getInt(1));
-            }
-        } catch (SQLException ignored) {}
-        return "?";
+        if (!cacheLoaded && conn != null) refreshSettingCache(true);
+        Map<String, String> row = settingCache.get(key);
+        if (row == null) return "?";
+        String v = row.get(col);
+        return v == null ? "?" : v;
     }
 
     /** 老库补列（幂等） */
@@ -351,39 +398,29 @@ public class AssistFeatures implements Listener {
         } catch (SQLException e) {
             plugin.getLogger().warning("[辅助功能] 保存开关失败 " + key + "." + col
                     + ": " + e.getMessage());
+            return;
         }
+        // 写库成功后立即同步内存缓存（主线程读的是这份，不刷会读到旧值）
+        // 行用 ConcurrentHashMap：写路径（本方法）与异步刷新线程（refreshSettingCache 原子替换）
+        // 可能并发访问同一 Map 实例，必须线程安全。
+        Map<String, String> row = settingCache.get(key);
+        if (row == null) {
+            row = new ConcurrentHashMap<>();
+            settingCache.put(key, row);
+        }
+        row.put(col, v ? "1" : "0");
+        cacheLoaded = true;
     }
 
-    /** 读取武器偏好模式：sword / axe / off。行不存在或值为空时默认 sword（开启）。 */
+    /** 读取武器偏好模式：sword / axe / off。行不存在或值为空时默认 sword（开启）。缓存优先。 */
     private String getWeaponMode(String playerName) {
         String key = normName(playerName);
-        if (conn == null) return "sword";
-        try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT weapon_mode FROM assist_settings WHERE player_name=?")) {
-            ps.setString(1, key);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    String m = rs.getString(1);
-                    // 显式写了 "off" 才返回 off；null/空 = 未设置 = 默认 sword
-                    return (m != null && !m.isBlank()) ? m : "sword";
-                }
-            }
-        } catch (SQLException e) {
-            if (e.getMessage() != null && e.getMessage().contains("no such column")) {
-                addMissingColumn("weapon_mode");
-                try (PreparedStatement ps2 = conn.prepareStatement(
-                        "SELECT weapon_mode FROM assist_settings WHERE player_name=?")) {
-                    ps2.setString(1, key);
-                    try (ResultSet rs = ps2.executeQuery()) {
-                        if (rs.next()) {
-                            String m = rs.getString(1);
-                            return (m != null && !m.isBlank()) ? m : "sword";
-                        }
-                    }
-                } catch (SQLException ignored) {}
-            }
-        }
-        return "sword"; // 查不到行 = 未设置 = 默认开启
+        if (!cacheLoaded && conn != null) refreshSettingCache(true);
+        Map<String, String> row = settingCache.get(key);
+        if (row == null) return "sword"; // 无行 = 未设置 = 默认
+        String m = row.get("weapon_mode");
+        // 显式写了 "off" 才返回 off；null/空 = 未设置 = 默认 sword
+        return (m != null && !m.isBlank()) ? m : "sword";
     }
 
     /** 保存武器偏好模式 */
@@ -409,8 +446,17 @@ public class AssistFeatures implements Listener {
             } else {
                 plugin.getLogger().warning("[辅助功能] 保存武器偏好失败 " + key
                         + ": " + e.getMessage());
+                return;
             }
         }
+        // 写库成功后立即同步内存缓存（ConcurrentHashMap 行，与异步刷新线程并发安全）
+        Map<String, String> row = settingCache.get(key);
+        if (row == null) {
+            row = new ConcurrentHashMap<>();
+            settingCache.put(key, row);
+        }
+        row.put("weapon_mode", mode);
+        cacheLoaded = true;
     }
 
     // ================= 全局配置（配置文件.md 前提开关） =================
@@ -1395,6 +1441,10 @@ public class AssistFeatures implements Listener {
     public void startPotionScanner() {
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             reloadGlobal(); // 周期轮询路径：15s 节流窗口，窗口内零磁盘 I/O，避免主线程卡顿
+            // 30s 一次异步全量刷新设置缓存（防外部改库失步，异步不卡主线程）
+            if (System.currentTimeMillis() - lastCacheRefreshTs >= 30_000L) {
+                refreshSettingCache(false);
+            }
             syncOpenGuis(); // 已打开的辅助功能 GUI 与服务端总开关同步
             // TPS 实测：游戏 tick 增量 / 墙钟增量（每次扫描都更新——20tick周期在200tps下仅100ms，
             // 若加 dm>500 门槛则永远测不到 → measuredTps 停在20 → 补buff按20tps换算缩水1/10）
