@@ -1584,15 +1584,26 @@ public class AssistFeatures implements Listener {
      */
     @EventHandler
     public void onAutoPlant(BlockPlaceEvent e) {
-        if (!(e.getPlayer() instanceof Player p)) return;
-        if (!globalAutoPlant || !getSetting(p.getName(), "auto_plant")) return;
+        if (!(e.getPlayer() instanceof Player p)) {
+            plugin.getLogger().info("[辅助功能] 自动种植刹车: 事件源不是玩家 (type=" + e.getPlayer().getClass().getSimpleName() + ")");
+            return;
+        }
+        if (!globalAutoPlant || !getSetting(p.getName(), "auto_plant")) {
+            plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植刹车: 总开关=" + globalAutoPlant
+                    + " / 个人auto_plant=" + getSetting(p.getName(), "auto_plant"));
+            return;
+        }
         Block placed = e.getBlockPlaced();
         Material placedMat = placed.getType();
         // 诊断：玩家实际手持材质（可能 ≠ 种下的方块材质，自定义材质场景）
         Material handMat = p.getInventory().getItemInMainHand().getType();
         if (!CROP_BLOCKS.contains(placedMat)) {
             // 种下的不是作物方块，但若手持是可种植作物（自定义材质），仍允许触发
-            if (!CROP_BLOCKS.contains(handMat)) return;
+            if (!CROP_BLOCKS.contains(handMat)) {
+                plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植刹车: 种下方块="
+                        + placedMat.name() + " 手持=" + handMat.name() + " 均不在CROP_BLOCKS");
+                return;
+            }
         }
 
         final org.bukkit.World w = placed.getWorld();
@@ -1604,7 +1615,10 @@ public class AssistFeatures implements Listener {
         Bukkit.getScheduler().runTask(plugin, () -> {
             // 玩家可能已离线
             Player onlineP = Bukkit.getPlayerExact(playerName);
-            if (onlineP == null || !onlineP.isOnline()) return;
+            if (onlineP == null || !onlineP.isOnline()) {
+                plugin.getLogger().info("[辅助功能] " + playerName + " 自动种植刹车: 5tick后玩家已离线 (onlineP=" + onlineP + ")");
+                return;
+            }
 
             // ===== 阶段A：收获 3×3 内成熟作物/果实（以种子位置为中心，扫 cy/cy+1/cy+2 三层）=====
             int harvested = doHarvest(onlineP, w, cx, cz, cy);
@@ -1612,18 +1626,34 @@ public class AssistFeatures implements Listener {
             // ===== 阶段B：补种 3×3 内空耕地格（以种子位置为中心，含自身）=====
             // ★ 只扫 cy（种子所在层）和 cy+1（种子上一层），不扫脚部层（避免偏层）
             java.util.List<Block> validCells = new java.util.ArrayList<>();
+            int totalScanned = 0, skippedNotAir = 0, skippedNoGround = 0;
             for (int y = cy; y <= cy + 1; y++) {
                 for (int dx = -1; dx <= 1; dx++) {
                     for (int dz = -1; dz <= 1; dz++) {
                         Block cell = w.getBlockAt(cx + dx, y, cz + dz);
+                        totalScanned++;
                         // 该格必须是 AIR（无作物/无方块）
-                        if (cell.getType() != Material.AIR) continue;
+                        if (cell.getType() != Material.AIR) {
+                            skippedNotAir++;
+                            plugin.getLogger().info("[辅助功能] 补种扫描 @" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
+                                    + " 跳过: 该格=" + cell.getType().name() + " (非AIR)");
+                            continue;
+                        }
                         // 该格下方必须是耕地/沙地（TILLABLE_GROUND）
-                        if (!TILLABLE_GROUND.contains(cell.getRelative(BlockFace.DOWN).getType())) continue;
+                        if (!TILLABLE_GROUND.contains(cell.getRelative(BlockFace.DOWN).getType())) {
+                            skippedNoGround++;
+                            plugin.getLogger().info("[辅助功能] 补种扫描 @" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
+                                    + " 跳过: 下方=" + cell.getRelative(BlockFace.DOWN).getType().name() + " (非耕地)");
+                            continue;
+                        }
                         validCells.add(cell);
                     }
                 }
             }
+            plugin.getLogger().info("[辅助功能] " + playerName + " 补种扫描汇总: 扫 " + totalScanned
+                    + " 格，有效 " + validCells.size() + " 格"
+                    + "，非AIR跳过 " + skippedNotAir + " 格，无耕地跳过 " + skippedNoGround + " 格"
+                    + "（中心 " + cx + "," + cy + "," + cz + "）");
 
             Material seedMat = onlineP.getInventory().getItemInMainHand().getType();
             Material blockMat = CROP_ITEM_TO_BLOCK.getOrDefault(seedMat, seedMat);
@@ -1695,11 +1725,23 @@ public class AssistFeatures implements Listener {
                     // 作物方块：需 Ageable 成熟判定
                     if (CROP_BLOCKS.contains(cellMat)) {
                         org.bukkit.block.data.BlockData bd = cell.getBlockData();
-                        if (!(bd instanceof org.bukkit.block.data.Ageable ageable)) continue;
-                        if (ageable.getAge() < ageable.getMaximumAge()) continue;
+                        if (!(bd instanceof org.bukkit.block.data.Ageable ageable)) {
+                            plugin.getLogger().info("[辅助功能] 收获跳过 @" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
+                                    + " " + cellMat.name() + " 不是Ageable (blockData=" + bd.getClass().getSimpleName() + ")");
+                            continue;
+                        }
+                        if (ageable.getAge() < ageable.getMaximumAge()) {
+                            plugin.getLogger().info("[辅助功能] 收获跳过 @" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
+                                    + " " + cellMat.name() + " 未成熟 (age=" + ageable.getAge() + "/" + ageable.getMaximumAge() + ")");
+                            continue;
+                        }
                     }
                     // 果实方块（MELON/PUMPKIN）：无 Ageable，直接收
-                    else if (!FRUIT_BLOCKS.contains(cellMat)) continue;
+                    else if (!FRUIT_BLOCKS.contains(cellMat)) {
+                        plugin.getLogger().info("[辅助功能] 收获跳过 @" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
+                                + " " + cellMat.name() + " 既不在CROP_BLOCKS也不在FRUIT_BLOCKS，跳过");
+                        continue;
+                    }
 
                     // 收获物品映射（WHEAT→WHEAT, COCOA→COCOA_BEANS, MELON→MELON_SLICE, PUMPKIN→PUMPKIN 等）
                     Material dropMat = CROP_BLOCK_TO_ITEM.getOrDefault(cellMat, cellMat);
