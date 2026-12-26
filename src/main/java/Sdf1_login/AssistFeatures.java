@@ -87,6 +87,7 @@ public class AssistFeatures implements Listener {
     private volatile boolean globalAutoCorrectOrient = false;
     private volatile boolean globalAutoRestock = false;
     private volatile boolean globalAutoPlant = false;
+    private volatile boolean globalAutoHarvest = false;
     private volatile boolean globalAutoWeapon = false;
 
     // ===== 进阶配置（配置文件.md 的 json 块）：药水续费按效果类型分别授权 =====
@@ -142,6 +143,7 @@ public class AssistFeatures implements Listener {
                         + " auto_correct_orient INTEGER NOT NULL DEFAULT 1,"
                         + " auto_restock INTEGER NOT NULL DEFAULT 1,"
                         + " auto_plant INTEGER NOT NULL DEFAULT 1,"
+                        + " auto_harvest INTEGER NOT NULL DEFAULT 1,"
                         + " auto_weapon INTEGER NOT NULL DEFAULT 1,"
                         + " weapon_mode TEXT NOT NULL DEFAULT 'sword')");
                 // 老库补列：显式检查每列是否存在，缺哪列补哪列（幂等 + 打日志确认）
@@ -170,7 +172,7 @@ public class AssistFeatures implements Listener {
                  java.sql.ResultSet rs = st.executeQuery(
                          "SELECT player_name, fall_elytra, land_restore, tool_swap, potion_renew, "
                                  + "auto_pick_place, auto_correct_orient, auto_restock, auto_plant, "
-                                 + "auto_weapon, weapon_mode FROM assist_settings")) {
+                                 + "auto_harvest, auto_weapon, weapon_mode FROM assist_settings")) {
                 Map<String, Map<String, String>> fresh = new ConcurrentHashMap<>();
                 while (rs.next()) {
                     String name = normName(rs.getString(1));
@@ -183,8 +185,9 @@ public class AssistFeatures implements Listener {
                     row.put("auto_correct_orient", rs.getString(7));
                     row.put("auto_restock", rs.getString(8));
                     row.put("auto_plant", rs.getString(9));
-                    row.put("auto_weapon", rs.getString(10));
-                    row.put("weapon_mode", rs.getString(11));
+                    row.put("auto_harvest", rs.getString(10));
+                    row.put("auto_weapon", rs.getString(11));
+                    row.put("weapon_mode", rs.getString(12));
                     fresh.put(name, row);
                 }
                 this.settingCache = fresh;
@@ -281,6 +284,7 @@ public class AssistFeatures implements Listener {
             {"auto_correct_orient", "INTEGER NOT NULL DEFAULT 1"},
             {"auto_restock", "INTEGER NOT NULL DEFAULT 1"},
             {"auto_plant", "INTEGER NOT NULL DEFAULT 1"},
+            {"auto_harvest", "INTEGER NOT NULL DEFAULT 1"},
             {"auto_weapon", "INTEGER NOT NULL DEFAULT 1"},
             {"weapon_mode", "TEXT NOT NULL DEFAULT 'sword'"},
         };
@@ -499,6 +503,7 @@ public class AssistFeatures implements Listener {
             globalAutoPickPlace = false;
             globalAutoRestock = false;
             globalAutoPlant = false;
+            globalAutoHarvest = false;
             globalAutoWeapon = false;
             String md = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
             // ★ 只解析第一张表（配置区域开始→结束），第二张是文档表（默认值列会污染真实配置）
@@ -533,6 +538,8 @@ public class AssistFeatures implements Listener {
             globalAutoRestock = ar != null && (ar.equals("是") || ar.equals("开") || ar.equals("true") || ar.equals("1"));
             String ap2 = kv.get("自动种植");
             globalAutoPlant = ap2 != null && (ap2.equals("是") || ap2.equals("开") || ap2.equals("true") || ap2.equals("1"));
+            String ah = kv.get("自动收获");
+            globalAutoHarvest = ah != null && (ah.equals("是") || ah.equals("开") || ah.equals("true") || ah.equals("1"));
             String aw = kv.get("自适应武器");
             globalAutoWeapon = aw != null && (aw.equals("是") || aw.equals("开") || aw.equals("true") || aw.equals("1"));
             // ★ 进阶配置 json 块（药水续费按效果类型授权）
@@ -801,6 +808,7 @@ public class AssistFeatures implements Listener {
             case "auto_pick_place": return globalAutoPickPlace;
             case "auto_restock": return globalAutoRestock;
             case "auto_plant": return globalAutoPlant;
+            case "auto_harvest": return globalAutoHarvest;
             case "auto_weapon": return globalAutoWeapon;
             default: return true;
         }
@@ -815,6 +823,7 @@ public class AssistFeatures implements Listener {
             case "auto_pick_place": return "放置自动选材";
             case "auto_restock": return "自动补货";
             case "auto_plant": return "自动种植";
+            case "auto_harvest": return "自动收获";
             case "auto_weapon": return "自适应武器";
             default: return "自动更换低耐久工具";
         }
@@ -1587,16 +1596,17 @@ public class AssistFeatures implements Listener {
      */
     /**
      * ★ 收获路径触发器：玩家左键点击作物/果实方块时，以点击格为中心 3×3 纯收获（不播种）。
-     * 与播种路径（BlockPlaceEvent 右键）互斥——收获时绝不播种，播种时绝不收获。
+     * 与播种路径（BlockPlaceEvent 右键）完全分家——左键只管收获，右键只管播种，互不干扰。
      * 5 tick 延时让原版先处理完左键交互。
+     * 开关：总开关 auto_harvest（配置文件"自动收获"）+ 个人 auto_plant（与播种共用1个个人开关）。
      */
     @EventHandler
     public void onAutoHarvest(PlayerInteractEvent e) {
         if (!(e.getPlayer() instanceof Player p)) return;
         if (e.getHand() != EquipmentSlot.HAND) return; // 只看主手
         if (e.getAction() != org.bukkit.event.block.Action.LEFT_CLICK_BLOCK) return; // 只处理左键点击方块
-        if (!globalAutoPlant || !getSetting(p.getName(), "auto_plant")) {
-            plugin.getLogger().info("[辅助功能] " + p.getName() + " 收获路径刹车: 总开关=" + globalAutoPlant
+        if (!globalAutoHarvest || !getSetting(p.getName(), "auto_plant")) {
+            plugin.getLogger().info("[辅助功能] " + p.getName() + " 收获路径刹车: 总开关=" + globalAutoHarvest
                     + " / 个人auto_plant=" + getSetting(p.getName(), "auto_plant"));
             return;
         }
@@ -1666,16 +1676,7 @@ public class AssistFeatures implements Listener {
                 return;
             }
 
-            // ===== 阶段A：收获路径（以种子位置为中心，3×3 铺开采集成熟作物/果实）=====
-            // ★ 收获/种植互斥：有成熟作物可收 → 本轮纯收获，不播种
-            java.util.Set<String> harvestedCells = doHarvest(onlineP, w, cx, cz, cy);
-            if (!harvestedCells.isEmpty()) {
-                plugin.getLogger().info("[辅助功能] " + playerName + " 收获路径完成: 收走 "
-                        + harvestedCells.size() + " 格成熟作物（收获/种植互斥，本轮不播种）");
-                return;
-            }
-
-            // ===== 阶段B：播种路径（以种子自身为中心铺开 3×3，本轮无收获才进入）=====
+            // ===== 纯播种路径（右键种地不触发收获，收获走左键 onAutoHarvest，两条路径完全分家）=====
             // ★ 只扫 cy（种子所在层）和 cy+1（种子上一层），不扫脚部层（避免偏层）
             // ★ 播种三关校验：目标格必须空白(AIR) + 下方必须是耕地 + 有库存，任一不满足跳过该格
             java.util.List<Block> validCells = new java.util.ArrayList<>();
@@ -2018,7 +2019,7 @@ public class AssistFeatures implements Listener {
             new ToggleDef(23, Material.BREAD, "§a§l自动补货",
                     "手持物品≤5时扫背包\n找同物品更多数量对调", "auto_restock"),
             new ToggleDef(25, Material.WHEAT, "§a§l自动种植/收获",
-                    "自动铺开3×3播种+收获成熟作物\n先扣最少那格集中扣", "auto_plant"),
+                    "右键种地自动补种3×3空地，左键点击作物自动收获3×3成熟作物\n先扣最少那格集中扣", "auto_plant"),
             new ToggleDef(27, Material.IRON_AXE, "§a§l自适应武器",
                     "近战攻击时按偏好自动切换武器\n左键循环(剑/斧) / 右键开关", "auto_weapon"));
 
