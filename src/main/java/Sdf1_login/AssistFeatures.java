@@ -1480,19 +1480,20 @@ public class AssistFeatures implements Listener {
             Material.WHEAT, Material.WHEAT,
             Material.BEETROOT, Material.BEETROOTS,
             Material.COCOA_BEANS, Material.COCOA,
-            Material.NETHER_WART, Material.NETHER_WART);
+            Material.NETHER_WART, Material.NETHER_WART,
+            Material.WHEAT_SEEDS, Material.WHEAT);
 
     /** 每格种植成功后立即扣 1 个对应作物（手持优先，不够扫背包） */
     /**
-     * 扣 1 个对应作物：扫背包 9-35（主背包）→ 副手 40。扣不到返回 false。
-     * ★ 热键栏 0-8 不扣——玩家放方块时原版已扣手持所在格，插件再扣就双扣白嫖。
-     * ★ 通配匹配：按材质名（如 CARROT），原版和带自定义组件的都不管，只要名字对就扣。
+     * 扣 1 个对应作物：扫全背包 0-35（含热键栏）→ 副手 40。扣不到返回 false。
+     * ★ 扫全背包（含热键 0-8）：原版放方块扣的是当前手持格（已扣 1 个），插件从全背包扣 1 个是正常补种扣减，不算双扣。
+     * ★ 通配匹配：按材质名（如 CARROT / WHEAT_SEEDS），原版和带自定义组件的都不管，只要名字对就扣。
      */
     private boolean deductOneSeed(Player p, Material mat) {
         String matName = mat.name();
         PlayerInventory inv = p.getInventory();
-        // 只扫主背包 9-35（跳过热键 0-8，原版已扣手持格）
-        for (int s = 9; s < 36; s++) {
+        // 全背包 0-35（含热键栏，原版扣的是当前手持格，其他格不受影响）
+        for (int s = 0; s < 36; s++) {
             ItemStack it = inv.getItem(s);
             if (it == null || !it.getType().name().equals(matName)) continue;
             it.setAmount(it.getAmount() - 1);
@@ -1512,12 +1513,13 @@ public class AssistFeatures implements Listener {
     }
 
     /**
-     * ★ 事件驱动：玩家种下作物（放置方块）时，以放置点为中心 3×3 补种周围空地。
-     * 两关严格先后顺序（互锁，任一不满足立即刹车）：
-     *   关卡1：3×3 内目标格「脚下是耕地/沙地 且 自身为 AIR（无作物）」→ 先收集合格格
-     *   关卡2：背包/手持同款作物库存 ≥1 → 先查库存，够才动
-     * 顺序：先过关卡1收集耕地格 → 再过关卡2查库存 → 库存够才逐格扣 1 + 种 1。
-     * 扣款在前、种植在后，杜绝"先种后扣"白嫖窗口。
+     * ★ 事件驱动 + 5tick 延时：玩家种下作物（放置方块）时，以放置点为中心 3×3 补种周围空地。
+     * 流程：
+     *   1. 原版放方块 → 扣 1 个种子（BlockPlaceEvent 同步触发）
+     *   2. 5 tick 后插件再扫一次全背包（0-35 + 副手 40），此时原版扣款已完成
+     *   3. 有库存 + 有空耕地 → 补种 1 扣 1（先种成功再扣，杜绝白丢）
+     *   4. 无库存或无空耕地 → 刹车
+     * 延时 5 tick 让原版走完结算流程，插件不会多扣。
      */
     @EventHandler
     public void onAutoPlant(BlockPlaceEvent e) {
@@ -1531,80 +1533,86 @@ public class AssistFeatures implements Listener {
             // 种下的不是作物方块，但若手持是可种植作物（自定义材质），仍允许触发
             if (!CROP_BLOCKS.contains(handMat)) return;
         }
-        org.bukkit.World w = placed.getWorld();
-        int px = placed.getX(), py = placed.getY(), pz = placed.getZ();
 
-        // ===== 关卡1：收集 3×3 内合格耕地格（脚下耕地 + 自身 AIR 无作物）=====
-        java.util.List<Block> validCells = new java.util.ArrayList<>();
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                if (dx == 0 && dz == 0) continue;
-                Block cell = w.getBlockAt(px + dx, py, pz + dz);
-                if (cell.getType() != Material.AIR) continue;
-                if (!TILLABLE_GROUND.contains(cell.getRelative(BlockFace.DOWN).getType())) continue;
-                validCells.add(cell);
-            }
-        }
-        if (validCells.isEmpty()) {
-            // 诊断：有作物可种但 3×3 里没找到合格耕地格，打印原因避免静默"瞎了"
-            Block under = w.getBlockAt(px, py - 1, pz);
-            int airCells = 0;
+        final org.bukkit.World w = placed.getWorld();
+        final int px = placed.getX(), py = placed.getY(), pz = placed.getZ();
+        final String playerName = p.getName();
+
+        // ===== 5 tick 后执行补种（让原版扣款完成）=====
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            // 玩家可能已离线
+            Player onlineP = Bukkit.getPlayerExact(playerName);
+            if (onlineP == null || !onlineP.isOnline()) return;
+
+            // ===== 关卡1：收集 3×3 内合格耕地格（脚下耕地 + 自身 AIR 无作物）=====
+            java.util.List<Block> validCells = new java.util.ArrayList<>();
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
                     if (dx == 0 && dz == 0) continue;
-                    if (w.getBlockAt(px + dx, py, pz + dz).getType() == Material.AIR) airCells++;
+                    Block cell = w.getBlockAt(px + dx, py, pz + dz);
+                    if (cell.getType() != Material.AIR) continue;
+                    if (!TILLABLE_GROUND.contains(cell.getRelative(BlockFace.DOWN).getType())) continue;
+                    validCells.add(cell);
                 }
             }
-            plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: "
-                    + placedMat.name() + " 3×3 内无合格耕地格，跳过"
-                    + "（脚下 " + under.getType().name() + " / 3×3 AIR 格 " + airCells + " / 手持 "
-                    + handMat.name() + "）");
-            return;
-        }
-
-        // ===== 关卡2：按玩家实际手持材质查库存（手持+背包+副手），≥1 才动 =====
-        // ★ 通配匹配：只认材质类型名（如 potatoes/potato），不管带自定义组件还是纯原版，
-        //   手持/背包里 getType()==seedMat 的项都算库存（getType 对带组件物品返回底层材质，组件不影响）。
-        Material seedMat = p.getInventory().getItemInMainHand().getType();
-        // ★ 物品→方块翻译：手持是作物物品（如 POTATO）时，翻译成对应作物方块（POTATOES）再种；
-        //   手持本身是作物方块（如 WHEAT 方块）则照原样种。物品直接 setType 会报 "Material must be a block!"。
-        Material blockMat = CROP_ITEM_TO_BLOCK.getOrDefault(seedMat, seedMat);
-        int stock = countSeedInInventory(p, seedMat);
-        int canPlant = Math.min(validCells.size(), stock);
-        if (canPlant <= 0) {
-            int offN = 0;
-            ItemStack off = p.getInventory().getItem(40);
-            if (off != null && off.getType().name().equals(seedMat.name())) offN = off.getAmount();
-            plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: 种子材质 "
-                    + seedMat.name() + " 有 " + validCells.size() + " 格耕地但背包库存 0，刹车"
-                    + "（副手 " + offN + " / 主背包查得 " + stock + "）");
-            return;
-        }
-
-        // ===== 逐格执行：先种 1 格成功 → 再扣 1 个（种失败不扣，杜绝"种失败仍扣走"白丢）=====
-        int placedCount = 0;
-        int skipped = 0;
-        for (int i = 0; i < canPlant; i++) {
-            Block cell = validCells.get(i);
-            // 种植前先确认该格仍是合格耕地（脚下耕地/沙地 + 自身 AIR），防止中途状态变化
-            if (cell.getType() != Material.AIR) { skipped++; continue; }
-            if (!TILLABLE_GROUND.contains(cell.getRelative(BlockFace.DOWN).getType())) { skipped++; continue; }
-            // 诊断：记录本格的种植结果原因（成功 / 异常 / 回读不一致）
-            String result = tryPlantSeedDetail(cell, blockMat);
-            if (result.equals("OK")) {
-                if (deductOneSeed(p, seedMat)) placedCount++; // 种成功才扣「物品」
-                else { skipped++; }
-            } else {
-                skipped++;
-                plugin.getLogger().info("[辅助功能] " + p.getName() + " 种植跳过 @("
-                        + cell.getX() + "," + cell.getY() + "," + cell.getZ() + ") "
-                        + blockMat.name() + ": " + result);
+            if (validCells.isEmpty()) {
+                // 诊断：有作物可种但 3×3 里没找到合格耕地格，打印原因避免静默"瞎了"
+                Block under = w.getBlockAt(px, py - 1, pz);
+                int airCells = 0;
+                for (int dx = -1; dx <= 1; dx++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        if (dx == 0 && dz == 0) continue;
+                        if (w.getBlockAt(px + dx, py, pz + dz).getType() == Material.AIR) airCells++;
+                    }
+                }
+                plugin.getLogger().info("[辅助功能] " + playerName + " 自动种植: "
+                        + placedMat.name() + " 3×3 内无合格耕地格，跳过"
+                        + "（脚下 " + under.getType().name() + " / 3×3 AIR 格 " + airCells + " / 手持 "
+                        + handMat.name() + "）");
+                return;
             }
-        }
-        plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植: "
-                + seedMat.name() + "（种 " + blockMat.name() + "）补种 " + placedCount
-                + " 格" + (skipped > 0 ? "，跳过 " + skipped + " 格" : "")
-                + "，已扣 " + placedCount + " 个（库存 " + stock + "）");
+
+            // ===== 关卡2：延时 5 tick 后按玩家实际手持材质扫全背包（含热键），≥1 才动 =====
+            // 此时原版扣款已完成，全背包（含热键）数量是扣后余量，不算双算
+            Material seedMat = onlineP.getInventory().getItemInMainHand().getType();
+            Material blockMat = CROP_ITEM_TO_BLOCK.getOrDefault(seedMat, seedMat);
+            int stock = countSeedInInventory(onlineP, seedMat);
+            int canPlant = Math.min(validCells.size(), stock);
+            if (canPlant <= 0) {
+                int offN = 0;
+                ItemStack off = onlineP.getInventory().getItem(40);
+                if (off != null && off.getType().name().equals(seedMat.name())) offN = off.getAmount();
+                plugin.getLogger().info("[辅助功能] " + playerName + " 自动种植: 种子材质 "
+                        + seedMat.name() + " 有 " + validCells.size() + " 格耕地但背包库存 0，刹车"
+                        + "（副手 " + offN + " / 全背包查得 " + stock + "）");
+                return;
+            }
+
+            // ===== 逐格执行：先种 1 格成功 → 再扣 1 个（种失败不扣，杜绝"种失败仍扣走"白丢）=====
+            int placedCount = 0;
+            int skipped = 0;
+            for (int i = 0; i < canPlant; i++) {
+                Block cell = validCells.get(i);
+                // 种植前先确认该格仍是合格耕地（脚下耕地/沙地 + 自身 AIR），防止中途状态变化
+                if (cell.getType() != Material.AIR) { skipped++; continue; }
+                if (!TILLABLE_GROUND.contains(cell.getRelative(BlockFace.DOWN).getType())) { skipped++; continue; }
+                // 诊断：记录本格的种植结果原因（成功 / 异常 / 回读不一致）
+                String result = tryPlantSeedDetail(cell, blockMat);
+                if (result.equals("OK")) {
+                    if (deductOneSeed(onlineP, seedMat)) placedCount++; // 种成功才扣「物品」
+                    else { skipped++; }
+                } else {
+                    skipped++;
+                    plugin.getLogger().info("[辅助功能] " + playerName + " 种植跳过 @("
+                            + cell.getX() + "," + cell.getY() + "," + cell.getZ() + ") "
+                            + blockMat.name() + ": " + result);
+                }
+            }
+            plugin.getLogger().info("[辅助功能] " + playerName + " 自动种植: "
+                    + seedMat.name() + "（种 " + blockMat.name() + "）补种 " + placedCount
+                    + " 格" + (skipped > 0 ? "，跳过 " + skipped + " 格" : "")
+                    + "，已扣 " + placedCount + " 个（全背包库存 " + stock + "）");
+        });
     }
 
     /** 种 1 格：BlockState.setType + update(true)（物理传播），回读校验。 */
@@ -1621,13 +1629,18 @@ public class AssistFeatures implements Listener {
         return "回读=" + actual.name() + "(期望 " + blockMat.name() + ")";
     }
 
-    /** 统计玩家「主背包 9-35 + 副手 40」中指定作物的总数量。★ 热键 0-8 不算（原版放方块会扣手持格，插件再查就双算）。通配匹配：按材质名（如 CARROT），原版和带自定义组件的都不管。 */
+    /**
+     * 统计玩家「全背包 0-35 + 副手 40」中指定作物的总数量。
+     * ★ 扫全背包（含热键 0-8）：种子类物品（如 WHEAT_SEEDS）常堆在热键栏，跳过热键会导致"全在热键"场景查得 0。
+     *   原版放方块扣的是当前手持格（已扣 1 个），插件查全背包得到的是扣后余量，不算双算。
+     * 通配匹配：按材质名（如 CARROT / WHEAT_SEEDS），原版和带自定义组件的都不管。
+     */
     private static int countSeedInInventory(Player p, Material mat) {
         String matName = mat.name();
         PlayerInventory inv = p.getInventory();
         int count = 0;
-        // 主背包 9-35（跳过热键 0-8，原版已扣手持格）
-        for (int s = 9; s < 36; s++) {
+        // 全背包 0-35（含热键栏，原版扣的是当前手持格，其他格不受影响）
+        for (int s = 0; s < 36; s++) {
             ItemStack it = inv.getItem(s);
             if (it != null && it.getType().name().equals(matName)) count += it.getAmount();
         }
