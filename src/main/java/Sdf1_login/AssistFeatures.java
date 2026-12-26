@@ -1486,13 +1486,11 @@ public class AssistFeatures implements Listener {
     /** 每格种植成功后立即扣 1 个对应作物（手持优先，不够扫背包） */
     /**
      * 扣 1 个对应作物：扫全背包 0-35（含热键栏）→ 副手 40。扣不到返回 false。
-     * ★ 扫全背包（含热键 0-8）：原版放方块扣的是当前手持格（已扣 1 个），插件从全背包扣 1 个是正常补种扣减，不算双扣。
      * ★ 通配匹配：按材质名（如 CARROT / WHEAT_SEEDS），原版和带自定义组件的都不管，只要名字对就扣。
      */
     private boolean deductOneSeed(Player p, Material mat) {
         String matName = mat.name();
         PlayerInventory inv = p.getInventory();
-        // 全背包 0-35（含热键栏，原版扣的是当前手持格，其他格不受影响）
         for (int s = 0; s < 36; s++) {
             ItemStack it = inv.getItem(s);
             if (it == null || !it.getType().name().equals(matName)) continue;
@@ -1510,6 +1508,43 @@ public class AssistFeatures implements Listener {
             return true;
         }
         return false;
+    }
+
+    /**
+     * 一次扣 N 个对应作物：「扣那一组就把那一组扣完」——优先找数量最多的匹配格集中扣完，
+     * 该格不够 N 时扣到 0 再续下一格（仍按数量多→少顺序）。扣不到 N 个返回实际扣到的数量。
+     */
+    private int deductNSeeds(Player p, Material mat, int n) {
+        if (n <= 0) return 0;
+        String matName = mat.name();
+        PlayerInventory inv = p.getInventory();
+
+        // 第一遍：收集所有匹配槽位的数量，按数量多→少排序（同数量按槽位号小→大）
+        java.util.List<int[]> slots = new java.util.ArrayList<>(); // [slot, amount]
+        for (int s = 0; s <= 40; s++) {
+            ItemStack it = inv.getItem(s);
+            if (it != null && it.getType().name().equals(matName)) {
+                slots.add(new int[]{s, it.getAmount()});
+            }
+        }
+        slots.sort((a, b) -> b[1] != a[1] ? Integer.compare(b[1], a[1]) : Integer.compare(a[0], b[0]));
+
+        // 第二遍：从最大的格开始扣，扣完才续下一格
+        int remaining = n;
+        int deducted = 0;
+        for (int[] slot : slots) {
+            if (remaining <= 0) break;
+            int s = slot[0];
+            ItemStack it = inv.getItem(s);
+            if (it == null || !it.getType().name().equals(matName)) continue;
+            int take = Math.min(it.getAmount(), remaining);
+            it.setAmount(it.getAmount() - take);
+            if (it.getAmount() <= 0) inv.setItem(s, null);
+            else inv.setItem(s, it);
+            remaining -= take;
+            deducted += take;
+        }
+        return deducted;
     }
 
     /**
@@ -1599,8 +1634,7 @@ public class AssistFeatures implements Listener {
                 // 诊断：记录本格的种植结果原因（成功 / 异常 / 回读不一致）
                 String result = tryPlantSeedDetail(cell, blockMat);
                 if (result.equals("OK")) {
-                    if (deductOneSeed(onlineP, seedMat)) placedCount++; // 种成功才扣「物品」
-                    else { skipped++; }
+                    placedCount++; // 先记下成功格数，种完再一次性扣款
                 } else {
                     skipped++;
                     plugin.getLogger().info("[辅助功能] " + playerName + " 种植跳过 @("
@@ -1608,10 +1642,21 @@ public class AssistFeatures implements Listener {
                             + blockMat.name() + ": " + result);
                 }
             }
+            // ===== 一次性全量扣款：「扣那一组就把那一组扣完」，从数量最多的格集中扣 =====
+            int deducted = 0;
+            if (placedCount > 0) {
+                deducted = deductNSeeds(onlineP, seedMat, placedCount);
+                if (deducted < placedCount) {
+                    // 极少见竞态（5 tick 内其它逻辑消耗了库存）：打 warning，不补种也不回补格
+                    plugin.getLogger().warning("[辅助功能] " + playerName
+                            + " 种植扣款不足: 种了 " + placedCount + " 格但只扣到 " + deducted
+                            + " 个（差 " + (placedCount - deducted) + " 个），疑似 5tick 内库存被消耗");
+                }
+            }
             plugin.getLogger().info("[辅助功能] " + playerName + " 自动种植: "
                     + seedMat.name() + "（种 " + blockMat.name() + "）补种 " + placedCount
                     + " 格" + (skipped > 0 ? "，跳过 " + skipped + " 格" : "")
-                    + "，已扣 " + placedCount + " 个（全背包库存 " + stock + "）");
+                    + "，已扣 " + deducted + " 个（全背包库存 " + stock + "）");
         });
     }
 
