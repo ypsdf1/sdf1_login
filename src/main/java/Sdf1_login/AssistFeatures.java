@@ -1621,17 +1621,26 @@ public class AssistFeatures implements Listener {
             }
 
             // ===== 阶段A：收获 3×3 内成熟作物/果实（以种子位置为中心，扫 cy/cy+1/cy+2 三层）=====
-            int harvested = doHarvest(onlineP, w, cx, cz, cy);
+            java.util.Set<String> harvestedCells = doHarvest(onlineP, w, cx, cz, cy);
 
             // ===== 阶段B：补种 3×3 内空耕地格（以种子位置为中心，含自身）=====
             // ★ 只扫 cy（种子所在层）和 cy+1（种子上一层），不扫脚部层（避免偏层）
+            // ★ 排除刚被收获过的格（防止收完立即种回，用户看到"成熟果实被盖成 0% 新种子"）
             java.util.List<Block> validCells = new java.util.ArrayList<>();
-            int totalScanned = 0, skippedNotAir = 0, skippedNoGround = 0;
+            int totalScanned = 0, skippedNotAir = 0, skippedNoGround = 0, skippedHarvested = 0;
             for (int y = cy; y <= cy + 1; y++) {
                 for (int dx = -1; dx <= 1; dx++) {
                     for (int dz = -1; dz <= 1; dz++) {
                         Block cell = w.getBlockAt(cx + dx, y, cz + dz);
                         totalScanned++;
+                        // ★ 排除刚被收获过的格（该格已被 doHarvest 设 AIR，但不应立即种回）
+                        String cellKey = cell.getX() + "," + cell.getY() + "," + cell.getZ();
+                        if (harvestedCells.contains(cellKey)) {
+                            skippedHarvested++;
+                            plugin.getLogger().info("[辅助功能] 补种扫描 @" + cellKey
+                                    + " 跳过: 刚被收获过 (harvestedCells)");
+                            continue;
+                        }
                         // 该格必须是 AIR（无作物/无方块）
                         if (cell.getType() != Material.AIR) {
                             skippedNotAir++;
@@ -1653,7 +1662,8 @@ public class AssistFeatures implements Listener {
             plugin.getLogger().info("[辅助功能] " + playerName + " 补种扫描汇总: 扫 " + totalScanned
                     + " 格，有效 " + validCells.size() + " 格"
                     + "，非AIR跳过 " + skippedNotAir + " 格，无耕地跳过 " + skippedNoGround + " 格"
-                    + "（中心 " + cx + "," + cy + "," + cz + "）");
+                    + "，刚收获跳过 " + skippedHarvested + " 格"
+                    + "（中心 " + cx + "," + cy + "," + cz + "，本次收获 " + harvestedCells.size() + " 格）");
 
             Material seedMat = onlineP.getInventory().getItemInMainHand().getType();
             Material blockMat = CROP_ITEM_TO_BLOCK.getOrDefault(seedMat, seedMat);
@@ -1666,7 +1676,7 @@ public class AssistFeatures implements Listener {
                 plugin.getLogger().info("[辅助功能] " + playerName + " 自动种植/收获: 种子材质 "
                         + seedMat.name() + " 有 " + validCells.size() + " 格耕地但背包库存 0，刹车"
                         + "（副手 " + offN + " / 全背包查得 " + stock + "）"
-                        + "（本次收获 " + harvested + " 格）");
+                        + "（本次收获 " + harvestedCells.size() + " 格）");
                 return;
             }
 
@@ -1702,7 +1712,7 @@ public class AssistFeatures implements Listener {
                     + seedMat.name() + "（种 " + blockMat.name() + "）补种 " + placedCount
                     + " 格" + (skipped > 0 ? "，跳过 " + skipped + " 格" : "")
                     + "，已扣 " + deducted + " 个（全背包库存 " + stock + "）"
-                    + "，收获 " + harvested + " 格成熟作物");
+                    + "，收获 " + harvestedCells.size() + " 格成熟作物");
         });
     }
 
@@ -1712,10 +1722,10 @@ public class AssistFeatures implements Listener {
      * 果实方块（MELON/PUMPKIN）无 Ageable，直接收。
      * 收成 CROP_BLOCK_TO_ITEM 映射的物品给玩家（扫背包，满则扔地上）。
      * 收完设 AIR + update(true) 物理传播。
-     * @return 实际收获格数
+     * @return 收获过的坐标集合（用于补种阶段排除，防止刚收的格立即被种回）
      */
-    private int doHarvest(Player p, org.bukkit.World w, int cx, int cz, int cy) {
-        int harvested = 0;
+    private java.util.Set<String> doHarvest(Player p, org.bukkit.World w, int cx, int cz, int cy) {
+        java.util.Set<String> harvestedCells = new java.util.HashSet<>();
         for (int y = cy; y <= cy + 2; y++) {
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
@@ -1759,11 +1769,13 @@ public class AssistFeatures implements Listener {
                     org.bukkit.block.BlockState bs = cell.getState();
                     bs.setType(Material.AIR);
                     bs.update(true);
-                    harvested++;
+                    harvestedCells.add(cell.getX() + "," + cell.getY() + "," + cell.getZ());
+                    plugin.getLogger().info("[辅助功能] 收获 @" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
+                            + " " + cellMat.name() + " → " + dropMat.name());
                 }
             }
         }
-        return harvested;
+        return harvestedCells;
     }
 
     /** 种 1 格：BlockState.setType + update(true)（物理传播），回读校验。 */
