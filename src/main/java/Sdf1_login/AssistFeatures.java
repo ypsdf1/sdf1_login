@@ -1488,14 +1488,15 @@ public class AssistFeatures implements Listener {
             Material.NETHER_WART, Material.NETHER_WART,
             Material.WHEAT_SEEDS, Material.WHEAT);
 
-    /** 成熟「作物方块」→ 该收获的「物品」映射（收成熟作物/果实时给玩家的掉落物） */
+    /** 成熟「作物方块」→ 该收获的「物品」映射（收成熟作物/果实时给玩家的掉落物，=原版收成口径） */
     private static final java.util.Map<Material, Material> CROP_BLOCK_TO_ITEM;
     static {
         java.util.HashMap<Material, Material> m = new java.util.HashMap<>();
         m.put(Material.WHEAT, Material.WHEAT);
         m.put(Material.BEETROOTS, Material.BEETROOT);
         m.put(Material.POTATOES, Material.POTATO);
-        m.put(Material.CARROTS, Material.CARROT);
+        // ★ 收成口径=原版：收 CARROTS 方块掉 CARROTS 方块（种地用），不是 CARROT 胡萝卜（吃/胡萝卜块）
+        m.put(Material.CARROTS, Material.CARROTS);
         m.put(Material.NETHER_WART, Material.NETHER_WART);
         m.put(Material.COCOA, Material.COCOA_BEANS);
         m.put(Material.MELON_STEM, Material.MELON_SLICE);
@@ -1707,18 +1708,20 @@ public class AssistFeatures implements Listener {
                     + "（中心 " + cx + "," + cy + "," + cz + "）");
 
             Material seedMat = onlineP.getInventory().getItemInMainHand().getType();
-            // ★ 种下材质=原版放方块时该格实际变成的方块（placedMat，如 CARROTS），
-            //   不是手持物品（CARROT）。库存判定和扣款都按 placedMat 口径。
+            // ★ 种下方块材质=手持物品映射（CARROT→CARROTS）；setType 用方块
             Material blockMat = CROP_ITEM_TO_BLOCK.getOrDefault(seedMat, seedMat);
-            // ★ 第3关：库存判定——查背包里有几个 blockMat（如 CARROTS 方块）
-            int stock = countSeedInInventory(onlineP, blockMat);
+            // ★ 库存判定/扣款材质=手持物品（seedMat，如 CARROT），和原版种地扣款口径一致。
+            //   原版右键种 1 格扣 1 个手持物品；插件补种 N 格扣 N 个手持物品（原版那格不在补种范围内）。
+            //   绝不扣方块（blockMat）——玩家背包堆的是种子物品，方块是种在场上不是背包。
+            int stock = countSeedInInventory(onlineP, seedMat);
             int canPlant = Math.min(validCells.size(), stock);
             if (canPlant <= 0) {
                 int offN = 0;
                 ItemStack off = onlineP.getInventory().getItem(40);
-                if (off != null && off.getType().name().equals(blockMat.name())) offN = off.getAmount();
-                plugin.getLogger().info("[辅助功能] " + playerName + " 播种路径刹车: 种下材质 "
-                        + blockMat.name() + " 有效空地 " + validCells.size() + " 格"
+                if (off != null && off.getType().name().equals(seedMat.name())) offN = off.getAmount();
+                plugin.getLogger().info("[辅助功能] " + playerName + " 播种路径刹车: 手持物品 "
+                        + seedMat.name() + "（种 " + blockMat.name() + "）有效空地 " + validCells.size()
+                        + " 格"
                         + (stock <= 0 ? "，第3关: 库存不足(全背包查得 " + stock + " 个，副手 " + offN + ")" : "，无有效空地")
                         + "，本轮不播种");
                 return;
@@ -1754,11 +1757,10 @@ public class AssistFeatures implements Listener {
                             + blockMat.name() + ": " + result);
                 }
             }
-            // ===== 一次性全量扣款：「扣那一组就把那一组扣完」，从数量最少的格集中扣 =====
+            // ===== 一次性全量扣款：材质=seedMat（手持物品，原版扣款口径），先扣最少格扣完才续下一格 =====
             int deducted = 0;
             if (placedCount > 0) {
-                // ★ 扣款材质=blockMat（如 CARROTS 方块），和原版种地扣的保持一致
-                deducted = deductNSeeds(onlineP, blockMat, placedCount);
+                deducted = deductNSeeds(onlineP, seedMat, placedCount);
                 if (deducted < placedCount) {
                     plugin.getLogger().warning("[辅助功能] " + playerName
                             + " 种植扣款不足: 种了 " + placedCount + " 格但只扣到 " + deducted
@@ -1766,9 +1768,9 @@ public class AssistFeatures implements Listener {
                 }
             }
             plugin.getLogger().info("[辅助功能] " + playerName + " 播种路径完成: "
-                    + blockMat.name() + " 补种 " + placedCount
+                    + "手持 " + seedMat.name() + "（种 " + blockMat.name() + "）补种 " + placedCount
                     + " 格" + (skipped > 0 ? "，跳过 " + skipped + " 格" : "")
-                    + "，已扣 " + deducted + " 个（全背包库存 " + stock + "）");
+                    + "，已扣 " + deducted + " 个（全背包 " + seedMat.name() + " 库存 " + stock + "）");
         });
     }
 
