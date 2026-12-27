@@ -3472,31 +3472,24 @@ async function saveLandConfig() {
     const maxFreeArea = document.getElementById('cfgMaxFreeArea')?.value || '3500';
     const maxSide = document.getElementById('cfgMaxSide')?.value || '7000';
     try {
-        await fetch('api/land_api.php?action=update_config', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-            body: 'key=create_price_per_sqm&value=' + encodeURIComponent(price) + '&secret=' + SECRET + ''
-        });
-        await fetch('api/land_api.php?action=update_config', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-            body: 'key=max_lands_per_player&value=' + encodeURIComponent(maxLands) + '&secret=' + SECRET + ''
-        });
-        await fetch('api/land_api.php?action=update_config', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-            body: 'key=refund_ratio_per_cent&value=' + encodeURIComponent(refundRatio) + '&secret=' + SECRET + ''
-        });
-        await fetch('api/land_api.php?action=update_config', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-            body: 'key=max_free_area_sqm&value=' + encodeURIComponent(maxFreeArea) + '&secret=' + SECRET + ''
-        });
-        await fetch('api/land_api.php?action=update_config', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-            body: 'key=max_land_side_blocks&value=' + encodeURIComponent(maxSide) + '&secret=' + SECRET + ''
-        });
+        const configs = [
+            { key: 'create_price_per_sqm', value: price },
+            { key: 'max_lands_per_player', value: maxLands },
+            { key: 'refund_ratio_per_cent', value: refundRatio },
+            { key: 'max_free_area_sqm', value: maxFreeArea },
+            { key: 'max_land_side_blocks', value: maxSide }
+        ];
+        for (const c of configs) {
+            const res = await fetch('api/land_api.php?action=update_config', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                body: 'key=' + encodeURIComponent(c.key) + '&value=' + encodeURIComponent(c.value) + '&secret=' + SECRET + ''
+            });
+            const data = await res.json();
+            if (!data.success) {
+                throw new Error(data.error || '保存 ' + c.key + ' 失败');
+            }
+        }
         document.querySelector('.modal-close')?.click();
         loadLands(document.getElementById('C'));
     } catch(e) {
