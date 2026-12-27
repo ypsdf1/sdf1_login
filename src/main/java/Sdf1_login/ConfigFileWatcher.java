@@ -37,12 +37,19 @@ public class ConfigFileWatcher {
     /** 启动：初始快照（不修存量文件，只记录指纹），随后周期扫描 */
     public void start() {
         snapshot();
+        // ★ 改异步（runTaskTimerAsynchronously）：递归 File.listFiles() 在生产服 Linux
+        //   SFTP/NFS 挂载上可能阻塞数秒，主线程卡 6 秒被 watchdog 抓栈。
+        //   异步后 I/O 不碰主线程；checkAll 只写本地 Map 不碰 Bukkit 对象，无线程安全问题。
         new BukkitRunnable() {
             @Override
             public void run() {
-                checkAll();
+                try {
+                    checkAll();
+                } catch (Exception e) {
+                    plugin.getLogger().warning("ﾧa[配置自修复] 扫描异常: " + e.getMessage());
+                }
             }
-        }.runTaskTimer(plugin, 100L, 100L); // 每 5 秒扫一遍（文件都很小）
+        }.runTaskTimerAsynchronously(plugin, 100L, 100L);
     }
 
     /** 递归收集所有 .json / .md（排除 bash 目录——那是 shell 授权文件，格式特殊不修） */
