@@ -6655,9 +6655,22 @@ public class WebManager {
                         }
                         case "config_change": {
                             // ★ 支持批量：items = [{"key":"a","value":"1"},{"key":"b","value":"2"}]
+                            // PHP 端 json_encode 嵌套导致 items 可能是 JSON 字符串，需二次解析
                             Object itemsObj = changeData.get("items");
+                            if (itemsObj instanceof String) {
+                                try { itemsObj = parseJson((String) itemsObj); } catch (Exception ignored) {}
+                            }
+                            // 如果 items 是数组，检查每个元素是否为 String（嵌套编码），二次解析
                             if (itemsObj instanceof List) {
-                                for (Object item : (List<?>) itemsObj) {
+                                List<Object> resolvedItems = new ArrayList<>();
+                                for (Object el : (List<?>) itemsObj) {
+                                    if (el instanceof String) {
+                                        try { resolvedItems.add(parseJson((String) el)); } catch (Exception ignored) { resolvedItems.add(el); }
+                                    } else {
+                                        resolvedItems.add(el);
+                                    }
+                                }
+                                for (Object item : resolvedItems) {
                                     if (item instanceof Map) {
                                         @SuppressWarnings("unchecked")
                                         Map<String, Object> m = (Map<String, Object>) item;
