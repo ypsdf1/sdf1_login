@@ -1123,33 +1123,65 @@ function handleUpdateConfig($db, $post) {
         return;
     }
 
-    // ★ 去除前导零：01 → 1，防止静默失败
-    if (is_numeric($value)) $value = (string)(int)$value;
+    // ★ 支持批量更新：key 为 JSON 数组 [{"key":"a","value":"1"},...]
+    $keys = [];
+    if (str_starts_with($key, '[') || str_starts_with($key, '{')) {
+        $decoded = json_decode($key, true);
+        if (is_array($decoded)) {
+            foreach ($decoded as $item) {
+                $k = $item['key'] ?? '';
+                $v = $item['value'] ?? '';
+                if ($k !== '') $keys[] = ['key' => $k, 'value' => $v];
+            }
+        }
+    }
+    if (empty($keys)) $keys = [['key' => $key, 'value' => $value]];
 
-    // ★ 面积限制/退费比例：服务端钳制，防脏值
-    if ($key === 'refund_ratio_per_cent') {
-        $value = (string)max(0, min(100, (int)$value));
-    } elseif ($key === 'max_free_area_sqm' || $key === 'max_land_side_blocks') {
-        $value = (string)max(1, (int)$value);
+    // ★ 预处理所有值
+    $prepared = [];
+    foreach ($keys as $item) {
+        $k = $item['key'];
+        $v = $item['value'];
+        // 去除前导零：01 → 1，防止静默失败
+        if (is_numeric($v)) $v = (string)(int)$v;
+        // 面积限制/退费比例：服务端钳制，防脏值
+        if ($k === 'refund_ratio_per_cent') {
+            $v = (string)max(0, min(100, (int)$v));
+        } elseif ($k === 'max_free_area_sqm' || $k === 'max_land_side_blocks') {
+            $v = (string)max(1, (int)$v);
+        }
+        $prepared[] = ['key' => $k, 'value' => $v];
     }
 
-    $stmt = $db->prepare("INSERT OR REPLACE INTO web_area_config (key, value) VALUES (:key, :val)");
-    $stmt->bindValue(':key', $key, SQLITE3_TEXT);
-    $stmt->bindValue(':val', $value, SQLITE3_TEXT);
-    $stmt->execute();
+    // ★ 一次性批量写入（单事务，减少锁库次数）
+    $db->exec('BEGIN TRANSACTION');
+    $changeRows = [];
+    foreach ($prepared as $row) {
+        $stmt = $db->prepare("INSERT OR REPLACE INTO web_area_config (key, value) VALUES (:key, :val)");
+        $stmt->bindValue(':key', $row['key'], SQLITE3_TEXT);
+        $stmt->bindValue(':val', $row['value'], SQLITE3_TEXT);
+        $stmt->execute();
+        $changeRows[] = $row;
+    }
+    $db->exec('COMMIT');
 
-    // ★ 写入变更队列，通知Java同步配置
+    // ★ 写入变更队列（单条记录，一次通知Java同步全部配置）
     try {
-        $changeStmt = $db->prepare("INSERT INTO web_admin_changes (change_type, target_id, target_name, change_data, created_at) VALUES ('config_change', 0, :key, :data, :now)");
-        $changeStmt->bindValue(':key', $key, SQLITE3_TEXT);
-        $changeStmt->bindValue(':data', json_encode(['key' => $key, 'value' => $value]), SQLITE3_TEXT);
+        $itemsJson = json_encode(array_map(fn($r) => ['key' => $r['key'], 'value' => $r['value']], $changeRows));
+        // ★ 兼容旧格式：单 key/value + items 数组
+        $changeStmt = $db->prepare("INSERT INTO web_admin_changes (change_type, target_id, target_name, change_data, created_at) VALUES ('config_change', 0, 'batch', :data, :now)");
+        $changeStmt->bindValue(':data', json_encode([
+            'key' => $prepared[0]['key'] ?? '',
+            'value' => $prepared[0]['value'] ?? '',
+            'items' => json_decode($itemsJson, true)
+        ]), SQLITE3_TEXT);
         $changeStmt->bindValue(':now', time(), SQLITE3_INTEGER);
         $changeStmt->execute();
     } catch (\Throwable $e) {
         // 非致命
     }
 
-    echo json_encode(['success' => true]);
+    echo json_encode(['success' => true, 'count' => count($prepared)]);
 }
 
 function handleDeleteLand($db, $post) {

@@ -3474,39 +3474,37 @@ async function saveLandConfig() {
     const saveBtn = event?.target;
     if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '保存中...'; }
     try {
-        const configs = [
+        const batch = JSON.stringify([
             { key: 'create_price_per_sqm', value: price },
             { key: 'max_lands_per_player', value: maxLands },
             { key: 'refund_ratio_per_cent', value: refundRatio },
             { key: 'max_free_area_sqm', value: maxFreeArea },
             { key: 'max_land_side_blocks', value: maxSide }
-        ];
-        for (const c of configs) {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 8000);
-            const res = await fetch('api/land_api.php?action=update_config', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                body: 'key=' + encodeURIComponent(c.key) + '&value=' + encodeURIComponent(c.value) + '&secret=' + encodeURIComponent(SECRET || ''),
-                signal: controller.signal
-            });
-            clearTimeout(timeoutId);
-            const text = await res.text();
-            let data;
-            try {
-                data = JSON.parse(text);
-            } catch (parseErr) {
-                throw new Error('响应不是JSON: ' + text.substring(0, 100));
-            }
-            if (!data.success) {
-                throw new Error(data.error || '保存 ' + c.key + ' 失败');
-            }
+        ]);
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 15000);
+        const res = await fetch('api/land_api.php?action=update_config', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+            body: 'key=' + encodeURIComponent(batch) + '&secret=' + encodeURIComponent(SECRET || ''),
+            signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+        const text = await res.text();
+        let data;
+        try {
+            data = JSON.parse(text);
+        } catch (parseErr) {
+            throw new Error('响应异常: ' + text.substring(0, 100));
+        }
+        if (!data.success) {
+            throw new Error(data.error || '保存失败');
         }
         document.querySelector('.modal-close')?.click();
         loadLands(document.getElementById('C'));
     } catch(e) {
         if (e.name === 'AbortError') {
-            glassAlert('保存超时（8秒），可能是服务器繁忙，请稍后重试');
+            glassAlert('保存超时（15秒），服务器繁忙，请稍后重试');
         } else {
             glassAlert('保存失败: ' + e.message);
         }
