@@ -6654,12 +6654,31 @@ public class WebManager {
                             break;
                         }
                         case "config_change": {
-                            String configKey = String.valueOf(changeData.getOrDefault("key", ""));
-                            String configValue = String.valueOf(changeData.getOrDefault("value", ""));
-                            if (!configKey.isEmpty()) {
-                                areaProtect.setAreaConfigValue(configKey, configValue);
-                                plugin.getLogger().info("[Web通信] PHP端更新全局配置: " + configKey + " = " + configValue);
+                            // ★ 支持批量：items = [{"key":"a","value":"1"},{"key":"b","value":"2"}]
+                            Object itemsObj = changeData.get("items");
+                            if (itemsObj instanceof List) {
+                                for (Object item : (List<?>) itemsObj) {
+                                    if (item instanceof Map) {
+                                        @SuppressWarnings("unchecked")
+                                        Map<String, Object> m = (Map<String, Object>) item;
+                                        String ck = String.valueOf(m.getOrDefault("key", ""));
+                                        String cv = String.valueOf(m.getOrDefault("value", ""));
+                                        if (!ck.isEmpty()) {
+                                            areaProtect.setAreaConfigValue(ck, cv);
+                                            plugin.getLogger().info("[Web通信] PHP端更新全局配置: " + ck + " = " + cv);
+                                        }
+                                    }
+                                }
                                 applied = true;
+                            } else {
+                                // 兼容旧格式：单 key/value
+                                String configKey = String.valueOf(changeData.getOrDefault("key", ""));
+                                String configValue = String.valueOf(changeData.getOrDefault("value", ""));
+                                if (!configKey.isEmpty()) {
+                                    areaProtect.setAreaConfigValue(configKey, configValue);
+                                    plugin.getLogger().info("[Web通信] PHP端更新全局配置: " + configKey + " = " + configValue);
+                                    applied = true;
+                                }
                             }
                             break;
                         }
