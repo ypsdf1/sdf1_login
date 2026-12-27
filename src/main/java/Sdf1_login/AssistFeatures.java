@@ -1596,20 +1596,12 @@ public class AssistFeatures implements Listener {
         if (!(e.getPlayer() instanceof Player p)) return;
         if (e.getHand() != EquipmentSlot.HAND) return; // 只看主手
         if (e.getAction() != org.bukkit.event.block.Action.LEFT_CLICK_BLOCK) return; // 只处理左键点击方块
-        if (!globalAutoPlant || !getSetting(p.getName(), "auto_plant")) {
-            plugin.getLogger().info("[辅助功能] " + p.getName() + " 收获路径刹车: 总开关=" + globalAutoPlant
-                    + " / 个人auto_plant=" + getSetting(p.getName(), "auto_plant"));
-            return;
-        }
+        if (!globalAutoPlant || !getSetting(p.getName(), "auto_plant")) return;
         Block clicked = e.getClickedBlock();
         if (clicked == null) return;
         Material clickedMat = clicked.getType();
         // 只处理作物方块和果实方块（不处理其它方块）
-        if (!CROP_BLOCKS.contains(clickedMat) && !FRUIT_BLOCKS.contains(clickedMat)) {
-            plugin.getLogger().info("[辅助功能] " + p.getName() + " 收获路径刹车: 点击方块="
-                    + clickedMat.name() + " 不在CROP_BLOCKS/FRUIT_BLOCKS，不触发收获");
-            return;
-        }
+        if (!CROP_BLOCKS.contains(clickedMat) && !FRUIT_BLOCKS.contains(clickedMat)) return;
 
         final org.bukkit.World w = clicked.getWorld();
         final String playerName = p.getName();
@@ -1618,12 +1610,10 @@ public class AssistFeatures implements Listener {
         // ===== 5 tick 后执行（让原版先处理完左键交互）=====
         Bukkit.getScheduler().runTask(plugin, () -> {
             Player onlineP = Bukkit.getPlayerExact(playerName);
-            if (onlineP == null || !onlineP.isOnline()) {
-                plugin.getLogger().info("[辅助功能] " + playerName + " 收获路径刹车: 5tick后玩家已离线");
-                return;
-            }
+            if (onlineP == null || !onlineP.isOnline()) return;
             // ===== 纯收获：以点击格为中心 3×3，只收成熟的，不播种 =====
             java.util.Set<String> harvested = doHarvest(onlineP, w, cx, cz, cy);
+            if (harvested.isEmpty()) return;
             plugin.getLogger().info("[辅助功能] " + playerName + " 收获路径完成(左键): 收走 "
                     + harvested.size() + " 格成熟作物 @(" + cx + "," + cy + "," + cz + ")");
         });
@@ -1631,27 +1621,12 @@ public class AssistFeatures implements Listener {
 
     @EventHandler
     public void onAutoPlant(BlockPlaceEvent e) {
-        if (!(e.getPlayer() instanceof Player p)) {
-            plugin.getLogger().info("[辅助功能] 自动种植刹车: 事件源不是玩家 (type=" + e.getPlayer().getClass().getSimpleName() + ")");
-            return;
-        }
-        if (!globalAutoPlant || !getSetting(p.getName(), "auto_plant")) {
-            plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植刹车: 总开关=" + globalAutoPlant
-                    + " / 个人auto_plant=" + getSetting(p.getName(), "auto_plant"));
-            return;
-        }
+        if (!(e.getPlayer() instanceof Player p)) return;
+        if (!globalAutoPlant || !getSetting(p.getName(), "auto_plant")) return;
         Block placed = e.getBlockPlaced();
         Material placedMat = placed.getType();
-        // 诊断：玩家实际手持材质（可能 ≠ 种下的方块材质，自定义材质场景）
         Material handMat = p.getInventory().getItemInMainHand().getType();
-        if (!CROP_BLOCKS.contains(placedMat)) {
-            // 种下的不是作物方块，但若手持是可种植作物（自定义材质），仍允许触发
-            if (!CROP_BLOCKS.contains(handMat)) {
-                plugin.getLogger().info("[辅助功能] " + p.getName() + " 自动种植刹车: 种下方块="
-                        + placedMat.name() + " 手持=" + handMat.name() + " 均不在CROP_BLOCKS");
-                return;
-            }
-        }
+        if (!CROP_BLOCKS.contains(placedMat) && !CROP_BLOCKS.contains(handMat)) return;
 
         final org.bukkit.World w = placed.getWorld();
         final String playerName = p.getName();
@@ -1662,10 +1637,7 @@ public class AssistFeatures implements Listener {
         Bukkit.getScheduler().runTask(plugin, () -> {
             // 玩家可能已离线
             Player onlineP = Bukkit.getPlayerExact(playerName);
-            if (onlineP == null || !onlineP.isOnline()) {
-                plugin.getLogger().info("[辅助功能] " + playerName + " 自动种植刹车: 5tick后玩家已离线 (onlineP=" + onlineP + ")");
-                return;
-            }
+            if (onlineP == null || !onlineP.isOnline()) return;
 
             // ===== 纯播种路径（右键种地不触发收获，收获走左键 onAutoHarvest，两条路径完全分家）=====
             // ★ 只扫 cy（种子所在层）和 cy+1（种子上一层），不扫脚部层（避免偏层）
@@ -1680,15 +1652,11 @@ public class AssistFeatures implements Listener {
                         // 第1关：目标格必须空白（无方块/无农作物），有则跳过
                         if (cell.getType() != Material.AIR) {
                             skippedNotAir++;
-                            plugin.getLogger().info("[辅助功能] 播种跳过 @" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
-                                    + " 第1关: 该格=" + cell.getType().name() + " (有作物/方块，非空白)");
                             continue;
                         }
                         // 第2关：该格下方必须是耕地/沙地（TILLABLE_GROUND）
                         if (!TILLABLE_GROUND.contains(cell.getRelative(BlockFace.DOWN).getType())) {
                             skippedNoGround++;
-                            plugin.getLogger().info("[辅助功能] 播种跳过 @" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
-                                    + " 第2关: 下方=" + cell.getRelative(BlockFace.DOWN).getType().name() + " (非耕地)");
                             continue;
                         }
                         validCells.add(cell);
@@ -1728,16 +1696,10 @@ public class AssistFeatures implements Listener {
                 // ★ 种植前再校验（防 5tick 内被其它逻辑占据）
                 if (cell.getType() != Material.AIR) {
                     skipped++;
-                    plugin.getLogger().info("[辅助功能] " + playerName + " 种植跳过 @("
-                            + cell.getX() + "," + cell.getY() + "," + cell.getZ()
-                            + ") 再校验: 该格=" + cell.getType().name() + " (已非空白)");
                     continue;
                 }
                 if (!TILLABLE_GROUND.contains(cell.getRelative(BlockFace.DOWN).getType())) {
                     skipped++;
-                    plugin.getLogger().info("[辅助功能] " + playerName + " 种植跳过 @("
-                            + cell.getX() + "," + cell.getY() + "," + cell.getZ()
-                            + ") 再校验: 下方=" + cell.getRelative(BlockFace.DOWN).getType().name() + " (已非耕地)");
                     continue;
                 }
                 String result = tryPlantSeedDetail(cell, blockMat);
@@ -1745,7 +1707,7 @@ public class AssistFeatures implements Listener {
                     placedCount++;
                 } else {
                     skipped++;
-                    plugin.getLogger().info("[辅助功能] " + playerName + " 种植跳过 @("
+                    plugin.getLogger().warning("[辅助功能] " + playerName + " 种植失败 @("
                             + cell.getX() + "," + cell.getY() + "," + cell.getZ() + ") "
                             + blockMat.name() + ": " + result);
                 }
@@ -1768,7 +1730,7 @@ public class AssistFeatures implements Listener {
     }
 
     /**
-     * 收获 3×3 范围内（以种子所在格为中心，扫 cy/cy+1/cy+2 三层）的成熟作物/果实方块。
+     * 收获 3×3 范围内（以种子所在格为中心，扫 cy/cy+1 两层）的成熟作物/果实方块。
      * 只收成熟的（Ageable.getAge() == getMaximumAge()），未成熟/种子不收。
      * 果实方块（MELON/PUMPKIN）无 Ageable，直接收。
      * 收成 CROP_BLOCK_TO_ITEM 映射的物品给玩家（扫背包，满则扔地上）。
@@ -1777,7 +1739,7 @@ public class AssistFeatures implements Listener {
      */
     private java.util.Set<String> doHarvest(Player p, org.bukkit.World w, int cx, int cz, int cy) {
         java.util.Set<String> harvestedCells = new java.util.HashSet<>();
-        for (int y = cy; y <= cy + 2; y++) {
+        for (int y = cy; y <= cy + 1; y++) {
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
                     Block cell = w.getBlockAt(cx + dx, y, cz + dz);
@@ -1786,23 +1748,11 @@ public class AssistFeatures implements Listener {
                     // 作物方块：需 Ageable 成熟判定
                     if (CROP_BLOCKS.contains(cellMat)) {
                         org.bukkit.block.data.BlockData bd = cell.getBlockData();
-                        if (!(bd instanceof org.bukkit.block.data.Ageable ageable)) {
-                            plugin.getLogger().info("[辅助功能] 收获跳过 @" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
-                                    + " " + cellMat.name() + " 不是Ageable (blockData=" + bd.getClass().getSimpleName() + ")");
-                            continue;
-                        }
-                        if (ageable.getAge() < ageable.getMaximumAge()) {
-                            plugin.getLogger().info("[辅助功能] 收获跳过 @" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
-                                    + " " + cellMat.name() + " 未成熟 (age=" + ageable.getAge() + "/" + ageable.getMaximumAge() + ")");
-                            continue;
-                        }
+                        if (!(bd instanceof org.bukkit.block.data.Ageable ageable)) continue;
+                        if (ageable.getAge() < ageable.getMaximumAge()) continue;
                     }
                     // 果实方块（MELON/PUMPKIN）：无 Ageable，直接收
-                    else if (!FRUIT_BLOCKS.contains(cellMat)) {
-                        plugin.getLogger().info("[辅助功能] 收获跳过 @" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
-                                + " " + cellMat.name() + " 既不在CROP_BLOCKS也不在FRUIT_BLOCKS，跳过");
-                        continue;
-                    }
+                    else if (!FRUIT_BLOCKS.contains(cellMat)) continue;
 
                     // 收获物品映射（WHEAT→WHEAT, COCOA→COCOA_BEANS, MELON→MELON_SLICE, PUMPKIN→PUMPKIN 等）
                     Material dropMat = CROP_BLOCK_TO_ITEM.getOrDefault(cellMat, cellMat);
@@ -1816,8 +1766,8 @@ public class AssistFeatures implements Listener {
                         for (org.bukkit.inventory.ItemStack left : results.values()) {
                             w.dropItemNaturally(cell.getLocation(), left);
                         }
-                        plugin.getLogger().info("[辅助功能] 收获刹车 @" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
-                                + " 背包没有空间了，第1关刹车，本轮剩余格不再收（多出的 " + dropMat.name() + " 扔地上）");
+                        plugin.getLogger().info("[辅助功能] " + p.getName() + " 收获刹车 @" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
+                                + " 背包没有空间了，本轮剩余格不再收（多出的 " + dropMat.name() + " 扔地上）");
                         // 刹车：跳出收获循环，已收的保留
                         return harvestedCells;
                     }
@@ -1827,8 +1777,6 @@ public class AssistFeatures implements Listener {
                     bs.setType(Material.AIR);
                     bs.update(true);
                     harvestedCells.add(cell.getX() + "," + cell.getY() + "," + cell.getZ());
-                    plugin.getLogger().info("[辅助功能] 收获 @" + cell.getX() + "," + cell.getY() + "," + cell.getZ()
-                            + " " + cellMat.name() + " → " + dropMat.name());
                 }
             }
         }
@@ -1885,13 +1833,7 @@ public class AssistFeatures implements Listener {
             return;
         }
         if (!globalAutoWeapon) return; // 服务端总开关关（配置文件.md 前提），静默
-        if (!getSetting(p.getName(), "auto_weapon")) {
-            // 个人开关关：打一次诊断再跳过，避免“开关开着却不切换”的误判静默
-            String onVal = queryRawSetting(p.getName(), "auto_weapon");
-            plugin.getLogger().info("[辅助功能] " + p.getName()
-                    + " 自适应武器: 个人开关=关 (DB auto_weapon=" + onVal + ")，跳过切换");
-            return;
-        }
+        if (!getSetting(p.getName(), "auto_weapon")) return; // 个人开关关，静默跳过
         String mode = getWeaponMode(p.getName());
         if (!mode.equals("sword") && !mode.equals("axe")) {
             // 未知模式（历史残留 off 等）→ 打印一次诊断，避免静默
