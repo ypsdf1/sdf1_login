@@ -3276,7 +3276,15 @@ function landPagerHtml(kind, total) {
 }
 function landGoPage(kind, p) {
     const cache = window._landCache || {};
-    const total = kind === 'list' ? ((cache.lands || []).length) : ((cache.shopAll || []).length);
+    let total;
+    if (kind === 'list') {
+        let lands = cache.lands || [];
+        const kw = window._landSearch || '';
+        if (kw) lands = lands.filter(l => (l.name || '').toLowerCase().includes(kw) || (l.owner || '').toLowerCase().includes(kw));
+        total = lands.length;
+    } else {
+        total = (cache.shopAll || []).length;
+    }
     const pages = landPageBox(total);
     let n = parseInt(p, 10);
     if (!(n >= 1)) n = 1;
@@ -3284,12 +3292,36 @@ function landGoPage(kind, p) {
     window._landPg[kind] = n;
     if (kind === 'list') renderLandListSec(); else renderLandShopSec();
 }
-function renderLandListSec() {
+// 领地列表搜索框
+window._landSearch = '';
+function landSearchBoxHtml() {
+    const kw = window._landSearch || '';
+    return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+        <input id="landSearchInput" type="text" value="${escAdmHtml(kw)}" placeholder="搜索领地名称/所有者..." oninput="landSearchChange(this.value)" style="flex:1;min-width:200px;padding:6px 10px;background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--fg);font-size:12px">
+        ${kw ? '<button onclick="landSearchChange(\'\')" style="padding:4px 8px;background:var(--dim);color:var(--fg);border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:11px">清除</button>' : ''}
+    </div>`;
+}
+function landSearchChange(v) {
+    window._landSearch = v.trim().toLowerCase();
+    window._landPg.list = 1;
+    // 重新渲染搜索框和表格
+    const box = document.getElementById('landListSec');
+    if (box) {
+        box.innerHTML = landSearchBoxHtml();
+        renderLandListSec(true);
+    }
+}
+function renderLandListSec(skipSearchBox) {
     const box = document.getElementById('landListSec');
     if (!box) return;
-    const lands = ((window._landCache || {}).lands) || [];
+    let lands = ((window._landCache || {}).lands) || [];
+    // 搜索过滤
+    const kw = window._landSearch || '';
+    if (kw) {
+        lands = lands.filter(l => (l.name || '').toLowerCase().includes(kw) || (l.owner || '').toLowerCase().includes(kw));
+    }
     if (lands.length === 0) {
-        box.innerHTML = '<div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:24px;text-align:center;color:var(--dim)">暂无领地数据<br><span style="font-size:11px">Java端会自动同步领地数据到此</span></div>';
+        box.innerHTML = landSearchBoxHtml() + '<div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:24px;text-align:center;color:var(--dim)">' + (kw ? '未找到匹配的领地' : '暂无领地数据<br><span style="font-size:11px">Java端会自动同步领地数据到此</span>') + '</div>';
         return;
     }
     const per = landPerPage();
@@ -3297,7 +3329,11 @@ function renderLandListSec() {
     if (window._landPg.list > pages) window._landPg.list = pages;
     if (window._landPg.list < 1) window._landPg.list = 1;
     const rows = lands.slice((window._landPg.list - 1) * per, window._landPg.list * per);
-    let html = '<div style="overflow-x:auto"><table class="table"><tr>';
+    let html = landSearchBoxHtml();
+    if (kw) {
+        html += `<div style="font-size:12px;color:var(--dim);margin-bottom:6px">搜索 "${escAdmHtml(kw)}" 共匹配 ${lands.length} 条</div>`;
+    }
+    html += '<div style="overflow-x:auto"><table class="table"><tr>';
     html += '<th>ID</th><th>名称</th><th>所有者</th><th>世界</th><th>坐标</th><th>面积</th><th>操作</th>';
     html += '</tr>';
     for (const l of rows) {

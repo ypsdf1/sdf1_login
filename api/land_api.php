@@ -1277,14 +1277,14 @@ function handleGetOwnerChangeStatus($db, $get) {
     if ($rowTime && $status === 'pending') {
         $createdAt = (int)($rowTime['created_at'] ?? 0);
         $now = time();
-        if ($now - $createdAt > 15) {
-            // 超时，自动回滚
+        if ($now - $createdAt > 120) {
+            // 超时，自动回滚（120秒：覆盖Java端Timer A每5轮~25秒+首次全量同步排队最坏情况）
             $stmtRollback = $db->prepare("UPDATE web_admin_changes SET status = 'failed', acknowledged = 1, acked_at = :now WHERE change_type = 'owner_change' AND target_name = :name AND status = 'pending'");
             $stmtRollback->bindValue(':now', $now, SQLITE3_INTEGER);
             $stmtRollback->bindValue(':name', $name, SQLITE3_TEXT);
             $stmtRollback->execute();
 
-            debugLog("handleGetOwnerChangeStatus: 改主 {$name} 超时（超过65秒未处理），已自动回滚");
+            debugLog("handleGetOwnerChangeStatus: 改主 {$name} 超时（超过120秒未处理），已自动回滚");
             echo json_encode(['success' => true, 'status' => 'failed', 'reason' => 'Java端处理超时', 'message' => '改主超时，已自动回滚']);
             return;
         }
