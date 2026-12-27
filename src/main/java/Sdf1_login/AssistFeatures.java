@@ -697,6 +697,7 @@ public class AssistFeatures implements Listener {
     @EventHandler
     public void onMove(PlayerMoveEvent e) {
         Player p = e.getPlayer();
+        reloadGlobal(false); // 事件入口：指纹比对，配置文件变了立刻刷新 volatile 字段
         String name = p.getName();
         boolean now = p.isOnGround();
         Boolean prev = wasOnGround.put(name, now);
@@ -1387,6 +1388,7 @@ public class AssistFeatures implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onConsume(org.bukkit.event.player.PlayerItemConsumeEvent e) {
         Player p = e.getPlayer();
+        reloadGlobal(false); // 事件入口：指纹比对，配置文件变了立刻刷新 volatile 字段
         Material consumed = e.getItem().getType();
         int preAmount = e.getItem().getAmount();
         // 副手食用：不动主手（否则会拿错槽位）
@@ -1441,12 +1443,13 @@ public class AssistFeatures implements Listener {
 
     public void startPotionScanner() {
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-            reloadGlobal(); // 指纹驱动：读文件算 sha256，文件没变直接跳过（零解析），变了则刷新 volatile 字段
+            // 配置热重载已改靠事件驱动（onAutoPlant/onAutoHarvest/onConsume/onToolUse/onMove 等入口
+            // 调 reloadGlobal(false) 指纹比对，文件没变零开销，变了立刻刷新 volatile 字段）
+            // scanner 只负责：DB 缓存刷新 + 药水扫描 + TPS 实测
             // 30s 一次异步全量刷新设置缓存（防外部改库失步，异步不卡主线程）
             if (System.currentTimeMillis() - lastCacheRefreshTs >= 30_000L) {
                 refreshSettingCache(false);
             }
-            syncOpenGuis(); // 已打开的辅助功能 GUI 与服务端总开关同步
             // TPS 实测：游戏 tick 增量 / 墙钟增量（每次扫描都更新——20tick周期在200tps下仅100ms，
             // 若加 dm>500 门槛则永远测不到 → measuredTps 停在20 → 补buff按20tps换算缩水1/10）
             long t = Bukkit.getCurrentTick();
