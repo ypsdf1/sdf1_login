@@ -3471,6 +3471,8 @@ async function saveLandConfig() {
     const refundRatio = document.getElementById('cfgRefundRatio')?.value || '100';
     const maxFreeArea = document.getElementById('cfgMaxFreeArea')?.value || '3500';
     const maxSide = document.getElementById('cfgMaxSide')?.value || '7000';
+    const saveBtn = event?.target;
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '保存中...'; }
     try {
         const configs = [
             { key: 'create_price_per_sqm', value: price },
@@ -3480,12 +3482,22 @@ async function saveLandConfig() {
             { key: 'max_land_side_blocks', value: maxSide }
         ];
         for (const c of configs) {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 8000);
             const res = await fetch('api/land_api.php?action=update_config', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                body: 'key=' + encodeURIComponent(c.key) + '&value=' + encodeURIComponent(c.value) + '&secret=' + SECRET + ''
+                body: 'key=' + encodeURIComponent(c.key) + '&value=' + encodeURIComponent(c.value) + '&secret=' + encodeURIComponent(SECRET || ''),
+                signal: controller.signal
             });
-            const data = await res.json();
+            clearTimeout(timeoutId);
+            const text = await res.text();
+            let data;
+            try {
+                data = JSON.parse(text);
+            } catch (parseErr) {
+                throw new Error('响应不是JSON: ' + text.substring(0, 100));
+            }
             if (!data.success) {
                 throw new Error(data.error || '保存 ' + c.key + ' 失败');
             }
@@ -3493,7 +3505,13 @@ async function saveLandConfig() {
         document.querySelector('.modal-close')?.click();
         loadLands(document.getElementById('C'));
     } catch(e) {
-        glassAlert('保存失败: ' + e.message);
+        if (e.name === 'AbortError') {
+            glassAlert('保存超时（8秒），可能是服务器繁忙，请稍后重试');
+        } else {
+            glassAlert('保存失败: ' + e.message);
+        }
+    } finally {
+        if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = '保存'; }
     }
 }
 
