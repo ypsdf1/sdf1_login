@@ -461,51 +461,34 @@ public class AssistFeatures implements Listener {
     }
 
     // ================= 全局配置（配置文件.md 前提开关） =================
-    private long cfgMtime = -1;
-    /** 周期 reloadGlobal 的节流窗口（15s）：把每 2s 一次的磁盘 I/O 降为 15s 一次，避免主线程卡顿 */
-    private long lastReloadTs;
-    private long lastReloadCfgMtime = -1;
+    /** 配置文件.md 的内容 sha256 指纹（文件变了指纹必变，比 mtime 可靠） */
+    private String cfgFingerprint = "";
 
-    /** 周期调用（1s 轮询）：15s 节流窗口，窗口内用缓存值零磁盘 I/O。 */
+    /**
+     * 哈希驱动的配置热重载：每次调用读文件算 sha256，
+     * 指纹没变 → 直接 return（零解析开销）；指纹变了 → 重新解析并覆盖 volatile 字段。
+     * 服务端改完配置文件后最坏 1 个扫描周期（1s）内生效，无需手动开关。
+     */
     public void reloadGlobal() {
         reloadGlobal(false);
     }
 
     /**
-     * force=true：立即走磁盘（GUI 开关/toggle/工具耐久等用户触发的即时刷新）。
-     *   ★ force=true 时绕过 mtime 缓存（无条件重读），确保服务端刚改完配置文件
-     *     解除禁用后立刻生效——不依赖 mtime 变化（同一秒内改 mtime 可能不变）。
-     * force=false：周期 1s 轮询路径——15s 内且 mtime 未变直接复用缓存，零磁盘 I/O，
-     *   避免每 2s 都 File.exists+mkdirs 把生产慢盘的主线程拖死。
+     * @param force true 时绕过指纹缓存强制重读（toggle/GUI 打开等用户触发路径）。
+     *             false 走指纹比对：文件没变直接 return，零解析。
      */
     public void reloadGlobal(boolean force) {
-        long now = System.currentTimeMillis();
-        if (!force && now - lastReloadTs < 15_000L && lastReloadCfgMtime >= 0) {
-            return; // 15s 节流窗口内：复用缓存（窗口内改配置文件最坏 15s 后生效，可接受）
-        }
-        lastReloadTs = now;
-        // 热重载：文件 mtime 变化才重读（force=true 时绕过 mtime 检查，无条件重读）
         try {
             File f = new File(dbDir(), "配置文件.md");
             if (!f.exists()) {
                 try { plugin.saveResource("辅助功能/配置文件.md", true); } catch (Exception ignored) {}
             }
             if (!f.exists()) return;
-            long mt = f.lastModified();
-            if (!force && mt == cfgMtime) {
-                lastReloadCfgMtime = cfgMtime;
-                return;
-            }
-            cfgMtime = mt;
-            lastReloadCfgMtime = mt;
-            globalElytra = false;
-            globalTool = false;
-            globalPotion = false;
-            globalAutoPickPlace = false;
-            globalAutoRestock = false;
-            globalAutoPlant = false;
-            globalAutoWeapon = false;
-            String md = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+            byte[] bytes = Files.readAllBytes(f.toPath());
+            String fp = sha256(bytes);
+            if (!force && fp.equals(cfgFingerprint)) return; // 文件没变，跳过解析
+            cfgFingerprint = fp;
+            String md = new String(bytes, StandardCharsets.UTF_8);
             // ★ 只解析第一张表（配置区域开始→结束），第二张是文档表（默认值列会污染真实配置）
             java.util.Map<String, String> kv = new java.util.LinkedHashMap<>();
             boolean inConfig = false;
@@ -544,6 +527,18 @@ public class AssistFeatures implements Listener {
             parsePotionAdvanced(md);
         } catch (Exception e) {
             plugin.getLogger().warning("[辅助功能] 配置文件读取失败: " + e.getMessage());
+        }
+    }
+
+    /** 文件内容 sha256（小文件 < 10KB，1s 一次开销可忽略） */
+    private static String sha256(byte[] bytes) {
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : h) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(bytes.hashCode());
         }
     }
 
@@ -1446,7 +1441,7 @@ public class AssistFeatures implements Listener {
 
     public void startPotionScanner() {
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-            reloadGlobal(); // 周期轮询路径：15s 节流窗口，窗口内零磁盘 I/O，避免主线程卡顿
+            reloadGlobal(); // 指纹驱动：读文件算 sha256，文件没变直接跳过（零解析），变了则刷新 volatile 字段
             // 30s 一次异步全量刷新设置缓存（防外部改库失步，异步不卡主线程）
             if (System.currentTimeMillis() - lastCacheRefreshTs >= 30_000L) {
                 refreshSettingCache(false);
@@ -1601,6 +1596,7 @@ public class AssistFeatures implements Listener {
         if (!(e.getPlayer() instanceof Player p)) return;
         if (e.getHand() != EquipmentSlot.HAND) return; // 只看主手
         if (e.getAction() != org.bukkit.event.block.Action.LEFT_CLICK_BLOCK) return; // 只处理左键点击方块
+        reloadGlobal(true); // 事件入口强制刷配置：服务端刚改完配置文件立刻生效
         if (!globalAutoPlant || !getSetting(p.getName(), "auto_plant")) return;
         Block clicked = e.getClickedBlock();
         if (clicked == null) return;
@@ -1627,6 +1623,7 @@ public class AssistFeatures implements Listener {
     @EventHandler
     public void onAutoPlant(BlockPlaceEvent e) {
         if (!(e.getPlayer() instanceof Player p)) return;
+        reloadGlobal(true); // 事件入口强制刷配置：服务端刚改完配置文件立刻生效
         if (!globalAutoPlant || !getSetting(p.getName(), "auto_plant")) return;
         Block placed = e.getBlockPlaced();
         Material placedMat = placed.getType();
@@ -1977,11 +1974,17 @@ public class AssistFeatures implements Listener {
      * 已打开的 GUI 与服务端总开关同步（1s 轮询里调用）：
      * 总开关被关掉后，槽位立即变为禁用样式，并提示玩家一次；
      * 总开关被重新开启后，槽位立即恢复可用样式，并提示玩家一次。
-     * ★ 每次调用前 reloadGlobal(false)（15s 节流窗口），
-     *   确保服务端改完配置文件后最坏 15s 内 GUI 自动同步。
+     * ★ 有玩家打开 GUI 时 reloadGlobal(true)（绕过指纹缓存强制重读），
+     *   确保服务端改完配置文件解除禁用后 GUI 立刻同步；
+     *   没有玩家开 GUI 时走 reloadGlobal(false)（指纹没变直接跳过，零解析）。
      */
     public void syncOpenGuis() {
-        reloadGlobal(false); // 15s 节流，窗口内零 I/O
+        // 先检查是否有玩家打开辅助 GUI，有则强制刷配置
+        boolean anyOpen = false;
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            if (TITLE.equals(p.getOpenInventory().getTitle())) { anyOpen = true; break; }
+        }
+        reloadGlobal(anyOpen); // 有 GUI 开着 → force=true 绕过指纹；没有 → force=false 走指纹比对
         for (Player p : Bukkit.getOnlinePlayers()) {
             org.bukkit.inventory.InventoryView view = p.getOpenInventory();
             if (!TITLE.equals(view.getTitle())) continue;
