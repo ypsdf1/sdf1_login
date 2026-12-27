@@ -473,6 +473,8 @@ public class AssistFeatures implements Listener {
 
     /**
      * force=true：立即走磁盘（GUI 开关/toggle/工具耐久等用户触发的即时刷新）。
+     *   ★ force=true 时绕过 mtime 缓存（无条件重读），确保服务端刚改完配置文件
+     *     解除禁用后立刻生效——不依赖 mtime 变化（同一秒内改 mtime 可能不变）。
      * force=false：周期 1s 轮询路径——15s 内且 mtime 未变直接复用缓存，零磁盘 I/O，
      *   避免每 2s 都 File.exists+mkdirs 把生产慢盘的主线程拖死。
      */
@@ -482,7 +484,7 @@ public class AssistFeatures implements Listener {
             return; // 15s 节流窗口内：复用缓存（窗口内改配置文件最坏 15s 后生效，可接受）
         }
         lastReloadTs = now;
-        // 热重载：文件 mtime 变化才重读
+        // 热重载：文件 mtime 变化才重读（force=true 时绕过 mtime 检查，无条件重读）
         try {
             File f = new File(dbDir(), "配置文件.md");
             if (!f.exists()) {
@@ -490,7 +492,10 @@ public class AssistFeatures implements Listener {
             }
             if (!f.exists()) return;
             long mt = f.lastModified();
-            if (mt == cfgMtime) { lastReloadCfgMtime = cfgMtime; return; }
+            if (!force && mt == cfgMtime) {
+                lastReloadCfgMtime = cfgMtime;
+                return;
+            }
             cfgMtime = mt;
             lastReloadCfgMtime = mt;
             globalElytra = false;
@@ -1970,19 +1975,26 @@ public class AssistFeatures implements Listener {
 
     /**
      * 已打开的 GUI 与服务端总开关同步（1s 轮询里调用）：
-     * 总开关被关掉后，槽位立即变为禁用样式，并提示玩家一次。
+     * 总开关被关掉后，槽位立即变为禁用样式，并提示玩家一次；
+     * 总开关被重新开启后，槽位立即恢复可用样式，并提示玩家一次。
+     * ★ 每次调用前 reloadGlobal(false)（15s 节流窗口），
+     *   确保服务端改完配置文件后最坏 15s 内 GUI 自动同步。
      */
     public void syncOpenGuis() {
+        reloadGlobal(false); // 15s 节流，窗口内零 I/O
         for (Player p : Bukkit.getOnlinePlayers()) {
             org.bukkit.inventory.InventoryView view = p.getOpenInventory();
             if (!TITLE.equals(view.getTitle())) continue;
             Inventory top = view.getTopInventory();
             for (ToggleDef t : TOGGLES) {
+                boolean wasDisabled = !globalOf(t.col());
                 ItemStack want = mkToggle(p, t);
                 ItemStack cur = top.getItem(t.slot());
                 if (cur != null && cur.equals(want)) continue;
                 top.setItem(t.slot(), want);
-                if (!globalOf(t.col())) {
+                if (wasDisabled && globalOf(t.col())) {
+                    p.sendMessage("§a[辅助功能] " + labelOf(t.col()) + " 已被服务端重新启用");
+                } else if (!globalOf(t.col())) {
                     p.sendMessage("§c[辅助功能] " + labelOf(t.col()) + " 已被服务端禁用");
                 }
             }
