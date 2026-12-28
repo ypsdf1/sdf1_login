@@ -339,7 +339,8 @@
         "2. 注册网络环境必须纯净(平台不接受VPN)"
       ]
     },
-    "flyrouter": "https://api.flyrouter.ai/v1"
+    "flyrouter": "https://api.flyrouter.ai/v1",
+    "dl.new": "https://api.dl.new/v1"
   },
   "芯片厂商": {
     "nvidia": "https://integrate.api.nvidia.com/v1",
