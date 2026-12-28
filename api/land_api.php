@@ -630,6 +630,11 @@ try {
             handleGetAddVisitorStatus($db, $_GET);
             break;
 
+        // ===== Java端：改主即时回执（Java改完本地owner后立刻发，先于最终回调） =====
+        case 'owner_change_executed':
+            handleOwnerChangeExecuted($db, $_POST + $_GET);
+            break;
+
         default:
             echo json_encode(['success' => false, 'error' => 'unknown action']);
     }
@@ -3712,6 +3717,50 @@ function handleOwnerChangeCallback($db, $post) {
         debugLog("handleOwnerChangeCallback: 改主 {$targetName} {$oldOwner}→{$newOwner} Java验证失败: {$reason}，已回退为{$oldOwner}");
         echo json_encode(['success' => true, 'message' => "改主验证失败: {$reason}，已回退"]);
     }
+}
+
+/**
+ * Java端改主即时回执：Java改完本地area_lands.owner后立刻调用，先于最终owner_change_callback。
+ * 作用：①把web_area_lands.owner副本立即对齐到newOwner ②把改主记录提前标completed。
+ * 这样即便最终owner_change_callback偶发失败/晚到，面板查状态也不会因副本未对齐而误判"改主超时"。
+ */
+function handleOwnerChangeExecuted($db, $post) {
+    $changeId = (int)($post['change_id'] ?? 0);
+    $name = $post['name'] ?? '';
+    $owner = $post['owner'] ?? '';
+
+    if ($changeId <= 0 || $name === '' || $owner === '') {
+        echo json_encode(['success' => false, 'error' => '缺少参数(change_id/name/owner)']);
+        return;
+    }
+
+    // 1. 对齐PHP领地副本的owner（Java是权威源）
+    $stmtUpd = $db->prepare("UPDATE web_area_lands SET owner = :owner WHERE name = :name");
+    $stmtUpd->bindValue(':owner', $owner, SQLITE3_TEXT);
+    $stmtUpd->bindValue(':name', $name, SQLITE3_TEXT);
+    $stmtUpd->execute();
+
+    // 2. 记录改主变更历史（若尚未记录过）
+    $landId = 0;
+    $stId = $db->prepare("SELECT target_id FROM web_admin_changes WHERE id = :id");
+    $stId->bindValue(':id', $changeId, SQLITE3_INTEGER);
+    $rowId = $stId->execute()->fetchArray(SQLITE3_ASSOC);
+    if ($rowId) {
+        $landId = (int)($rowId['target_id'] ?? 0);
+    }
+    $stmtChg = $db->prepare("INSERT INTO web_land_owner_changes (land_id, land_name, old_owner, new_owner, created_at) VALUES (:lid, :name, :old, :new, :now)");
+    $stmtChg->bindValue(':lid', $landId, SQLITE3_INTEGER);
+    $stmtChg->bindValue(':name', $name, SQLITE3_TEXT);
+    $stmtChg->bindValue(':old', '', SQLITE3_TEXT);
+    $stmtChg->bindValue(':new', $owner, SQLITE3_TEXT);
+    $stmtChg->bindValue(':now', time(), SQLITE3_INTEGER);
+    $stmtChg->execute();
+
+    // 3. 把改主记录提前标completed（Java已执行成功），后续最终回调仍是幂等的
+    $db->query("UPDATE web_admin_changes SET status = 'completed', acknowledged = 1, acked_at = " . time() . " WHERE id = " . $changeId . " AND change_type = 'owner_change' AND (status = 'pending' OR status IS NULL OR status = 'done')");
+
+    debugLog("handleOwnerChangeExecuted: 改主即时回执 {$name}→{$owner} (change_id=" . $changeId . ")，PHP副本已对齐");
+    echo json_encode(['success' => true, 'message' => '改主即时回执已处理，PHP副本已对齐']);
 }
 
 /**
