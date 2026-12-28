@@ -2534,7 +2534,10 @@ async function loadTicketList(el) {
         const f = ticketAdminState.filter;
 
         let html = `<div class="card"><h2>📋 工单管理</h2>
-            <div style="margin-bottom:10px"><button class="btn btn-primary" style="padding:5px 14px;font-size:12px" onclick="adminCreateTicketUI()">➕ 新建工单</button></div>
+            <div style="margin-bottom:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <button class="btn btn-primary" style="padding:5px 14px;font-size:12px" onclick="adminCreateTicketUI()">➕ 新建工单</button>
+                <button class="btn" style="padding:5px 14px;font-size:12px;color:var(--accent)" onclick="ghPushBacklogTickets(this)" id="ghPushBacklogBtn">📤 补推历史工单到 GitHub</button>
+            </div>
             <div class="tabs">
                 <div class="tab ${f==='all'?'active':''}" onclick="ticketAdminState.filter='all';loadTicketList(document.getElementById('C'))">全部 (${stats.all})</div>
                 <div class="tab ${f==='submitted'?'active':''}" onclick="ticketAdminState.filter='submitted';loadTicketList(document.getElementById('C'))">⏳ 已提交 (${stats.submitted||0})</div>
@@ -2636,7 +2639,10 @@ async function viewAdminTicket(id) {
             </div>`;
         }
 
-        html += `<div style="margin-top:12px"><button class="btn" style="padding:5px 14px;font-size:12px" onclick="stopAdminTicketPoll();loadTicketList(document.getElementById('C'))">← 返回列表</button></div></div>`;
+        html += `<div style="margin-top:12px;display:flex;gap:8px;align-items:center">
+                <button class="btn" style="padding:5px 14px;font-size:12px" onclick="stopAdminTicketPoll();loadTicketList(document.getElementById('C'))">← 返回列表</button>
+                <button class="btn" style="padding:5px 14px;font-size:12px;color:var(--accent)" onclick="ghPushBacklogTickets(this)" id="admGhPushBtn">📤 补推历史工单到 GitHub</button>
+            </div></div>`;
         c.innerHTML = html;
         // ★ 三端互通：后台工单详情也启动 3s 轮询，用户端/GitHub 回推的回复即时展示（无需刷新）
         startAdminTicketPoll(t.id);
@@ -2766,6 +2772,29 @@ function gotoGhOAuthAdmin() {
     const curToken = new URLSearchParams(location.search).get('token') || '';
     const q = 'api/gh_oauth.php?admin=1' + (curToken ? '&secrelay=' + encodeURIComponent(curToken) : '');
     window.open(q, '_blank');   // 新标签授权，不离开后台
+}
+// ★ 12-28：补推历史工单到 GitHub（把 gh_issue_number 为空且未关闭的工单逐条同步）
+async function ghPushBacklogTickets(btn) {
+    if (!confirm('将把所有未同步到 GitHub 的历史工单补推。继续？')) return;
+    btn.disabled = true;
+    const oldText = btn.textContent;
+    btn.textContent = '补推中...';
+    try {
+        const url = new URL('api/ticket.php', location.href);
+        url.searchParams.set('action', 'gh_push_backlog');
+        const res = await fetch(url, { credentials: 'same-origin' });
+        const data = await res.json();
+        if (data.success) {
+            alert(data.message || '补推完成');
+        } else {
+            alert('补推失败: ' + (data.message || data.error || '未知错误'));
+        }
+    } catch (e) {
+        alert('补推请求失败: ' + e.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = oldText;
+    }
 }
 // ★ 15m44z：检测后台 GitHub 同步「当前状态」，更新 admGhHint 文本：
 //   用哪个 GitHub 账号（管理员 token）/ 用哪个机器人（caoyuan-server）/ 隐藏（内置工单不走 GitHub issue）
