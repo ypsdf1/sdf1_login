@@ -1307,13 +1307,37 @@ function handleGetOwnerChangeStatus($db, $get) {
         $createdAt = (int)($row['created_at'] ?? 0);
         $now = time();
         if ($now - $createdAt > 120) {
-            // 超时，自动回滚（120秒：覆盖Java端Timer A每5轮~25秒+首次全量同步排队最坏情况）
+            // ★ 超时判定前先确认 Java 是否其实已执行成功：
+            //   若 web_area_lands.owner 已等于 new_owner，说明 Java 本地已改、只是回调没到，
+            //   此时绝不能误标 failed（会导致后续 Java 权威回调被闸门挡掉、两端永久不一致）。
+            //   直接标 completed（副本已对齐），等待 Java 补发 owner_change_callback 做最终确认。
+            $curOwner = '';
+            $stCur = $db->prepare("SELECT owner FROM web_area_lands WHERE name = :name");
+            $stCur->bindValue(':name', $name, SQLITE3_TEXT);
+            $rsCur = $stCur->execute();
+            $rowCur = $rsCur->fetchArray(SQLITE3_ASSOC);
+            if ($rowCur) {
+                $curOwner = (string)($rowCur['owner'] ?? '');
+            }
+            $javaExecuted = ($newOwner !== '' && $curOwner !== '' && $newOwner === $curOwner);
+
+            if ($javaExecuted) {
+                $stmtCmp = $db->prepare("UPDATE web_admin_changes SET status = 'completed', acknowledged = 1, acked_at = :now WHERE change_type = 'owner_change' AND target_name = :name AND status = 'pending'");
+                $stmtCmp->bindValue(':now', $now, SQLITE3_INTEGER);
+                $stmtCmp->bindValue(':name', $name, SQLITE3_TEXT);
+                $stmtCmp->execute();
+                debugLog("handleGetOwnerChangeStatus: 改主 {$name} 超时但 PHP 副本 owner 已是 {$newOwner}（Java 已执行），标记 completed，等 Java 回调最终确认");
+                echo json_encode(['success' => true, 'status' => 'completed', 'change_id' => $changeId, 'old_owner' => $oldOwner, 'new_owner' => $newOwner, 'message' => '改主成功（Java 已执行，等待最终回调）']);
+                return;
+            }
+
+            // 副本仍是旧 owner → Java 确实没执行 → 回滚 failed
             $stmtRollback = $db->prepare("UPDATE web_admin_changes SET status = 'failed', acknowledged = 1, acked_at = :now WHERE change_type = 'owner_change' AND target_name = :name AND status = 'pending'");
             $stmtRollback->bindValue(':now', $now, SQLITE3_INTEGER);
             $stmtRollback->bindValue(':name', $name, SQLITE3_TEXT);
             $stmtRollback->execute();
 
-            debugLog("handleGetOwnerChangeStatus: 改主 {$name} 超时（超过120秒未处理），已自动回滚");
+            debugLog("handleGetOwnerChangeStatus: 改主 {$name} 超时（超过120秒未处理且 PHP 副本 owner={$curOwner} 未变），已自动回滚");
             echo json_encode(['success' => true, 'status' => 'failed', 'reason' => 'Java端处理超时', 'message' => '改主超时，已自动回滚']);
             return;
         }
@@ -3637,12 +3661,12 @@ function handleOwnerChangeCallback($db, $post) {
     }
 
     // 查找owner_change记录
-    // ★ 失败回调（撤回）：记录可能已是 completed（管理员改主已成功生效），必须允许回滚
-    if ($success) {
-        $stmt = $db->prepare("SELECT * FROM web_admin_changes WHERE id = :id AND change_type = 'owner_change' AND (status = 'pending' OR status IS NULL OR status = 'done')");
-    } else {
-        $stmt = $db->prepare("SELECT * FROM web_admin_changes WHERE id = :id AND change_type = 'owner_change' AND (status = 'pending' OR status IS NULL OR status = 'done' OR status = 'completed')");
-    }
+    // ★ 放宽状态闸门：owner_change 的 Java 回调是权威纠正源。
+    //   面板可能在 Java 回调到达前触发 120s 超时回滚把记录改成 failed，
+    //   若 WHERE 只认 pending/done，Java 后续 success=1 的权威回调会被挡掉，
+    //   导致 web_area_lands.owner 永不更新（游戏已改、面板显示旧/超时）。
+    //   故 pending/done/completed/failed 全放行，按 success 决定最终 owner 与状态。
+    $stmt = $db->prepare("SELECT * FROM web_admin_changes WHERE id = :id AND change_type = 'owner_change'");
     $stmt->bindValue(':id', $changeId, SQLITE3_INTEGER);
     $rs = $stmt->execute();
     $row = $rs->fetchArray(SQLITE3_ASSOC);
