@@ -1286,7 +1286,7 @@ function handleGetOwnerChangeStatus($db, $get) {
         return;
     }
 
-    $stmt = $db->prepare("SELECT status, change_data FROM web_admin_changes WHERE change_type = 'owner_change' AND target_name = :name ORDER BY id DESC LIMIT 1");
+    $stmt = $db->prepare("SELECT id, status, change_data, created_at FROM web_admin_changes WHERE change_type = 'owner_change' AND target_name = :name ORDER BY id DESC LIMIT 1");
     $stmt->bindValue(':name', $name, SQLITE3_TEXT);
     $rs = $stmt->execute();
     $row = $rs->fetchArray(SQLITE3_ASSOC);
@@ -1296,18 +1296,15 @@ function handleGetOwnerChangeStatus($db, $get) {
         return;
     }
 
+    $changeId = (int)($row['id'] ?? 0);
     $status = $row['status'] ?? 'pending';
     $changeData = json_decode($row['change_data'] ?? '{}', true);
     $newOwner = $changeData['new_owner'] ?? '';
+    $oldOwner = $changeData['old_owner'] ?? '';
 
-    // 检查是否超时（1.05分钟 = 65秒）
-    $stmtTime = $db->prepare("SELECT created_at FROM web_admin_changes WHERE change_type = 'owner_change' AND target_name = :name ORDER BY id DESC LIMIT 1");
-    $stmtTime->bindValue(':name', $name, SQLITE3_TEXT);
-    $rsTime = $stmtTime->execute();
-    $rowTime = $rsTime->fetchArray(SQLITE3_ASSOC);
-
-    if ($rowTime && $status === 'pending') {
-        $createdAt = (int)($rowTime['created_at'] ?? 0);
+    // 检查是否超时（120秒）
+    if ($status === 'pending') {
+        $createdAt = (int)($row['created_at'] ?? 0);
         $now = time();
         if ($now - $createdAt > 120) {
             // 超时，自动回滚（120秒：覆盖Java端Timer A每5轮~25秒+首次全量同步排队最坏情况）
@@ -1323,11 +1320,11 @@ function handleGetOwnerChangeStatus($db, $get) {
     }
 
     if ($status === 'completed') {
-        echo json_encode(['success' => true, 'status' => 'completed', 'new_owner' => $newOwner, 'message' => '改主成功']);
+        echo json_encode(['success' => true, 'status' => 'completed', 'change_id' => $changeId, 'old_owner' => $oldOwner, 'new_owner' => $newOwner, 'message' => '改主成功']);
     } elseif ($status === 'failed') {
-        echo json_encode(['success' => true, 'status' => 'failed', 'message' => '改主失败']);
+        echo json_encode(['success' => true, 'status' => 'failed', 'change_id' => $changeId, 'old_owner' => $oldOwner, 'new_owner' => $newOwner, 'message' => '改主失败']);
     } else {
-        echo json_encode(['success' => true, 'status' => 'pending', 'message' => '等待Java端验证']);
+        echo json_encode(['success' => true, 'status' => 'pending', 'change_id' => $changeId, 'old_owner' => $oldOwner, 'new_owner' => $newOwner, 'message' => '等待Java端验证']);
     }
 }
 
@@ -3639,8 +3636,13 @@ function handleOwnerChangeCallback($db, $post) {
         return;
     }
 
-    // 查找pending的owner_change记录
-    $stmt = $db->prepare("SELECT * FROM web_admin_changes WHERE id = :id AND change_type = 'owner_change' AND (status = 'pending' OR status IS NULL OR status = 'done')");
+    // 查找owner_change记录
+    // ★ 失败回调（撤回）：记录可能已是 completed（管理员改主已成功生效），必须允许回滚
+    if ($success) {
+        $stmt = $db->prepare("SELECT * FROM web_admin_changes WHERE id = :id AND change_type = 'owner_change' AND (status = 'pending' OR status IS NULL OR status = 'done')");
+    } else {
+        $stmt = $db->prepare("SELECT * FROM web_admin_changes WHERE id = :id AND change_type = 'owner_change' AND (status = 'pending' OR status IS NULL OR status = 'done' OR status = 'completed')");
+    }
     $stmt->bindValue(':id', $changeId, SQLITE3_INTEGER);
     $rs = $stmt->execute();
     $row = $rs->fetchArray(SQLITE3_ASSOC);
