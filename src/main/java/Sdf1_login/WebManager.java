@@ -6537,8 +6537,21 @@ public class WebManager {
                                 // 3. 执行改主
                                 areaProtect.setLandOwnerFromWeb(landName, newOwner);
                                 plugin.getLogger().info("[Web通信] PHP端领地所有者变更: " + landName + " → " + newOwner);
-                                // 3. 回调PHP更新本地副本
+                                // ★ 3a. 即时回执：让PHP副本owner立刻对齐、记录提前标completed
+                                //   （最终owner_change_callback可能偶发失败/晚到，此回执保证副本不再滞留旧值）
+                                if (id > 0) {
+                                    notifyOwnerChangeExecutedToPHP(id, landName, newOwner);
+                                }
+                                // 3b. 回调PHP更新本地副本（最终确认）
                                 callbackOwnerChangeToPHP(id, true, "");
+                                // 3c. 通知新主人（此前只通知旧主人，新领地主收不到转让提示）
+                                org.bukkit.entity.Player newOwnerPlayer = Bukkit.getPlayerExact(newOwner);
+                                if (newOwnerPlayer != null && newOwnerPlayer.isOnline()) {
+                                    net.kyori.adventure.text.Component msgNew = net.kyori.adventure.text.Component.empty()
+                                        .append(net.kyori.adventure.text.Component.text("§a§l[系统] §f§l你已成为领地 §e" + landName + " §f§l的新主人"));
+                                    newOwnerPlayer.sendMessage(msgNew);
+                                    plugin.getLogger().info("[Web通信] 已通知新主人 " + newOwner + " 接收领地 " + landName);
+                                }
                                 // 4. 通知原主人（带撤回超链接）
                                 String oldOwner = String.valueOf(changeData.getOrDefault("old_owner", ""));
                                 if (!oldOwner.isEmpty()) {
@@ -7090,6 +7103,31 @@ public class WebManager {
             }
         } catch (Exception e) {
             plugin.getLogger().warning("[Web通信] 回调PHP改主结果异常: " + e.getMessage());
+        }
+    }
+
+    /**
+     * ★ 改主即时回执（在 Java 改完本地 owner 后立即调用，先于最终 owner_change_callback）
+     * 目的：让 PHP 的 web_area_lands.owner 副本立刻对齐到 newOwner，并把改主记录提前标 completed，
+     *      避免 120s 面板超时回滚误判、以及最终回调偶发失败导致"游戏已改、面板仍旧值"。
+     * 必须在异步线程调用。
+     */
+    public void notifyOwnerChangeExecutedToPHP(int changeId, String landName, String newOwner) {
+        try {
+            if (!enabled) return;
+            String url = webBaseUrl + "/api/land_api.php?action=owner_change_executed&secret=" + java.net.URLEncoder.encode(secretKey, "UTF-8")
+                    + "&change_id=" + changeId
+                    + "&name=" + java.net.URLEncoder.encode(landName, "UTF-8")
+                    + "&owner=" + java.net.URLEncoder.encode(newOwner, "UTF-8");
+            String resp = doGet(url);
+            if (resp == null) {
+                plugin.getLogger().warning("[Web通信] 改主即时回执PHP无响应(HTTPS), 尝试HTTP降级: change_id=" + changeId);
+                resp = doGetHttpFallback(url);
+            }
+            plugin.getLogger().info("[Web通信] 改主即时回执PHP: change_id=" + changeId + " " + landName + "→" + newOwner
+                    + " resp=" + (resp == null ? "null" : resp.substring(0, Math.min(resp.length(), 80))));
+        } catch (Exception e) {
+            plugin.getLogger().warning("[Web通信] 改主即时回执PHP异常: " + e.getMessage());
         }
     }
 
