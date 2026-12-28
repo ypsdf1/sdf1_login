@@ -9450,7 +9450,7 @@ public class AreaProtection implements Listener {
                     // 通知PHP回滚（异步 HTTP，不卡主线程）
                     if (plugin.webManager != null) {
                         Bukkit.getScheduler().runTaskAsynchronously(plugin, () ->
-                                plugin.webManager.callbackOwnerChangeToPHP(changeId, false, "原主人撤回"));
+                                plugin.webManager.callbackOwnerChangeToPHP(changeId, false, "原主人撤回", oldOwner));
                     }
                     p.sendMessage("§a§l[防护] §f已撤回领地 §e" + finalAreaName + " §f的改主，恢复为 §a" + oldOwner);
                     plugin.getLogger().info("[防护] " + p.getName() + " 撤回了领地 " + finalAreaName + " 的管理员改主 (changeId=" + changeId + ")");
