@@ -3140,12 +3140,29 @@ function adminRenderMd(text) {
 // ==================== 领地管理 ====================
 async function loadLands(el) {
     el.innerHTML = '<div style="text-align:center;padding:40px;color:var(--dim)">加载中...</div>';
+    // ★ 12-28：加 15s 超时 + 逐请求重试，防止 Java 写 PHP 库时 SQLite busy_timeout 8s 卡死导致 Promise.all 全挂
+    const safeFetch = (url) => fetch(url, { signal: AbortSignal.timeout(15000) })
+        .then(r => r.ok ? r.json() : r.text().then(t => {
+            try { return JSON.parse(t); } catch (_) { return { success: false, error: 'HTTP ' + r.status }; }
+        })).catch(e => {
+            if (e.name === 'TimeoutError') return { success: false, error: '请求超时(15s)，Java可能正在写库' };
+            throw e;
+        });
+    const retryFetch = async (url) => {
+        let r1 = await safeFetch(url);
+        if (r1 && r1.success === false && /超时|lock/i.test(r1.error || '')) {
+            await new Promise(res => setTimeout(res, 3000));
+            let r2 = await safeFetch(url);
+            if (r2 && r2.success !== false) return r2;
+        }
+        return r1;
+    };
     try {
-        const [landsRes, shopRes, configRes] = await Promise.all([
-            fetch('api/land_api.php?action=list_lands&secret=' + SECRET + '').then(r => r.json()),
-            fetch('api/land_api.php?action=list_shop&secret=' + SECRET + '').then(r => r.json()),
-            fetch('api/land_api.php?action=get_config&secret=' + SECRET + '').then(r => r.json())
-        ]);
+        const landsRes = await retryFetch('api/land_api.php?action=list_lands&secret=' + SECRET + '');
+        const shopRes = await retryFetch('api/land_api.php?action=list_shop&secret=' + SECRET + '');
+        const configRes = await retryFetch('api/land_api.php?action=get_config&secret=' + SECRET + '');
+        if (!landsRes || !shopRes || !configRes) throw new Error('领地数据响应异常');
+        if (landsRes.success === false) throw new Error('加载领地: ' + (landsRes.error || '未知'));
 
         let html = '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:8px">';
         html += '<h2 style="margin:0;color:var(--fg)">🏡 领地管理</h2>';

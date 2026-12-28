@@ -3684,6 +3684,12 @@ function handleOwnerChangeCallback($db, $post) {
     $changeData = json_decode($row['change_data'] ?? '{}', true);
     $newOwner = $changeData['new_owner'] ?? '';
     $oldOwner = $changeData['old_owner'] ?? '';
+    // ★ Java 回调带的真实旧 owner（改主前 Java 侧的 owner），优先级高于 change_data.old_owner
+    //   防止 Timer D syncLandData 已把 PHP 副本同步成 new_owner，导致 change_data.old_owner === new_owner
+    $realOldOwner = (string)($post['real_old_owner'] ?? '');
+    if ($realOldOwner !== '') {
+        $oldOwner = $realOldOwner;
+    }
 
     if ($success) {
         // ★ Java验证通过：更新PHP本地副本
@@ -3728,6 +3734,8 @@ function handleOwnerChangeExecuted($db, $post) {
     $changeId = (int)($post['change_id'] ?? 0);
     $name = $post['name'] ?? '';
     $owner = $post['owner'] ?? '';
+    // ★ Java 侧改主前的真实旧 owner（非空时覆盖 change_data.old_owner，防止 Timer D 已同步导致 old===new）
+    $realOldOwner = (string)($post['real_old_owner'] ?? '');
 
     if ($changeId <= 0 || $name === '' || $owner === '') {
         echo json_encode(['success' => false, 'error' => '缺少参数(change_id/name/owner)']);
@@ -3742,16 +3750,23 @@ function handleOwnerChangeExecuted($db, $post) {
 
     // 2. 记录改主变更历史（若尚未记录过）
     $landId = 0;
-    $stId = $db->prepare("SELECT target_id FROM web_admin_changes WHERE id = :id");
+    $oldOwnerForHistory = '';
+    $stId = $db->prepare("SELECT target_id, change_data FROM web_admin_changes WHERE id = :id");
     $stId->bindValue(':id', $changeId, SQLITE3_INTEGER);
     $rowId = $stId->execute()->fetchArray(SQLITE3_ASSOC);
     if ($rowId) {
         $landId = (int)($rowId['target_id'] ?? 0);
+        $cd = json_decode($rowId['change_data'] ?? '{}', true);
+        $oldOwnerForHistory = $cd['old_owner'] ?? '';
+    }
+    // ★ Java 传的真实旧 owner 优先级最高（防止 Timer D 已把 PHP 副本同步成 new_owner）
+    if ($realOldOwner !== '') {
+        $oldOwnerForHistory = $realOldOwner;
     }
     $stmtChg = $db->prepare("INSERT INTO web_land_owner_changes (land_id, land_name, old_owner, new_owner, created_at) VALUES (:lid, :name, :old, :new, :now)");
     $stmtChg->bindValue(':lid', $landId, SQLITE3_INTEGER);
     $stmtChg->bindValue(':name', $name, SQLITE3_TEXT);
-    $stmtChg->bindValue(':old', '', SQLITE3_TEXT);
+    $stmtChg->bindValue(':old', $oldOwnerForHistory, SQLITE3_TEXT);
     $stmtChg->bindValue(':new', $owner, SQLITE3_TEXT);
     $stmtChg->bindValue(':now', time(), SQLITE3_INTEGER);
     $stmtChg->execute();
@@ -3759,7 +3774,7 @@ function handleOwnerChangeExecuted($db, $post) {
     // 3. 把改主记录提前标completed（Java已执行成功），后续最终回调仍是幂等的
     $db->query("UPDATE web_admin_changes SET status = 'completed', acknowledged = 1, acked_at = " . time() . " WHERE id = " . $changeId . " AND change_type = 'owner_change' AND (status = 'pending' OR status IS NULL OR status = 'done')");
 
-    debugLog("handleOwnerChangeExecuted: 改主即时回执 {$name}→{$owner} (change_id=" . $changeId . ")，PHP副本已对齐");
+    debugLog("handleOwnerChangeExecuted: 改主即时回执 {$name} {$oldOwnerForHistory}→{$owner} (change_id=" . $changeId . ")，PHP副本已对齐");
     echo json_encode(['success' => true, 'message' => '改主即时回执已处理，PHP副本已对齐']);
 }
 

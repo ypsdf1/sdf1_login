@@ -1114,9 +1114,28 @@ function ticketGhPushBacklog() {
     $db = getDB();
     // 拿代发 token（管理员 token 优先，否则 appbot）
     $token = (function_exists('ghAdminBotToken')) ? ghAdminBotToken(0) : '';
+    // 诊断：区分 token 不可用的具体原因
     if ($token === '') {
-        success(['pushed' => 0, 'failed' => 0, 'skipped' => 0, 'total' => 0],
-            'GitHub 同步通道不可用：请先「授权 GitHub（管理员）」或确认 appbot 机器人可用');
+        $diag = [];
+        // ① 检查 gh_admin_tokens 表是否存在 + 有无有效记录
+        try {
+            $stD = $db->prepare("SELECT COUNT(*) AS n FROM gh_admin_tokens WHERE access_token != ''");
+            $diag['admin_token_count'] = (int)($stD->fetchArray(SQLITE3_ASSOC)['n'] ?? 0);
+        } catch (\Throwable $e) {
+            $diag['admin_token_count'] = -1; // 表不存在
+        }
+        // ② 检查 appbot 是否可用
+        $diag['appbot_ready'] = function_exists('ghAppBotReady') && ghAppBotReady();
+        // ③ 检查 gh_enabled
+        $cfg = ghGetCfg();
+        $diag['gh_enabled'] = !empty($cfg['gh_enabled']);
+        $diag['gh_repo'] = $cfg['gh_repo'] ?? '';
+        success(['pushed' => 0, 'failed' => 0, 'skipped' => 0, 'total' => 0, 'diag' => $diag],
+            'GitHub 同步通道不可用：'
+            . ($diag['gh_enabled'] ? 'gh 已启用' : 'gh 未启用（img.json 模式.type 未填 GitHub）')
+            . '；appbot=' . ($diag['appbot_ready'] ? '可用' : '不可用')
+            . '；admin_token=' . ($diag['admin_token_count'] > 0 ? '有' : ($diag['admin_token_count'] === -1 ? '表不存在' : '无'))
+            . '。请先「授权 GitHub（管理员）」或配置 appbot 机器人');
         return;
     }
 
@@ -1127,7 +1146,13 @@ function ticketGhPushBacklog() {
     $rows = [];
     while ($r = $st->execute()->fetchArray(SQLITE3_ASSOC)) { $rows[] = $r; }
 
-    $pushed = 0; $failed = 0; $skipped = 0;
+    if (empty($rows)) {
+        success(['pushed' => 0, 'failed' => 0, 'skipped' => 0, 'total' => 0],
+            '没有待同步的历史工单（所有未关闭工单都已同步到 GitHub 或不存在）');
+        return;
+    }
+
+    $pushed = 0; $failed = 0; $failDetails = [];
     foreach ($rows as $t) {
         $tid = (int)$t['id'];
         $player = (string)($t['requester'] ?? '');
@@ -1136,11 +1161,21 @@ function ticketGhPushBacklog() {
         $imgs = decodeTicketImages($t['images'] ?? null);
         // 补推的是「没勾匿名也没授权」的历史工单 → 传 anon=false，appbot 代发时打「玩家：user」备注
         $ok = ghSyncCreate($tid, $player, $title, $desc, $imgs, $token, false);
-        if ($ok) $pushed++; else $failed++;
+        if ($ok) {
+            $pushed++;
+        } else {
+            $failed++;
+            $failDetails[] = '#' . $tid . ' [' . $player . '] ' . mb_substr($title, 0, 30);
+        }
     }
 
-    success(['pushed' => $pushed, 'failed' => $failed, 'skipped' => $skipped, 'total' => count($rows)],
-        '补推完成：成功 ' . $pushed . ' 条，失败 ' . $failed . ' 条，共 ' . count($rows) . ' 条待同步工单');
+    $msg = '补推完成：成功 ' . $pushed . ' 条，失败 ' . $failed . ' 条，共 ' . count($rows) . ' 条待同步工单';
+    if ($failed > 0 && count($failDetails) <= 10) {
+        $msg .= '（失败: ' . implode('; ', $failDetails) . '）';
+    } elseif ($failed > 10) {
+        $msg .= '（前10条失败: ' . implode('; ', array_slice($failDetails, 0, 10)) . ' 等）';
+    }
+    success(['pushed' => $pushed, 'failed' => $failed, 'skipped' => 0, 'total' => count($rows), 'fail_details' => $failDetails], $msg);
 }
 
 // ★ 15m44z：后台管理员 GitHub 同步「当前状态」检测（供 admin.php admGhHint 显示用哪个账号/机器人/隐藏）
