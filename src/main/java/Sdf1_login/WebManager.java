@@ -7077,9 +7077,19 @@ public class WebManager {
                 + "&reason=" + java.net.URLEncoder.encode(reason, "UTF-8");
             // ★ 使用GET代替POST，更可靠（避免SSL body问题）
             String response = doGet(url);
-            plugin.getLogger().fine("[Web通信] 回调PHP改主结果: change_id=" + changeId + ", success=" + success);
+            if (response == null) {
+                // ★ 首次失败：尝试HTTP降级重试（避免HTTPS抖动导致"游戏已改、PHP副本没同步"）
+                plugin.getLogger().warning("[Web通信] 改主回调PHP无响应(HTTPS), 尝试HTTP降级: change_id=" + changeId);
+                response = doGetHttpFallback(url);
+            }
+            if (response == null) {
+                plugin.getLogger().warning("[Web通信] 改主回调PHP失败(HTTPS+HTTP均无响应): change_id=" + changeId);
+            } else {
+                plugin.getLogger().info("[Web通信] 回调PHP改主结果: change_id=" + changeId + ", success=" + success
+                        + ", resp=" + response.substring(0, Math.min(response.length(), 100)));
+            }
         } catch (Exception e) {
-            plugin.getLogger().warning("[Web通信] 回调PHP改主结果失败: " + e.getMessage());
+            plugin.getLogger().warning("[Web通信] 回调PHP改主结果异常: " + e.getMessage());
         }
     }
 
