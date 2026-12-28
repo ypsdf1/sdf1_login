@@ -2845,6 +2845,15 @@ public class WebManager {
                         plugin.getLogger().warning("[领地同步D] 异常: " + e.getMessage());
                     }
                 }
+                // ★ 12-28：改主轮询加到Timer D（15~25秒），不再依赖全量同步末尾
+                //   全量同步前8个awaitDbQueueIdle(14s)最坏卡112秒，PHP 120s回滚线几乎必然先触发。
+                //   加到这里后改主请求15~25秒内被Java拉取，面板弹窗不再滞后/超时。
+                //   不走submitNormalDbTask队列，直接try块防SQL锁，与syncLandData同层。
+                try {
+                    pollAdminChanges();
+                } catch (Exception e) {
+                    plugin.getLogger().warning("[改主轮询D] 异常: " + e.getMessage());
+                }
                 // 自调度下一轮（15~25秒，错峰）
                 scheduleTimerD(calcStaggeredDelay(TIMER_D, 15, 25));
             }
