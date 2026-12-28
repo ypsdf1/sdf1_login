@@ -9388,14 +9388,16 @@ public class AreaProtection implements Listener {
                 sender.sendMessage("§c仅玩家可用");
                 return true;
             }
-            Player p = (Player) sender;
+            final Player p = (Player) sender;
             if (args.length < 2) {
                 sender.sendMessage("§e用法: /protect canceladminchange <领地名>");
                 return true;
             }
-            String areaName = args[1];
-            String resolved = resolveAreaName(areaName);
-            if (resolved != null) areaName = resolved;
+            final String areaName;
+            String resolvedName = args[1];
+            String resolved = resolveAreaName(resolvedName);
+            if (resolved != null) resolvedName = resolved;
+            areaName = resolvedName;
 
             // 检查领地是否存在
             AreaConfig ac = getLand(areaName);
@@ -9404,62 +9406,56 @@ public class AreaProtection implements Listener {
                 return true;
             }
 
-            // 检查是否是原主人
-            if (!samePlayer(p.getName(), ac.owner)) {
-                sender.sendMessage("§c只有原主人才能撤回改主");
-                return true;
-            }
+            // 检查权限：当前主人 或（已被改走的）原主人 都可撤回
+            // 原逻辑只允许 ac.owner（改后即 newOwner），导致收到撤回通知的原主人反而被拒
+            // 原主人名从 PHP 记录里拿，这里只做粗筛：当前主人先放行，非当前主人等异步查询后再校验
+            final boolean senderIsCurrentOwner = samePlayer(p.getName(), ac.owner);
 
-            // 查找最近的管理员改主记录
-            try {
-                if (dbConnection == null) {
-                    sender.sendMessage("§c数据库未连接");
-                    return true;
-                }
-                PreparedStatement ps = dbConnection.prepareStatement(
-                    "SELECT id, change_data FROM web_admin_changes WHERE change_type = 'owner_change' AND target_name = ? AND status = 'completed' ORDER BY id DESC LIMIT 1");
-                ps.setString(1, areaName);
-                ResultSet rs = ps.executeQuery();
-                if (rs.next()) {
-                    int changeId = rs.getInt("id");
-                    String changeDataStr = rs.getString("change_data");
-                    java.util.Map<String, Object> changeData = WebManager.parseJson(changeDataStr);
-                    String newOwner = (String) changeData.get("new_owner");
-                    String oldOwner = (String) changeData.get("old_owner");
-
-                    // 验证当前owner是否是newOwner（即已经被改主了）
-                    if (!samePlayer(p.getName(), newOwner)) {
-                        sender.sendMessage("§c当前所有者不是你，无法撤回");
-                        rs.close();
-                        ps.close();
-                        return true;
+            // web_admin_changes 是 PHP 侧表（Java 本地 SQLite 没有这张表），只能走 Web API 查
+            // ★ 异步 HTTP，避免卡服务端主线程
+            final String finalAreaName = areaName;
+            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+                final java.util.Map<String, Object> rec = (plugin.webManager == null) ? null
+                        : plugin.webManager.fetchLatestOwnerChange(finalAreaName);
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (rec == null) {
+                        p.sendMessage("§c没有可撤回的改主记录");
+                        return;
                     }
-
-                    // 回退owner
-                    PreparedStatement updatePs = dbConnection.prepareStatement(
-                        "UPDATE area_lands SET owner = ? WHERE name = ?");
-                    updatePs.setString(1, oldOwner);
-                    updatePs.setString(2, areaName);
-                    updatePs.executeUpdate();
-                    updatePs.close();
-
-                    // 更新内存
-                    ac.owner = oldOwner;
-
-                    // 通知PHP回滚
-                    plugin.webManager.callbackOwnerChangeToPHP(changeId, false, "原主人撤回");
-
-                    sender.sendMessage("§a§l[防护] §f已撤回领地 §e" + areaName + " §f的改主，恢复为 §a" + oldOwner);
-                    plugin.getLogger().info("[防护] " + p.getName() + " 撤回了领地 " + areaName + " 的管理员改主");
-                } else {
-                    sender.sendMessage("§c没有可撤回的改主记录");
-                }
-                rs.close();
-                ps.close();
-            } catch (Exception e) {
-                sender.sendMessage("§c撤回失败: " + e.getMessage());
-                plugin.getLogger().warning("[防护] 撤回管理员改主失败: " + e.getMessage());
-            }
+                    String status = String.valueOf(rec.get("status"));
+                    if (!"completed".equals(status)) {
+                        p.sendMessage("§c没有可撤回的改主记录（最近一条改主状态: " + status + "）");
+                        return;
+                    }
+                    int changeId = ((Number) rec.getOrDefault("change_id", 0)).intValue();
+                    final String oldOwner = String.valueOf(rec.getOrDefault("old_owner", ""));
+                    final String newOwner = String.valueOf(rec.getOrDefault("new_owner", ""));
+                    if (changeId <= 0 || oldOwner.isEmpty() || newOwner.isEmpty()) {
+                        p.sendMessage("§c改主记录不完整，无法撤回");
+                        return;
+                    }
+                    // 权限校验：若是当前主人，或就是原主人，才允许撤回
+                    if (!senderIsCurrentOwner && !samePlayer(p.getName(), oldOwner)) {
+                        p.sendMessage("§c只有原主人才能撤回改主");
+                        return;
+                    }
+                    // 当前领地所有者必须仍是记录里的 newOwner（防止已被再次改主）
+                    AreaConfig cur = getLand(finalAreaName);
+                    if (cur == null || !samePlayer(cur.owner, newOwner)) {
+                        p.sendMessage("§c当前领地所有者已不是 " + newOwner + "，无法撤回");
+                        return;
+                    }
+                    // 回退owner（本地库 + 内存）
+                    setLandOwnerFromWeb(finalAreaName, oldOwner);
+                    // 通知PHP回滚（异步 HTTP，不卡主线程）
+                    if (plugin.webManager != null) {
+                        Bukkit.getScheduler().runTaskAsynchronously(plugin, () ->
+                                plugin.webManager.callbackOwnerChangeToPHP(changeId, false, "原主人撤回"));
+                    }
+                    p.sendMessage("§a§l[防护] §f已撤回领地 §e" + finalAreaName + " §f的改主，恢复为 §a" + oldOwner);
+                    plugin.getLogger().info("[防护] " + p.getName() + " 撤回了领地 " + finalAreaName + " 的管理员改主 (changeId=" + changeId + ")");
+                });
+            });
             return true;
         }
 
@@ -12023,6 +12019,14 @@ public class AreaProtection implements Listener {
                     case "max_land_side_blocks": globalMaxLandSideBlocks = Integer.parseInt(value); break;
                 }
             } catch (NumberFormatException ignored) {}
+            // ★ 即时同步到 PHP（周期同步被 alignGate("lands") 拦截：对账只比领地列不比 area_config，
+            //   游戏内改配置若不即时推，PHP 后台会一直显示旧值）
+            try {
+                WebManager wm = plugin.webManager;
+                if (wm != null) {
+                    Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> wm.pushConfigChangeToPHP());
+                }
+            } catch (Exception ignored) {}
         } catch (Exception e) {
             plugin.getLogger().warning("[防护] 更新配置失败: " + e.getMessage());
         }

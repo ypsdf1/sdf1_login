@@ -6993,6 +6993,80 @@ public class WebManager {
     }
 
     /**
+     * ★ 查询 PHP 端某领地最近一条 owner_change 记录（供游戏内 /protect canceladminchange 撤回用）
+     * web_admin_changes 是 PHP 侧表（Java 本地 SQLite 没有这张表），只能走 HTTP API 查
+     * @return Map{change_id, status, old_owner, new_owner}；无记录/请求失败返回 null
+     */
+    public Map<String, Object> fetchLatestOwnerChange(String landName) {
+        try {
+            if (!enabled || landName == null || landName.isEmpty()) return null;
+            String url = webBaseUrl + "/api/land_api.php?action=get_owner_change_status&secret="
+                    + java.net.URLEncoder.encode(secretKey, "UTF-8")
+                    + "&name=" + java.net.URLEncoder.encode(landName, "UTF-8");
+            String response = doGet(url);
+            if (response == null) return null;
+            Map<String, Object> res = parseJson(response);
+            if (res == null || !Boolean.TRUE.equals(res.get("success"))) return null;
+            String status = String.valueOf(res.getOrDefault("status", "none"));
+            if ("none".equals(status)) return null;
+            int changeId = 0;
+            Object cid = res.get("change_id");
+            if (cid instanceof Number) {
+                changeId = ((Number) cid).intValue();
+            } else if (cid != null) {
+                try { changeId = Integer.parseInt(String.valueOf(cid).trim()); } catch (Exception ignored) {}
+            }
+            Map<String, Object> out = new HashMap<>();
+            out.put("change_id", changeId);
+            out.put("status", status);
+            out.put("old_owner", String.valueOf(res.getOrDefault("old_owner", "")));
+            out.put("new_owner", String.valueOf(res.getOrDefault("new_owner", "")));
+            return out;
+        } catch (Exception e) {
+            plugin.getLogger().warning("[Web通信] 查询改主记录失败: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * ★ 游戏内改配置后立即推送全量 area_config 到 PHP（web_area_config）
+     * 背景：周期同步被 alignGate("lands") 拦截（对账只比领地列、不比 area_config），
+     *      游戏内改配置后 PHP 后台一直看到旧值。这里改配置后即时推，不等周期同步。
+     * 必须在异步线程调用（内部走 HTTP）。
+     * @return true 表示 PHP 明确返回 success
+     */
+    public boolean pushConfigChangeToPHP() {
+        try {
+            if (!enabled) return false;
+            AreaProtection areaProtect = plugin.getAreaProtection();
+            if (areaProtect == null) return false;
+            Map<String, String> config = areaProtect.getAllAreaConfigForSync();
+            if (config == null || config.isEmpty()) return false;
+            StringBuilder cfgSb = new StringBuilder("{");
+            boolean first = true;
+            for (Map.Entry<String, String> entry : config.entrySet()) {
+                if (!first) cfgSb.append(",");
+                cfgSb.append("\"").append(escapeJson(entry.getKey())).append("\":\"")
+                     .append(escapeJson(entry.getValue())).append("\"");
+                first = false;
+            }
+            cfgSb.append("}");
+            Map<String, String> params = new LinkedHashMap<>();
+            params.put("action", "sync_config");
+            params.put("secret", secretKey);
+            params.put("config", cfgSb.toString());
+            String resp = httpGet("api/sync.php", params);
+            boolean ok = resp != null && resp.contains("\"success\":true");
+            plugin.getLogger().info("[防护-sync] 游戏内改配置即时同步PHP: " + (ok ? "成功" : "失败") + " resp="
+                    + (resp == null ? "null" : resp.substring(0, Math.min(120, resp.length()))));
+            return ok;
+        } catch (Exception e) {
+            plugin.getLogger().warning("[防护-sync] 配置即时同步异常: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
      * ★ 回调PHP：管理面板改主执行结果
      */
     public void callbackOwnerChangeToPHP(int changeId, boolean success, String reason) {
