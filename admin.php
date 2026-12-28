@@ -3550,10 +3550,13 @@ async function adminTransferLand(name, currentOwner) {
         const d = await res.json();
         if (d.success && d.pending) {
             glassAlert(d.message || '已提交改主请求，等待Java端验证');
-            // 启动轮询，每3秒查询状态，最多等待15秒
+            // 启动轮询，每2秒查询状态，最多等待105秒
+            // ★ 12-28：Java 改主在 pollAdminChanges 轮询里执行，周期同步批处理有 awaitDbQueueIdle
+            //   等待，最坏 60~90 秒才处理到 → 前端 15s/3s 的旧窗口必判"改主超时"。
+            //   放宽到 2s 轮询 + 105s 窗口，与 PHP 侧 120s 超时回滚对齐（回滚在 120s 触发，前端 105s 先判）。
             let elapsed = 0;
-            const maxWait = 15000; // 15秒
-            const interval = 3000; // 3秒轮询一次
+            const maxWait = 105000; // 105秒（< PHP 120s 超时回滚）
+            const interval = 2000;  // 2秒轮询一次
             const poll = async () => {
                 try {
                     const pollRes = await fetch('api/land_api.php?action=get_owner_change_status&name=' + encodeURIComponent(name) + '&secret=' + SECRET + '');

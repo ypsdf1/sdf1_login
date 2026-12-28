@@ -245,7 +245,7 @@ function ghWebhookVerify($rawBody, $signatureHeader) {
  * 返回 true 成功 / false 失败（调用方非阻塞：失败不影响 PHP 工单入库）。
  * issue 标题带前缀 [工单#id] 供 Webhook 识别。
  */
-function ghSyncCreate($ticketId, $player, $title, $description, $images = [], $token = '') {
+function ghSyncCreate($ticketId, $player, $title, $description, $images = [], $token = '', $anon = false) {
     $cfg = ghGetCfg();
     if (!$cfg['gh_enabled']) return false;
     if ($token === '') {
@@ -288,16 +288,13 @@ function ghSyncCreate($ticketId, $player, $title, $description, $images = [], $t
          . ' desc_len=' . mb_strlen($desc)
          . ' desc_head=' . mb_substr($desc, 0, 80)
          . ' imgs=' . json_encode($images, JSON_UNESCAPED_UNICODE));
-    // ★ 15m44z 第三部分：匿名工单 issue 正文【不写提单人名字】。
-    //   GitHub issue 是公开的，body 写「玩家：steve」等于假匿名。判定：token 是
-    //   appbot installation token(ghs_ 前缀)→ 匿名工单 → body 只放工单正文+附件，不提单人信息
-    //   （提单人名字只记 PHP 后台 web_tickets.requester，仅管理员可见）；实名工单(token gho_/ghp_)
-    //   → 保留「玩家：xxx」(提单人是本人，公开无妨)。
-    $isAnonIssue = (strpos((string)$token, 'ghs_') === 0);
-    if ($isAnonIssue) {
-        $bodyParts = [];
-    } else {
-        $bodyParts = ['玩家：`' . $player . '`', ''];
+    // ★ 工单正文头部是否写「玩家：xxx」由 $anon（是否匿名）决定，而非 token 类型：
+    //   - 勾了匿名（$anon=true）→ 纯匿名：issue 正文不写提单人，只留 PHP 后台（web_tickets.requester）。
+    //   - 没勾匿名 → 写「玩家：user」头部（含 appbot 代发的未授权工单），便于运维在 GitHub 追溯提单人。
+    $bodyParts = [];
+    if (!$anon && $player !== '') {
+        $bodyParts[] = '玩家：`' . $player . '`';
+        $bodyParts[] = '';
     }
     if ($desc !== '') $bodyParts[] = $desc;
     if (is_array($images) && count($images) > 0) {

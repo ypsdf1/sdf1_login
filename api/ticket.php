@@ -47,6 +47,7 @@ switch ($action) {
     case 'list_all':   ticketListAll(); break;
     case 'admin_reply': ticketAdminReply(); break;
     case 'gh_state':   ticketGhState(); break;
+    case 'gh_push_backlog': ticketGhPushBacklog(); break;
     case 'reject':     ticketReject(); break;
     case 'assign':     ticketAssign(); break;
     case 'admin_create': ticketAdminCreate(); break;
@@ -517,14 +518,27 @@ function ghTicketToken($player, $wantAnon = false) {
     }
     // 实名路径：玩家 OAuth 授权 token
     $db = getDB();
+    $playerToken = '';
     try {
         $st = $db->prepare("SELECT access_token FROM gh_auth_tokens WHERE player_name = :p AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
         $st->bindValue(':p', $player, SQLITE3_TEXT);
         $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
-        return ($row && !empty($row['access_token'])) ? (string)$row['access_token'] : '';
+        if ($row && !empty($row['access_token'])) {
+            $playerToken = (string)$row['access_token'];
+        }
     } catch (\Throwable $e) {
-        return ''; // 表还没建（玩家未授权过）→ 跳过同步
+        // 表还没建（玩家未授权过）→ playerToken 保持空，走下方 appbot 兜底
     }
+    if ($playerToken !== '') {
+        return $playerToken; // 玩家已 OAuth 授权 → 实名身份建单
+    }
+    // ★ 玩家未授权 GitHub 且未勾匿名 → 不再静默丢弃，用 appbot 机器人代发兜底。
+    //   issue 归属 bot（gh_issue_owner=bot），提单人信息仍写入正文与 PHP 后台，管理员可查。
+    //   这样"后台提交工单"即便没走 OAuth 也能同步到 GitHub，不再卡在内置工单不动。
+    if ($anonModeOn && function_exists('ghAppBotReady') && ghAppBotReady()) {
+        return ghAppInstallationToken();
+    }
+    return '';
 }
 
 /**
@@ -721,7 +735,7 @@ function ticketCreate() {
     //   否则实名（玩家 OAuth 授权）。匿名模式关时 gh 模式强制实名（ghTicketToken 内判）。
     $wantAnon = (isset($_GET['anon']) && trim((string)$_GET['anon']) === '1');
     $ghToken = ghTicketToken($player, $wantAnon);
-    $ghSyncOk = ghSyncCreate($ticketId, $player, $title, $description, $images, $ghToken);
+    $ghSyncOk = ghSyncCreate($ticketId, $player, $title, $description, $images, $ghToken, $wantAnon);
     // ★ 11/27 建单→打「待处理」标（img.json 刚建单键）；非阻塞，失败不影响工单入库
     try {
         if ($ghSyncOk) ghSyncLabel($ticketId, 'create', $ghToken);
@@ -1087,6 +1101,46 @@ function ticketListAll() {
     } catch (\Throwable $e) {
         error('查询工单失败: ' . $e->getMessage());
     }
+}
+
+/**
+ * 切回 GitHub 模式时，把此前在「内置工单/未授权」状态下创建、尚未同步到 GitHub 的工单补推。
+ * 判定：gh_issue_number 为空（从未建过 issue）+ 未关闭（completed/withdrawn/rejected 跳过）。
+ * 用 ghAdminBotToken 的 token 代发（① 管理员 token ② appbot），逐条 ghSyncCreate 建 issue。
+ * 非阻塞：单条失败不影响其它工单与返回。
+ */
+function ticketGhPushBacklog() {
+    requireAdmin();
+    $db = getDB();
+    // 拿代发 token（管理员 token 优先，否则 appbot）
+    $token = (function_exists('ghAdminBotToken')) ? ghAdminBotToken(0) : '';
+    if ($token === '') {
+        success(['pushed' => 0, 'failed' => 0, 'skipped' => 0, 'total' => 0],
+            'GitHub 同步通道不可用：请先「授权 GitHub（管理员）」或确认 appbot 机器人可用');
+        return;
+    }
+
+    // 取所有未同步且未关闭的工单
+    $st = $db->prepare("SELECT id, requester, title, description, images, status FROM web_tickets "
+        . "WHERE (gh_issue_number IS NULL OR gh_issue_number = '') "
+        . "AND status NOT IN ('completed','withdrawn','rejected') ORDER BY id ASC LIMIT 200");
+    $rows = [];
+    while ($r = $st->execute()->fetchArray(SQLITE3_ASSOC)) { $rows[] = $r; }
+
+    $pushed = 0; $failed = 0; $skipped = 0;
+    foreach ($rows as $t) {
+        $tid = (int)$t['id'];
+        $player = (string)($t['requester'] ?? '');
+        $title = (string)($t['title'] ?? '');
+        $desc = (string)($t['description'] ?? '');
+        $imgs = decodeTicketImages($t['images'] ?? null);
+        // 补推的是「没勾匿名也没授权」的历史工单 → 传 anon=false，appbot 代发时打「玩家：user」备注
+        $ok = ghSyncCreate($tid, $player, $title, $desc, $imgs, $token, false);
+        if ($ok) $pushed++; else $failed++;
+    }
+
+    success(['pushed' => $pushed, 'failed' => $failed, 'skipped' => $skipped, 'total' => count($rows)],
+        '补推完成：成功 ' . $pushed . ' 条，失败 ' . $failed . ' 条，共 ' . count($rows) . ' 条待同步工单');
 }
 
 // ★ 15m44z：后台管理员 GitHub 同步「当前状态」检测（供 admin.php admGhHint 显示用哪个账号/机器人/隐藏）
