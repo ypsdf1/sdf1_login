@@ -411,15 +411,13 @@ function ghSyncReply($ticketId, $message, $token, $sender, $adminAnon = false, $
         ghLog('read gh_issue_number: ' . $e->getMessage());
         return false;
     }
-    // 15m44z 第三部分：按 issue 归属判定是否写提单人名字。
-    //   - gh_issue_owner = 'bot'（匿名工单）→ 不写 [sender] 标签，避免暴露提单人身份。
-    //     提单人信息只记 PHP 后台 web_tickets.requester，仅管理员可见。
-    //   - gh_issue_owner = 'realname'（实名工单）→ 写 [玩家名] 角色标记（提单人是本人）。
-    //   - 老工单未记录 → 按 token 前缀判定：ghs_=bot 不写，gho_/ghp_=实名写。
+    // ★ 12-29 用户定调：匿名工单永远不写玩家名；非匿名工单即使 bot 代发也要写 [sender]。
+    //   判定依据是【本工单是不是匿名工单】，不是 token 前缀。
+    //   - gh_issue_owner=bot 且 issue 正文不带「玩家：」→ 匿名，不写 [sender]
+    //   - gh_issue_owner=realname 或 gh_issue_owner=bot 但正文带玩家名 → 非匿名，写 [sender]
     $isAnonComment = ($owner === 'bot');
-    if ($isAnonComment === false && $owner === '') {
-        // 老工单未记录归属 → 按 token 前缀兜底判定
-        $isAnonComment = (strpos((string)$token, 'ghs_') === 0);
+    if ($owner === 'bot' && function_exists('ghIssueBodyHasPlayer')) {
+        $isAnonComment = !ghIssueBodyHasPlayer($ticketId, $sender);
     }
     // 构造评论正文
     // ★ 15m45：标签 [工单#id]( [玩家名]) 后强制换两行再贴正文，避免 markdown 把
@@ -474,6 +472,31 @@ function ghTicketIssueNumber($ticketId) {
     } catch (\Throwable $e) {
         return '';
     }
+}
+
+/**
+ * ★ 12-29 新增：判断 issue 正文是否带「玩家：」头部。
+ *   用于 ghTicketTokenByTicket 二次确认老 bot 工单是否其实是非匿名工单。
+ *   返回 true=正文含玩家名，false=不含/读不到。
+ */
+function ghIssueBodyHasPlayer($ticketId, $player) {
+    $issueNo = ghTicketIssueNumber($ticketId);
+    if ($issueNo === '' || $player === '') return false;
+    $cfg = ghGetCfg();
+    if (empty($cfg['gh_enabled'])) return false;
+    $repo = $cfg['gh_repo'];
+    if ($repo === '') return false;
+    // 用当前可用 token 读 issue 正文；只读不写，优先用 appbot，没有则尝试管理员 token
+    $token = '';
+    if (function_exists('ghAppBotReady') && ghAppBotReady()) {
+        $token = ghAppInstallationToken();
+    }
+    if ($token === '') return false;
+    $r = ghApiRequest('GET', '/repos/' . $repo . '/issues/' . $issueNo, null, $token);
+    if (!$r['ok'] || !is_array($r['data'])) return false;
+    $body = (string)($r['data']['body'] ?? '');
+    // ghSyncCreate 非匿名头部固定为：玩家：`$player`
+    return strpos($body, '玩家：`' . $player . '`') !== false;
 }
 
 /**

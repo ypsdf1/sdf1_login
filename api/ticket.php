@@ -563,37 +563,57 @@ function ghTicketToken($player, $wantAnon = false) {
 function ghTicketTokenByTicket($ticketId) {
     $db = getDB();
     try {
-        $st = $db->prepare("SELECT requester FROM web_tickets WHERE id = :id LIMIT 1");
+        $st = $db->prepare("SELECT requester, gh_issue_owner FROM web_tickets WHERE id = :id LIMIT 1");
         $st->bindValue(':id', (int)$ticketId, SQLITE3_INTEGER);
         $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
         if (!$row || empty($row['requester'])) return '';
-        // ★ 15m44z 第三部分：按工单 issue 归属判定撤单/完结的 token 派发——
-        //   - 工单所有人是机器人(gh_issue_owner=bot) → 撤单/完结交给机器人(appbot installation token)
-        //   - 工单所有人是实名GitHub账号(gh_issue_owner=realname) → 保持现有逻辑(玩家 OAuth token)
-        //   - 老工单/未记录归属 → 回退：匿名模式开且 appbot 可用→bot，否则玩家 token
-        try {
-            $stO = $db->prepare("SELECT gh_issue_owner FROM web_tickets WHERE id = :id LIMIT 1");
-            $stO->bindValue(':id', (int)$ticketId, SQLITE3_INTEGER);
-            $oRow = $stO->execute()->fetchArray(SQLITE3_ASSOC);
-            $owner = $oRow ? (string)$oRow['gh_issue_owner'] : '';
-        } catch (\Throwable $eO) { $owner = ''; }
+        $player = (string)$row['requester'];
+        $owner = isset($row['gh_issue_owner']) ? (string)$row['gh_issue_owner'] : '';
 
-        if ($owner === 'bot') {
-            // 机器人建的单 → 撤/完结用 appbot token（对安装仓全权限）
-            return (function_exists('ghAppBotReady') && ghAppBotReady()) ? ghAppInstallationToken() : '';
+        // ★ 12-29 用户定调：匿名工单永远 bot；非匿名工单自适应（授权走实名，未授权 bot 代发）。
+        //   匿名标记：gh_issue_owner=bot 且 issue 正文不带「玩家：」。
+        //   非匿名标记：gh_issue_owner=realname，或 gh_issue_owner=bot 但正文已带玩家名。
+        $isAnon = ($owner === 'bot');
+        if ($owner === 'bot' && function_exists('ghIssueBodyHasPlayer')) {
+            // 二次确认：读 issue 正文，含「玩家：」则不是匿名工单（老 bot 单但正文有玩家名）
+            $isAnon = !ghIssueBodyHasPlayer($ticketId, $player);
         }
         if ($owner === 'realname') {
-            // 实名单 → 玩家 OAuth 授权 token（老逻辑，绝不走 bot）
-            $cfg = ghGetCfg();
-            $stT = $db->prepare("SELECT access_token FROM gh_auth_tokens WHERE player_name = :p AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
-            $stT->bindValue(':p', $row['requester'], SQLITE3_TEXT);
-            $tRow = $stT->execute()->fetchArray(SQLITE3_ASSOC);
-            return ($tRow && !empty($tRow['access_token'])) ? (string)$tRow['access_token'] : '';
+            $isAnon = false;
         }
-        // 老工单/未记录归属 → 回退匿名模式开则优先 bot
-        $cfg = ghGetCfg();
-        $anonModeOn = !isset($cfg['gh_anon_mode']) || $cfg['gh_anon_mode'] === true;
-        return ghTicketToken($row['requester'], $anonModeOn);
+
+        if ($isAnon) {
+            // 匿名工单：永远 appbot，绝不实名
+            return (function_exists('ghAppBotReady') && ghAppBotReady()) ? ghAppInstallationToken() : '';
+        }
+
+        // 非匿名工单：先查提单人有效 token
+        $stT = $db->prepare("SELECT access_token FROM gh_auth_tokens WHERE player_name = :p AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
+        $stT->bindValue(':p', $player, SQLITE3_TEXT);
+        $tRow = $stT->execute()->fetchArray(SQLITE3_ASSOC);
+        if ($tRow && !empty($tRow['access_token'])) {
+            $playerToken = (string)$tRow['access_token'];
+            // 验活：401/403 失效 → 降级 appbot；网络/超时状态未知 → 保留 token（避免误杀有效 token）
+            try {
+                if (function_exists('ghApiRequest')) {
+                    $v = ghApiRequest('GET', '/user?x=tokval_byticket_' . (int)microtime(true), null, $playerToken);
+                    $stCode = (int)($v['status'] ?? 0);
+                    if (in_array($stCode, [401, 403], true)) {
+                        ghLog('ghTicketTokenByTicket: player token 401/403, fallback appbot ticket=' . $ticketId . ' player=' . $player);
+                    } else {
+                        ghLog('ghTicketTokenByTicket: use player realname token ticket=' . $ticketId . ' player=' . $player . ' status=' . $stCode);
+                        return $playerToken;
+                    }
+                }
+            } catch (\Throwable $eV) {
+                ghLog('ghTicketTokenByTicket: player token verify exception, keep token ticket=' . $ticketId . ' err=' . $eV->getMessage());
+                return $playerToken;
+            }
+        }
+
+        // 玩家未授权/失效 → bot 代发（非匿名 issue 正文仍会备注玩家名）
+        ghLog('ghTicketTokenByTicket: no valid player token, fallback appbot ticket=' . $ticketId . ' player=' . $player);
+        return (function_exists('ghAppBotReady') && ghAppBotReady()) ? ghAppInstallationToken() : '';
     } catch (\Throwable $e) {
         return '';
     }
@@ -1054,28 +1074,10 @@ function ticketReply() {
     // 15m44s 新功能：用户回单 → 打「已回复」label
     $ghSyncOk = false; $ghLabel = false;
     try {
-        // ★ 15m44z 第三部分：回复按工单 issue 归属派发——bot 建的单→机器人代发评论，
-        //   实名单→玩家 OAuth token（老逻辑）。ghTicketTokenByTicket 内部按 gh_issue_owner 判。
+        // ★ 12-29 修：回复 token 由 ghTicketTokenByTicket 统一派发。
+        //   bot 建的单，若提单人后来已 OAuth 授权且 token 有效 → 实名 token；
+        //   否则 appbot 兜底。ghSyncReply 会按实际 token 前缀决定评论是否带 [玩家名]。
         $ghToken = ghTicketTokenByTicket($id);
-        // ★ 15m44z 第三部分：bot 工单 + 玩家 OAuth token 不匹配（ghTicketTokenByTicket 回退
-        //   到 ghTicketToken 时，gh_issue_owner 未记录但匿名模式开→走 bot 路径拿 ghs_ token；
-        //   若拿到的还是 gho_/ghp_ 玩家 token 但工单归属 bot，说明 token 不匹配→ 静默跳过
-        //   评论推送（不暴露玩家名字）。
-        if (strpos($ghToken, 'gho_') === 0 || strpos($ghToken, 'ghp_') === 0) {
-            try {
-                $dbGh = getDB();
-                $stO = $dbGh->prepare("SELECT gh_issue_owner FROM web_tickets WHERE id = :id LIMIT 1");
-                $stO->bindValue(':id', $id, SQLITE3_INTEGER);
-                $oRow = $stO->execute()->fetchArray(SQLITE3_ASSOC);
-                $owner = ($oRow && isset($oRow['gh_issue_owner'])) ? (string)$oRow['gh_issue_owner'] : '';
-                if ($owner === 'bot') {
-                    // bot 工单但拿到玩家 token → 归属不匹配，静默跳过（避免暴露玩家名）
-                    ghLog('reply skipped: bot ticket with player token ticket=' . $id);
-                    success(['gh_synced' => false, 'gh_label' => false], '回复成功');
-                    return;
-                }
-            } catch (\Throwable $ignored) {}
-        }
         $ghSyncOk = ghSyncReply($id, $message, $ghToken, $player, false, $replyImages);
         // ★ 12-29 修复：玩家 OAuth token 失效（Bad credentials）时回退到 bot/admin 代发 token 重试，
         //   避免"Web 回复成功但 GitHub issue #42 看不到评论"。
