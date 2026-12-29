@@ -77,9 +77,9 @@ if (is_file($ossTxt)) {
         .btn-red { background:var(--red); color:#fff; }
         .btn-yellow { background:var(--yellow); color:#000; }
         .btn:hover { opacity:0.85; }
-        .toast { position:fixed; top:16px; right:16px; padding:10px 16px; border-radius:6px; font-size:13px; z-index:200; animation:sIn 0.3s; }
-        .toast.ok { background:var(--green); color:#fff; }
-        .toast.err { background:var(--red); color:#fff; }
+        .toast { position:fixed; top:16px; right:16px; padding:10px 16px; border-radius:12px; font-size:13px; z-index:200; animation:sIn 0.3s; backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); border:1px solid rgba(255,255,255,0.1); box-shadow:0 8px 32px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.05); }
+        .toast.ok { background:rgba(63,185,80,0.25); color:#3fb950; }
+        .toast.err { background:rgba(248,81,73,0.25); color:#f85149; }
         @keyframes sIn { from{transform:translateX(100%);opacity:0} to{transform:translateX(0);opacity:1} }
         .tabs { display:flex; gap:4px; margin-bottom:12px; flex-wrap:wrap; }
         .tab { padding:6px 14px; background:var(--bg); border:1px solid var(--border); border-radius:4px; cursor:pointer; font-size:12px; color:var(--dim); }
