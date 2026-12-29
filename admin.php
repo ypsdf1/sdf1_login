@@ -2646,14 +2646,15 @@ async function viewAdminTicket(id) {
         c.innerHTML = html;
         // ★ 三端互通：后台工单详情也启动 3s 轮询，用户端/GitHub 回推的回复即时展示（无需刷新）
         startAdminTicketPoll(t.id);
-        // ★ 15m44z：检测后台 GitHub 同步当前状态（账号/机器人/隐藏），填充 admGhHint
-        detectGhAdminState();
-        // 管理员授权成功回跳（admin.php?gh_admin_ok=1）→ 刷新状态显示
-        if (location.search.indexOf('gh_admin_ok=1') > -1) {
-            const h = document.getElementById('admGhHint');
-            if (h) { h.textContent = '✅ 管理员 GitHub 授权成功，状态已更新'; h.style.color = 'var(--green)'; }
-            detectGhAdminState();
+        // ★ 12-29 修：授权成功回跳时先显示成功 toast，并短暂延迟再检测状态，
+        //   避免 detectGhAdminState 抢先把提示覆盖回「使用机器人回复」。
+        const isAdminGhOk = location.search.indexOf('gh_admin_ok=1') > -1;
+        if (isAdminGhOk) {
+            showGhAuthToast('管理员 GitHub 授权成功', 'ok');
             history.replaceState(null, '', location.pathname);  // 清掉 query，防重复触发
+            setTimeout(() => detectGhAdminState(), 800);
+        } else {
+            detectGhAdminState();
         }
     } catch (e) {
         c.innerHTML = `<div class="card"><p style="color:var(--red)">加载失败: ${e.message}</p></div>`;
@@ -2843,6 +2844,10 @@ async function detectGhAdminState() {
         hint.textContent = '当前状态：检测失败（' + e.message + '）';
         hint.style.color = 'var(--dim)';
     }
+}
+// ★ 12-29 新增：GitHub 授权成功 toast（替代 admGhHint 文字闪烁）
+function showGhAuthToast(msg, type='ok') {
+    toast(msg, type);
 }
 async function adminReplyTicket(id) {
     const msg = document.getElementById('admTicketReply').value.trim();

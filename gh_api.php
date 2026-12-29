@@ -160,25 +160,19 @@ function ghAppBotReady() {
  *     ③ 都没有 → 返回 ''（ticketAdminReply 捕获后提示：开匿名开关 / 先授权 GitHub / 切内置工单模式）。
  *   不再借用提报玩家身份（后台是管理员角色，与玩家隔离）。
  *
- * ★ 12-29 修：gh_admin_tokens 里存的若是 gho_（玩家 OAuth）则降级走 appbot。
- *   gho_ 只能操作玩家自己账号的仓库，对服务器仓库（caoyuanwiki）无权发评论。
- *   只有 ghp_/github_pat_（管理员 PAT）才算 ① 有效管理员 token。
+ * ★ 12-29 用户定调：后台管理员授权 GitHub 后，后台回复同步必须走管理员自己的 GitHub 账号。
+ *   gh_admin_tokens 里存 gho_ 是正常现象（管理员用 GitHub 账号授权），对公开仓库有权限。
+ *   只要表里有有效 token 就返回，不再按前缀降级 appbot。
  */
 function ghAdminBotToken($ticketId) {
     $db = getDB();
-    // ① 后台管理员授权的 GitHub 用户 token（gh_admin_tokens 独立表）
-    //   ★ 12-29：只认 ghp_/github_pat_（管理员 PAT），gho_（玩家 OAuth）降级走 ② appbot
+    // ① 后台管理员授权的 GitHub token（gh_admin_tokens 独立表）
     try {
         $stA = $db->prepare("SELECT access_token FROM gh_admin_tokens WHERE admin_key = :k AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
         $stA->bindValue(':k', 'admin', SQLITE3_TEXT);
         $aRow = $stA->execute()->fetchArray(SQLITE3_ASSOC);
         if ($aRow && !empty($aRow['access_token'])) {
-            $tok = (string)$aRow['access_token'];
-            // gho_ 是玩家 OAuth → 对服务器仓库无权 → 降级走 appbot
-            if (strpos($tok, 'gho_') !== 0) {
-                return $tok;
-            }
-            ghLog('ghAdminBotToken: gh_admin_tokens 存的是 gho_（玩家 OAuth），降级走 appbot');
+            return (string)$aRow['access_token'];
         }
     } catch (\Throwable $e) { /* 表未建 → 走 appbot */ }
     // ② appbot installation token（兜底代发）
