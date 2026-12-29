@@ -479,24 +479,34 @@ if ($code !== '') {
         } catch (\Throwable $e) {}
         $upsertOk = false;
         try {
+            // ★ 12-29 修：线上 SQLite 不支持 MySQL 的 ON DUPLICATE KEY UPDATE，改走 SQLite upsert 参数绑定
             $stMy = $db->prepare("INSERT INTO gh_admin_tokens (admin_key, gh_login, access_token, updated_at)
                                   VALUES ('admin', :l, :t, :now)
-                                  ON DUPLICATE KEY UPDATE
-                                    gh_login = VALUES(gh_login),
-                                    access_token = VALUES(access_token),
-                                    updated_at = VALUES(updated_at)");
+                                  ON CONFLICT(admin_key) DO UPDATE SET
+                                    gh_login = excluded.gh_login,
+                                    access_token = excluded.access_token,
+                                    updated_at = excluded.updated_at");
             $stMy->bindValue(':l', $ghUser, SQLITE3_TEXT);
             $stMy->bindValue(':t', $accessToken, SQLITE3_TEXT);
             $stMy->bindValue(':now', time(), SQLITE3_INTEGER);
             $upsertOk = $stMy->execute() !== false;
         } catch (\Throwable $e) { $upsertOk = false; }
         if (!$upsertOk) {
+            // 兜底：DELETE + INSERT（参数绑定，避免裸拼接）
             try {
-                $db->exec("DELETE FROM gh_admin_tokens WHERE admin_key = 'admin'");
-                $db->exec("INSERT INTO gh_admin_tokens (admin_key, gh_login, access_token, updated_at)
-                           VALUES ('admin', '" . str_replace("'", "''", $ghUser) . "',
-                                   '" . str_replace("'", "''", $accessToken) . "', " . time() . ")");
-            } catch (\Throwable $e2) { /* 忽略，回跳仍成功 */ }
+                $stDel = $db->prepare("DELETE FROM gh_admin_tokens WHERE admin_key = :k");
+                $stDel->bindValue(':k', 'admin', SQLITE3_TEXT);
+                $stDel->execute();
+                $stIns = $db->prepare("INSERT INTO gh_admin_tokens (admin_key, gh_login, access_token, updated_at)
+                                       VALUES ('admin', :l, :t, :now)");
+                $stIns->bindValue(':l', $ghUser, SQLITE3_TEXT);
+                $stIns->bindValue(':t', $accessToken, SQLITE3_TEXT);
+                $stIns->bindValue(':now', time(), SQLITE3_INTEGER);
+                $stIns->execute();
+                @error_log('[gh_oauth admin 落库] upsert 失败走 DELETE+INSERT 兜底');
+            } catch (\Throwable $e2) {
+                @error_log('[gh_oauth admin 落库] 兜底仍失败: ' . $e2->getMessage());
+            }
         }
     } elseif ($isLoginAuth) {
         // ===== 第三方登录用途：写 users.gh_account / users.gh_email =====

@@ -1449,7 +1449,9 @@ function ghExistingCommentBodiesForTicket($ticketId, $token) {
 }
 
 // ★ 15m44z：后台管理员 GitHub 同步「当前状态」检测（供 admin.php admGhHint 显示用哪个账号/机器人/隐藏）
-//   优先级与 ghAdminBotToken 一致：① 管理员 token（gh_admin_tokens）② appbot ③ 隐藏
+//   优先级与 ghAdminBotToken 一致：① 管理员 token（gh_admin_tokens，且非 gho_ 玩家 OAuth）② appbot ③ 隐藏
+//   ★ 12-29 修：gh_admin_tokens 里若存的是 gho_（玩家 OAuth），与 ghAdminBotToken 的降级口径对齐，
+//     不能显示成 admin_token（否则 UI 报"管理员授权"但实际走 appbot）
 function ticketGhState() {
     requireAdmin();
     $state = 'hidden';
@@ -1461,8 +1463,16 @@ function ticketGhState() {
         $stA->bindValue(':k', 'admin', SQLITE3_TEXT);
         $aRow = $stA->execute()->fetchArray(SQLITE3_ASSOC);
         if ($aRow && !empty($aRow['access_token'])) {
-            $state = 'admin_token';
-            $account = (string)($aRow['gh_login'] ?: 'admin');
+            $tok = (string)$aRow['access_token'];
+            if (strpos($tok, 'gho_') !== 0) {
+                // 非玩家 OAuth（ghp_/github_pat_/bot token 等），视为有效管理员 token
+                $state = 'admin_token';
+                $account = (string)($aRow['gh_login'] ?: 'admin');
+            } else {
+                // gho_ 玩家 OAuth：与 ghAdminBotToken 口径一致，视为无效，走 ② appbot
+                $state = 'hidden';
+                $account = '';
+            }
         }
     } catch (\Throwable $e) { /* 表未建 → 走 appbot */ }
     // ② appbot
