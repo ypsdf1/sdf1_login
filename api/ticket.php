@@ -530,7 +530,21 @@ function ghTicketToken($player, $wantAnon = false) {
         // 表还没建（玩家未授权过）→ playerToken 保持空，走下方 appbot 兜底
     }
     if ($playerToken !== '') {
-        return $playerToken; // 玩家已 OAuth 授权 → 实名身份建单
+        // ★ 12-29 修：玩家 token 可能已 401 失效（GitHub 撤销/过期）。
+        //   验活一次；401/403 明确失效 → 走 appbot 兜底；网络/超时状态未知 → 保留 token（避免误杀有效 token）。
+        try {
+            if (function_exists('ghApiRequest')) {
+                $v = ghApiRequest('GET', '/user?x=tokval_' . (int)microtime(true), null, $playerToken);
+                $st = (int)($v['status'] ?? 0);
+                if (in_array($st, [401, 403], true)) {
+                    ghLog('ghTicketToken: player token 401/403 失效，降级 appbot player=' . $player . ' status=' . $st);
+                    $playerToken = ''; // 让流程落到下方 appbot 兜底
+                }
+            }
+        } catch (\Throwable $e) { /* 验活异常保留 token，交由 ghSyncCreate 报错 */ }
+    }
+    if ($playerToken !== '') {
+        return $playerToken; // 玩家已 OAuth 授权且 token 有效 → 实名身份建单
     }
     // ★ 玩家未授权 GitHub 且未勾匿名 → 不再静默丢弃，用 appbot 机器人代发兜底。
     //   issue 归属 bot（gh_issue_owner=bot），提单人信息仍写入正文与 PHP 后台，管理员可查。
