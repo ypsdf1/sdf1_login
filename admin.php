@@ -2240,6 +2240,28 @@ function closeModal() {
     document.querySelectorAll('[data-modal-overlay]').forEach(el => el.remove());
 }
 
+// ★ 12-29 新增：自定义确认对话框（替代原生 confirm），复用 showModal 玻璃风格
+function showConfirm(title, message) {
+    return new Promise((resolve) => {
+        const overlay = document.createElement('div');
+        overlay.dataset.modalOverlay = '1';
+        overlay.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.4);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);display:flex;justify-content:center;align-items:center;z-index:1000;animation:glassFadeIn 0.2s ease';
+        overlay.innerHTML = `
+            <div style="background:rgba(22,27,34,0.92);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);border:1px solid rgba(88,166,255,0.25);border-radius:16px;padding:24px;width:380px;max-width:90%;box-shadow:0 12px 48px rgba(0,0,0,0.5),inset 0 1px 0 rgba(255,255,255,0.05);animation:glassSlideUp 0.3s ease">
+                <h3 style="margin-bottom:12px;color:#e6edf3">${title}</h3>
+                <p style="color:#8b949e;font-size:13px;margin-bottom:16px;line-height:1.6">${message}</p>
+                <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
+                    <button id="showConfirmCancel" style="background:rgba(255,255,255,0.08);color:#8b949e;border:none;border-radius:8px;padding:8px 16px;cursor:pointer;font-size:13px;font-weight:600">取消</button>
+                    <button id="showConfirmOk" style="background:#58a6ff;color:#fff;border:none;border-radius:8px;padding:8px 16px;cursor:pointer;font-size:13px;font-weight:600">确认</button>
+                </div>
+            </div>`;
+        document.body.appendChild(overlay);
+        document.getElementById('showConfirmCancel').onclick = () => { overlay.remove(); resolve(false); };
+        document.getElementById('showConfirmOk').onclick = () => { overlay.remove(); resolve(true); };
+        overlay.onclick = (e) => { if (e.target === overlay) { overlay.remove(); resolve(false); } };
+    });
+}
+
 // ===== 自定义背景系统（第46批）：纯色 / 图片URL / API壁纸(必应) 三模式 =====
 let _wpPendingUrl = null;   // 待应用的图片URL（预览/获取后暂存，点应用才生效）
 
@@ -2786,8 +2808,9 @@ function stopAdminTicketPoll() {
 let adminReplying = false;   // ★ 后台回复锁：防连点重复回复（同前端范式）
 // ★ 15m44z：后台管理员 GitHub 授权 —— 走 gh_oauth.php?admin=1，token 入独立表 gh_admin_tokens。
 //   不复用玩家身份（后台是管理员角色）。授权成功回跳 admin.php?gh_admin_ok=1。
-function gotoGhOAuthAdmin() {
-    if (!confirm('将以管理员身份授权 GitHub（用于后台回复同步到 issue，与玩家身份隔离）。继续？')) return;
+async function gotoGhOAuthAdmin() {
+    const ok = await showConfirm('GitHub 授权确认', '将以管理员身份授权 GitHub（用于后台回复同步到 issue，与玩家身份隔离）。继续？');
+    if (!ok) return;
     // ★ 15m44z 修：把当前后台的 SEC 动态令牌透传给 OAuth（塞进 state），
     //   回调时 gh_oauth 解析 state 还原令牌，回跳 admin.php?token=<SEC>&gh_admin_ok=1，
     //   否则回跳不带 token 被 secTokenGate 安全闸 404。
@@ -2797,7 +2820,8 @@ function gotoGhOAuthAdmin() {
 }
 // ★ 12-28：补推历史工单到 GitHub（把 gh_issue_number 为空且未关闭的工单逐条同步）
 async function ghPushBacklogTickets(btn) {
-    if (!confirm('将把所有未同步到 GitHub 的历史工单补推。继续？')) return;
+    const ok = await showConfirm('补推历史工单', '将把所有未同步到 GitHub 的历史工单补推。继续？');
+    if (!ok) return;
     btn.disabled = true;
     const oldText = btn.textContent;
     btn.textContent = '补推中...';
