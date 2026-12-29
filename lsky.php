@@ -352,11 +352,15 @@ function loadImgJson() {
                 $cfg['imgrepo_owner'] = $parts[0];
             }
             // ★ 15m44z 第三部分：GitHub App bot（匿名工单）凭证。
-            //   repo.imgrepo."github app" 段：appid / 安装 id / 私钥路径。
-            //   仓库版 img.json 填占位（appid=88888 等），.workbuddy 真值版填真凭证。
-            //   appid 非占位 → 工单走 appbot 代发（issue 归属 bot，提单人匿名）。
-            //   私钥路径：绝对路径原样；相对路径拼 Web 根目录(__DIR__=/plugin)。
-            $app = isset($ir['github app']) && is_array($ir['github app']) ? $ir['github app'] : null;
+            //   repo.imgrepo."github-app" 段：appid / 安装 id / 私钥路径。
+            //   ★ 12-28 修：生产 img.json 用的是 "github-app"（连字符），本地仓库模板用 "github app"（空格）。
+            //   两种键名都认，取第一个非空数组。
+            $app = null;
+            if (isset($ir['github app']) && is_array($ir['github app'])) {
+                $app = $ir['github app'];
+            } elseif (isset($ir['github-app']) && is_array($ir['github-app'])) {
+                $app = $ir['github-app'];
+            }
             if ($app !== null) {
                 $ghAppId = trim((string)($app['appid'] ?? ($app['Client ID'] ?? '')));
                 $cfg['gh_app_id'] = $ghAppId;

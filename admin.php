@@ -2993,7 +2993,11 @@ function applyTicketImgs(desc, images) {
         return m;
     });
     const left = images.filter(function(u, k) { return !used[k]; });
-    if (left.length) out += (out ? '\n\n' : '') + left.map(function(u) { return '![](' + u + ')'; }).join('\n\n');
+    if (left.length) out += (out ? '\n\n' : '') + left.map(function(u) {
+        // ★ 12-28 三级兜底：@local:xxx.png → /plugin/issue/xxx.png
+        if (typeof u === 'string' && u.indexOf('@local:') === 0) return '![](/plugin/issue/' + u.replace('@local:', '') + ')';
+        return '![](' + u + ')';
+    }).join('\n\n');
     return out;
 }
 

@@ -1303,7 +1303,108 @@ function ticketGhPushBacklog() {
     } elseif ($failed > 10) {
         $msg .= '（前10条失败: ' . implode('; ', array_slice($failDetails, 0, 10)) . ' 等）';
     }
-    success(['pushed' => $pushed, 'failed' => $failed, 'skipped' => 0, 'total' => count($rows), 'fail_details' => $failDetails], $msg);
+    $replyBacklog = ticketGhPushReplyBacklog($db, $token, $msg);
+    success(['pushed' => $pushed, 'failed' => $failed, 'skipped' => 0, 'total' => count($rows), 'fail_details' => $failDetails, 'reply_pushed' => $replyBacklog['pushed'], 'reply_failed' => $replyBacklog['failed']], $msg);
+}
+
+/**
+ * ★ 12-29 扩展：补推「已建 issue 但回复评论未同步」的工单。
+ *   场景：ghSyncCreate 成功建了 issue，但后续 ticketReply 里 ghSyncReply 因玩家
+ *   OAuth token 失效（Bad credentials）失败，回复留在本地未上 GitHub。
+ *   幂等依据：本地回复条数 vs GitHub issue 评论数（ghGetIssueComments 拉取，
+ *   按 [工单#id] 前缀识别系统评论），仅补推缺口部分。
+ *   用 ghAdminBotToken 代发，单条失败不阻塞其它。
+ */
+function ticketGhPushReplyBacklog($db, $token, &$msg) {
+    $res = ['pushed' => 0, 'failed' => 0];
+    // 确保列存在（幂等）
+    try { $db->exec("ALTER TABLE web_ticket_replies ADD COLUMN gh_synced INTEGER DEFAULT 0"); } catch (\Throwable $e) {}
+    // 已建 issue + 未关闭的工单
+    $st = $db->prepare("SELECT id, requester, status FROM web_tickets "
+        . "WHERE gh_issue_number != '' AND status NOT IN ('completed','withdrawn','rejected') ORDER BY id ASC LIMIT 200");
+    $tickets = [];
+    while ($r = $st->execute()->fetchArray(SQLITE3_ASSOC)) { $tickets[] = $r; }
+    if (empty($tickets)) {
+        return $res;
+    }
+    foreach ($tickets as $t) {
+        $tid = (int)$t['id'];
+        // 该工单未标记已同步的 user 回复（按时间升序，保序补推）
+        $stR = $db->prepare("SELECT id, sender, message, images FROM web_ticket_replies WHERE ticket_id = :id AND role = 'user' AND COALESCE(gh_synced, 0) = 0 ORDER BY id ASC");
+        $stR->bindValue(':id', $tid, SQLITE3_INTEGER);
+        $pending = [];
+        while ($r = $stR->execute()->fetchArray(SQLITE3_ASSOC)) { $pending[] = $r; }
+        if (empty($pending)) continue;
+        // 先查 GitHub 上已存在的本工单评论（按 [工单#id] 前缀 + 正文匹配识别已推），只补缺口
+        $existingBodies = ghExistingCommentBodiesForTicket($tid, $token);
+        $player = (string)($t['requester'] ?? '');
+        foreach ($pending as $rep) {
+            $repId = (int)$rep['id'];
+            $imgs = array_map('strval', (array)json_decode((string)($rep['images'] ?? ''), true));
+            $imgs = array_values(array_filter($imgs, function ($v) { return $v !== '' && $v !== 'null' && $v !== 'false'; }));
+            // 幂等：本地回复构造的评论正文（与 ghSyncReply 实名/匿名分支对称），与 GitHub 已有评论比对
+            $expectedBody = GH_TICKET_PREFIX . $tid . '][' . (string)$rep['sender'] . ']' . "\n\n" . (string)$rep['message'];
+            if (!empty($imgs)) {
+                $imgLines = [];
+                foreach ($imgs as $imgUrl) {
+                    if (strpos($imgUrl, '@local:') === 0) {
+                        $imgLines[] = '> 📎 附件图（服务器本地存储，需联系管理员查看原图）';
+                    } elseif (strpos($imgUrl, '@gh:') === 0) {
+                        $imgLines[] = '> 📎 ' . substr($imgUrl, 4);
+                    } else {
+                        $imgLines[] = '![' . $imgUrl . '](' . $imgUrl . ')';
+                    }
+                }
+                $expectedBody .= "\n\n" . implode("\n\n", $imgLines);
+            }
+            $already = in_array($expectedBody, $existingBodies, true);
+            $ok = $already ? true : ghSyncReply($tid, (string)$rep['message'], $token, (string)$rep['sender'], false, $imgs);
+            if ($ok) {
+                try {
+                    $stU = $db->prepare("UPDATE web_ticket_replies SET gh_synced = 1 WHERE id = :id");
+                    $stU->bindValue(':id', $repId, SQLITE3_INTEGER);
+                    $stU->execute();
+                } catch (\Throwable $ignored) {}
+                $res['pushed']++;
+            } else {
+                $res['failed']++;
+            }
+            usleep(300000); // 0.3s 间隔，防 GitHub 限流
+        }
+    }
+    if ($res['pushed'] > 0 || $res['failed'] > 0) {
+        $msg .= '；回复补推：成功 ' . $res['pushed'] . ' 条，失败 ' . $res['failed'] . ' 条';
+    }
+    return $res;
+}
+
+/**
+ * 拉取工单对应 issue 上由系统推过的评论原文集合（[工单#id] 前缀识别），
+ * 供补推幂等判定：本地回复按相同规则构造的正文已存在于该集合则视为已同步，避免重复评论。
+ * @return string[] 评论 body 原文列表（仅含带 [工单#id] 前缀的系统评论）
+ */
+function ghExistingCommentBodiesForTicket($ticketId, $token) {
+    try {
+        $cfg = ghGetCfg();
+        $repo = $cfg['gh_repo'] ?? '';
+        if ($repo === '') return [];
+        $issueNo = ghTicketIssueNumber($ticketId);
+        if ($issueNo === '') return [];
+        $r = ghApiRequest('GET', '/repos/' . $repo . '/issues/' . $issueNo . '/comments?per_page=100', null, $token);
+        if (empty($r['ok']) || !is_array($r['data'])) return [];
+        $out = [];
+        foreach ($r['data'] as $cm) {
+            $body = (string)($cm['body'] ?? '');
+            // 只认系统评论（带 [工单#id] 前缀）；玩家/第三方评论不拦
+            if (strpos($body, GH_TICKET_PREFIX . $ticketId . ']') === 0) {
+                $out[] = $body;
+            }
+        }
+        return $out;
+    } catch (\Throwable $e) {
+        ghLog('ghExistingCommentBodies ticket=' . $ticketId . ': ' . $e->getMessage());
+        return [];
+    }
 }
 
 // ★ 15m44z：后台管理员 GitHub 同步「当前状态」检测（供 admin.php admGhHint 显示用哪个账号/机器人/隐藏）

@@ -73,11 +73,25 @@ function ghAppInstallationToken() {
     $cfg = ghGetCfg();
     if (empty($cfg['gh_app_bot'])) return ''; // appbot 未启用
     $cacheFile = __DIR__ . '/gh_app_token_cache.json';
-    // 读缓存
-    if (is_readable($cacheFile)) {
-        $c = json_decode((string)file_get_contents($cacheFile), true);
-        if (is_array($c) && !empty($c['token']) && (int)($c['expires_at'] ?? 0) > time() + 300) {
-            return (string)$c['token'];
+    $altCacheFile = __DIR__ . '/.gh_app_token_cache.json';
+    // ★ 12-28 修：主缓存文件历史上被 root 拥有（旧部署手动产物），www 用户不可写，
+    //   过期后写新缓存必失败 → appbot 永久不可用（补推全部静默失败）。
+    //   写缓存按「主文件可写 → 主文件；否则写备用点文件（目录 www 可写）」落盘，读也两处都查。
+    // 读缓存（主 + 备用，取未过期且剩余>5min 的）
+    $pickValid = function (array $c) {
+        return is_array($c) && !empty($c['token']) && (int)($c['expires_at'] ?? 0) > time() + 300;
+    };
+    foreach ([$cacheFile, $altCacheFile] as $f) {
+        if (is_readable($f)) {
+            $c = json_decode((string)file_get_contents($f), true);
+            if ($pickValid($c)) {
+                // 命中主/备用任一有效缓存：若主文件已可写则回写主文件统一单一数据源
+                if ($f !== $cacheFile && is_writable($cacheFile)) {
+                    @file_put_contents($cacheFile, file_get_contents($f));
+                    @file_put_contents($f, '');
+                }
+                return (string)$c['token'];
+            }
         }
     }
     $jwt = ghAppJwt();
@@ -107,13 +121,25 @@ function ghAppInstallationToken() {
         return '';
     }
     $token = (string)$r['data']['token'];
-    // 缓存（installation token 有效期 1h，缓存 55min）
-    @file_put_contents($cacheFile, json_encode([
+    $cacheJson = json_encode([
         'token' => $token,
         'expires_at' => time() + 3300,
         'installation_id' => $instId,
-    ]));
-    @chmod($cacheFile, 0600);
+    ]);
+    // 写缓存：主文件优先；主文件不可写（root 残留）则写备用点文件（www 可写目录）
+    $written = false;
+    if (@file_put_contents($cacheFile, $cacheJson) !== false) {
+        @chmod($cacheFile, 0644);
+        @file_put_contents($altCacheFile, ''); // 清掉备用，保持单一数据源
+        $written = true;
+    } elseif (@file_put_contents($altCacheFile, $cacheJson) !== false) {
+        @chmod($altCacheFile, 0644);
+        $written = true;
+        ghLog('appbot token cache: 主文件不可写，已写备用缓存 ' . $altCacheFile);
+    }
+    if (!$written) {
+        ghLog('appbot token cache: 主/备均不可写，本次不缓存（token 仍可用，下轮重新申请）');
+    }
     return $token;
 }
 
@@ -304,6 +330,10 @@ function ghSyncCreate($ticketId, $player, $title, $description, $images = [], $t
                 // @gh:附件图N:文件名（图床没配时的回退占位）→ 只显示文件名，让玩家去 GitHub 传原图
                 $label = str_replace('@gh:', '', $u);
                 $bodyParts[] = '📎 附件' . ($i + 1) . '：`' . $label . '`（需在 GitHub issue 上传原图）';
+            } elseif (is_string($u) && strpos($u, '@local:') === 0) {
+                // ★ 12-28 三级兜底：GitHub+图床均失败 → 图片存本地 ./issue/，issue body 标注服务器路径
+                $fname = str_replace('@local:', '', $u);
+                $bodyParts[] = '📎 附件' . ($i + 1) . '：`' . $fname . '`（服务器本地存储，需联系管理员查看原图）';
             } elseif (is_string($u) && (strpos($u, 'http://') === 0 || strpos($u, 'https://') === 0)) {
                 // ★ 15m44v: 真实图床 URL → markdown 图片语法嵌进 issue body。
                 //   GitHub 会把 ![](外链) 的图片自动转存到 user-images.githubusercontent.com CDN，
@@ -346,7 +376,7 @@ function ghSyncCreate($ticketId, $player, $title, $description, $images = [], $t
  *   bot 建的单 → 评论不写提单人名字（匿名工单，提单信息只记 PHP 后台）；
  *   实名单     → 评论带 [玩家名] 角色标记（提单人是本人，公开无妨）。
  */
-function ghSyncReply($ticketId, $message, $token, $sender, $adminAnon = false) {
+function ghSyncReply($ticketId, $message, $token, $sender, $adminAnon = false, $replyImages = []) {
     $cfg = ghGetCfg();
     if (!$cfg['gh_enabled']) return false;
     if ($token === '') return false;
@@ -401,6 +431,20 @@ function ghSyncReply($ticketId, $message, $token, $sender, $adminAnon = false) {
     } else {
         // 实名单：写 [工单#id][玩家名] 角色标记
         $body = GH_TICKET_PREFIX . $ticketId . '][' . $sender . ']' . "\n\n" . $message;
+    }
+    // ★ 12-28：回复附件图同步到 issue 评论
+    if (!empty($replyImages)) {
+        $imgLines = [];
+        foreach ($replyImages as $imgUrl) {
+            if (strpos($imgUrl, '@local:') === 0) {
+                $imgLines[] = '> 📎 附件图（服务器本地存储，需联系管理员查看原图）';
+            } elseif (strpos($imgUrl, '@gh:') === 0) {
+                $imgLines[] = '> 📎 ' . substr($imgUrl, 4);
+            } else {
+                $imgLines[] = '![' . $imgUrl . '](' . $imgUrl . ')';
+            }
+        }
+        $body .= "\n\n" . implode("\n\n", $imgLines);
     }
     $r = ghApiRequest('POST', '/repos/' . $repo . '/issues/' . $issueNo . '/comments', ['body' => $body], $token);
     if (!$r['ok']) ghLog('issue comment failed: ' . $r['msg']);
