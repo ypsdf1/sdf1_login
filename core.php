@@ -239,7 +239,19 @@ if (!function_exists('dbSplitMigrateIfNeeded')) {
      */
     function dbSplitMigrateIfNeeded() {
         static $done = false;
-        if ($done) return;
+        // ★ 12-28 修复（根除 weblogin_tokens 读 web.db/写 Java.db 的 FPM 多 worker 竞态）：
+        //   旧的 `if ($done) return;` 是进程级一次性短路——某个 worker 在切分完成前
+        //   把 $done 置 true 并 SDF_SPLIT_FALLBACK_WEB=true（java 侧指向空 web.db），
+        //   之后该 worker 再也不重查文件；而切分完成后其它 worker 指向 Java.db。
+        //   Java 推送写 Java.db，玩家校验落到旧 worker 读 web.db 空表 → DENIED → 401 → 回登录页。
+        //   现改为：仅当「本进程已确认 且 文件标记/共库前提仍然成立」时短路，
+        //   否则每次重查文件——确保任何 worker 在切分标记出现后立刻一致指向 Java.db。
+        if ($done) {
+            if (empty($GLOBALS['SDF_SPLIT_FALLBACK_WEB'])) {
+                return;   // 本进程已切分完成（fallback 已 unset），文件不会回退，短路
+            }
+            $done = false; // 本进程仍在共库模式 → 切分可能刚完成，重查文件标记
+        }
         // ★ MySQL 模式不切分：两侧数据都在 MySQL 里，SQLite 文件已不再使用。
         //   不加这个判断的话，mode=mysql 时仍会把 web.db 白切一遍（11MB 约 18 秒）
         //   并生成一个永远用不到的 Java.db。
@@ -3570,13 +3582,22 @@ function validateWebAccess($webToken, $action = 'view', $password = null, $ipAdd
     $db = getDB();
 
     // 1. 验证token
-    $stmt = $db->prepare("SELECT * FROM weblogin_tokens WHERE web_token = :token");
-    $stmt->bindValue(':token', $webToken, SQLITE3_TEXT);
-    $result = $stmt->execute();
-    $row = $result->fetchArray(SQLITE3_ASSOC);
+    // ★ 12-28 修复（兜底层）：token 查不到时短重试（最多 2 次，每次 0.5s）。
+    //   根因是 dbSplitMigrateIfNeeded 的 FPM 多 worker 状态不一致（写 Java.db / 读空 web.db），
+    //   已在 dbSplitMigrateIfNeeded 源头修复；此处为双保险——即便仍有 worker 处于切换窗口，
+    //   0.5s 后其 dbOpen 会重查文件标记并指向 Java.db，token 即可命中，避免单次 DENIED 直接 401。
+    $row = null;
+    for ($attempt = 0; $attempt < 3; $attempt++) {
+        $stmt = $db->prepare("SELECT * FROM weblogin_tokens WHERE web_token = :token");
+        $stmt->bindValue(':token', $webToken, SQLITE3_TEXT);
+        $result = $stmt->execute();
+        $row = $result->fetchArray(SQLITE3_ASSOC);
+        if ($row) break;
+        if ($attempt < 2) { usleep(500000); continue; }   // 0.5s 后再查
+    }
 
     if (!$row) {
-        @error_log("[validateWebAccess] DENIED: token not found in DB. Token prefix: " . substr($webToken, 0, 20) . "...");
+        @error_log("[validateWebAccess] DENIED: token not found in DB (after retries). Token prefix: " . substr($webToken, 0, 20) . "...");
         return ['ok' => false, 'mode' => 'denied', 'message' => '无效的登录Token'];
     }
 

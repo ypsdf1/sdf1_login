@@ -711,8 +711,36 @@ function ticketCreate() {
                 if (!empty($r['ok'])) {
                     $resolved[] = $r['url'];   // raw.githubusercontent.com 链接
                 } else {
-                    // 推仓失败 → 回退 @gh: 文件名占位（让玩家去 GitHub 手动传原图）
-                    $resolved[] = '@gh:附件图' . (count($resolved) + 1) . ':' . $orig;
+                    // ★ 12-28 修复：git仓推送失败 → 回退图床（EasyImages）拿真实 URL，避免把占位符写进 issue
+                    $fallbackOk = false;
+                    if (is_file($tmp) && function_exists('easyUploadFile')) {
+                        $fr = easyUploadFile($tmp, $orig, true); // force=true 不受 gh_type 互斥限制
+                        if (!empty($fr['ok'])) {
+                            $resolved[] = $fr['url'];
+                            $fallbackOk = true;
+                            if (function_exists('ghLog')) ghLog('imgrepo→图床回退成功 ticket=' . $ticketId . ' url=' . $fr['url']);
+                        }
+                    }
+                    if (!$fallbackOk && is_file($tmp)) {
+                        // ★ 12-28 三级兜底：GitHub+图床均失败 → 存本地 ./issue/ 目录，图片永不丢失
+                        //   命名：YmdHis_玩家名.原扩展名，如 202612281805youpaishidifu.png
+                        $issueDir = __DIR__ . '/../issue/';
+                        if (!is_dir($issueDir)) @mkdir($issueDir, 0755, true);
+                        $ext = strtolower(pathinfo($orig, PATHINFO_EXTENSION));
+                        if ($ext === '' || strlen($ext) > 5) $ext = 'png';
+                        $localName = date('YmdHis') . $player . '.' . $ext;
+                        $localPath = $issueDir . $localName;
+                        if (@copy($tmp, $localPath)) {
+                            $resolved[] = '@local:' . $localName;
+                            if (function_exists('ghLog')) ghLog('imgrepo+图床失败→本地兜底 ticket=' . $ticketId . ' file=' . $localName);
+                            $fallbackOk = true;
+                        }
+                    }
+                    if (!$fallbackOk) {
+                        // 全部失败（含本地写入）→ 落 @gh: 占位（最坏情况，让玩家手动传）
+                        if (function_exists('ghLog')) ghLog('imgrepo+图床+本地均失败，落占位 ticket=' . $ticketId . ' orig=' . $orig);
+                        $resolved[] = '@gh:附件图' . (count($resolved) + 1) . ':' . $orig;
+                    }
                 }
                 @unlink($tmp); // 清临时文件
             } else {
@@ -864,13 +892,13 @@ function ticketReply() {
     $player = $info['player'];
     $id = (int)getParam('id', 0);
     $message = trim(getParam('message', ''));
-    
+
     if ($id <= 0) error('无效的工单ID');
-    if (empty($message)) error('回复内容不能为空');
+    if (empty($message) && empty($_FILES)) error('回复内容不能为空');
     if (mb_strlen($message) > 5000) error('回复内容不能超过5000字');
-    
+
     $db = getDB();
-    
+
     // 检查工单状态和权限
     $stmt = $db->prepare("SELECT * FROM web_tickets WHERE id = :id");
     $stmt->bindValue(':id', $id, SQLITE3_INTEGER);
@@ -878,44 +906,130 @@ function ticketReply() {
     if (!$ticket) error('工单不存在');
     if ($ticket['requester'] !== $player) error('只能回复自己的工单');
     // ★ 15m44w 续7（#43 实锤）：终态(completed/withdrawn/rejected)一律禁止玩家再回复。
-    //   旧逻辑只拦 withdrawn/rejected 漏了 completed → 玩家在已完结工单连发「确认关单」
-    //   (两条 14:48:45+14:49:03)，且下方会把 status 强行改回 replied → 终态复活 → 反复拉扯。
     if (in_array($ticket['status'], ['withdrawn', 'rejected', 'completed'])) error('该工单已关闭，无法回复');
-    
+
+    // ★ 12-28：回复附件上传（复用建单三级兜底链）
+    $replyImages = [];
+    $replyHasFiles = isset($_FILES['images[]']) || isset($_FILES['images']) || isset($_FILES['image']);
+    if ($replyHasFiles) {
+        $cfg = loadImgJson();
+        $maxImages = max(1, (int)($cfg['max_images'] ?? 3));
+        $maxBytes  = max(1, (int)($cfg['max_size_mb'] ?? 2)) * 1024 * 1024;
+        $allowedExts = array_map('strtolower', (array)($cfg['allowed_exts'] ?? ['jpg','jpeg','png']));
+
+        // 兼容三种字段名（与 uploadTicketFiles 一致）
+        $files = null;
+        if (isset($_FILES['images[]']) && is_array($_FILES['images[]']) && !empty($_FILES['images[]']['name'])) {
+            $files = $_FILES['images[]'];
+        } elseif (isset($_FILES['images']) && is_array($_FILES['images'])) {
+            $files = $_FILES['images'];
+            if (!isset($files['name']) || !is_array($files['name'])) {
+                $files = ['name' => [$files['name'] ?? ''], 'tmp_name' => [$files['tmp_name'] ?? ''], 'size' => [$files['size'] ?? 0], 'error' => [$files['error'] ?? UPLOAD_ERR_NO_FILE]];
+            }
+        } elseif (isset($_FILES['image']) && is_array($_FILES['image'])) {
+            $f = $_FILES['image'];
+            $files = ['name' => [$f['name'] ?? ''], 'tmp_name' => [$f['tmp_name'] ?? ''], 'size' => [$f['size'] ?? 0], 'error' => [$f['error'] ?? UPLOAD_ERR_NO_FILE]];
+        }
+
+        if (!empty($files) && is_array($files) && !empty($files['name'])) {
+            $names = $files['name']; $tmps = $files['tmp_name'];
+            $sizes = $files['size']; $errs = $files['error'];
+            for ($i = 0; $i < count($names); $i++) {
+                if ((int)$errs[$i] !== UPLOAD_ERR_OK) {
+                    if ((int)$errs[$i] === UPLOAD_ERR_NO_FILE) continue;
+                    $msgs = [UPLOAD_ERR_INI_SIZE=>'图片超过服务器单文件大小上限',UPLOAD_ERR_FORM_SIZE=>'图片超过表单大小上限',
+                              UPLOAD_ERR_PARTIAL=>'图片上传中断，请重试',UPLOAD_ERR_NO_TMP_DIR=>'服务器临时目录缺失',
+                              UPLOAD_ERR_CANT_WRITE=>'服务器写入临时文件失败'];
+                    error(isset($msgs[(int)$errs[$i]]) ? $msgs[(int)$errs[$i]] : ('图片上传错误码 '.$errs[$i]));
+                }
+                if (count($replyImages) >= $maxImages) break;
+                $orig = sanitizeImageFileName(basename((string)$names[$i]));
+                $ext = strtolower(pathinfo($orig, PATHINFO_EXTENSION));
+                if (!in_array($ext, $allowedExts, true)) {
+                    $okExts = array_merge($allowedExts, ['jfif']);
+                    if (!in_array($ext, $okExts, true)) error('仅支持后缀 ' . implode(' / ', $allowedExts));
+                }
+                if ((int)$sizes[$i] > $maxBytes) error('单张图不能超过 ' . round($maxBytes / 1048576, 1) . 'MB');
+                if (!is_uploaded_file($tmps[$i])) error('非法上传');
+
+                // 三级兜底链：GitHub 图仓 → 图床 → 本地 ./issue/
+                $tmpKeepDir = dirname(__DIR__) . '/db/tmp_replies';
+                if (!is_dir($tmpKeepDir)) @mkdir($tmpKeepDir, 0755, true);
+                $tmpKeepPath = $tmpKeepDir . '/' . date('Ymd_His') . '_' . mt_rand(1000, 9999) . '_' . $orig;
+                if (!@copy($tmps[$i], $tmpKeepPath)) error('附件暂存失败');
+
+                $resolved = '';
+                // ① GitHub 图仓
+                if (!empty($cfg['gh_enabled']) && isset($cfg['imgrepo_mode']) && $cfg['imgrepo_mode'] === 'gh') {
+                    try {
+                        if (function_exists('ghImgRepoPush')) {
+                            // 签名：ghImgRepoPush($player, $ticketId, $title, $tmpPath, $origName) → 返回 ['ok'=>, 'url'=>]
+                            $pushTitle = isset($ticket['title']) ? $ticket['title'] : ('工单#' . $id);
+                            $pushed = ghImgRepoPush($player, $id, $pushTitle, $tmpKeepPath, $orig);
+                            if (!empty($pushed['ok']) && !empty($pushed['url'])) $resolved = $pushed['url'];
+                        }
+                    } catch (\Throwable $ignored) {}
+                }
+                // ② 图床
+                if ($resolved === '' && function_exists('easyUploadFile')) {
+                    $fr = easyUploadFile($tmpKeepPath, $orig, true);
+                    if (!empty($fr['ok'])) $resolved = $fr['url'];
+                }
+                // ③ 本地 ./issue/
+                if ($resolved === '') {
+                    $issueDir = __DIR__ . '/../issue/';
+                    if (!is_dir($issueDir)) @mkdir($issueDir, 0755, true);
+                    $localName = date('YmdHis') . $player . '.' . $ext;
+                    if (@copy($tmpKeepPath, $issueDir . $localName)) {
+                        $resolved = '@local:' . $localName;
+                    }
+                }
+                // ④ 兜底占位（全失败）
+                if ($resolved === '') {
+                    $resolved = '@gh:附件图' . (count($replyImages) + 1) . ':' . $orig;
+                }
+                $replyImages[] = $resolved;
+                @unlink($tmpKeepPath);
+            }
+        }
+    }
+
     $now = time();
     $db->exec('BEGIN IMMEDIATE');
     try {
-        // ★ 15m44w 续7（用户实锤·前端锁误解锁连点）：后端兜底去重。
-        //   前端「回复」按钮点一次即锁，但页面跳转/重渲染会把锁误解锁，玩家连点两次
-        //   相同内容 → 后端若不校验会产生重复回复。此处：同玩家对同工单【最近 5s 内
-        //   完全相同内容】的回复丢弃（幂等），正常不同内容不受影响。
+        // 确保 images 列存在
+        try {
+            $db->exec("ALTER TABLE web_ticket_replies ADD COLUMN images TEXT DEFAULT ''");
+        } catch (Exception $e) { /* 列已存在 */ }
+
+        // ★ 15m44w 续7（用户实锤·连点漏发）：后端兜底去重。
         $dup = $db->prepare("SELECT COUNT(*) AS cnt FROM web_ticket_replies WHERE ticket_id = :id AND sender = :s AND role = 'user' AND message = :m AND created_at > :t0");
         $dup->bindValue(':id', $id, SQLITE3_INTEGER);
         $dup->bindValue(':s', $player, SQLITE3_TEXT);
         $dup->bindValue(':m', $message, SQLITE3_TEXT);
         $dup->bindValue(':t0', $now - 5, SQLITE3_INTEGER);
-        // ★ 线上双库路由(SdfDbRouter)走 MySQL 时 SdfMySqlResult 只实现 fetchArray、未实现
-        //   fetchSingle，故去重计数一律用 fetchArray 取第一行第一列（跨 SQLite/MySQL 通用）。
         $dupRow = $dup->execute()->fetchArray(SQLITE3_ASSOC);
         $dupCnt = $dupRow ? (int)(isset($dupRow['cnt']) ? $dupRow['cnt'] : array_values($dupRow)[0]) : 0;
         if ($dupCnt > 0) {
             $db->exec('ROLLBACK');
             error('回复已提交，请勿重复发送');
         }
-        // 插入回复
-        $stmt = $db->prepare("INSERT INTO web_ticket_replies (ticket_id, sender, role, message, created_at) VALUES (:tid, :sender, 'user', :msg, :now)");
+        // 插入回复（带附件图）
+        $imagesJson = !empty($replyImages) ? json_encode($replyImages, JSON_UNESCAPED_UNICODE) : '';
+        $stmt = $db->prepare("INSERT INTO web_ticket_replies (ticket_id, sender, role, message, images, created_at) VALUES (:tid, :sender, 'user', :msg, :imgs, :now)");
         $stmt->bindValue(':tid', $id, SQLITE3_INTEGER);
         $stmt->bindValue(':sender', $player, SQLITE3_TEXT);
         $stmt->bindValue(':msg', $message, SQLITE3_TEXT);
+        $stmt->bindValue(':imgs', $imagesJson, SQLITE3_TEXT);
         $stmt->bindValue(':now', $now, SQLITE3_INTEGER);
         $stmt->execute();
-        
+
         // 更新工单状态为已回复
         $stmt = $db->prepare("UPDATE web_tickets SET status = 'replied', updated_at = :now WHERE id = :id");
         $stmt->bindValue(':now', $now, SQLITE3_INTEGER);
         $stmt->bindValue(':id', $id, SQLITE3_INTEGER);
         $stmt->execute();
-        
+
         $db->exec('COMMIT');
     } catch (Exception $e) {
         $db->exec('ROLLBACK');
@@ -948,7 +1062,17 @@ function ticketReply() {
                 }
             } catch (\Throwable $ignored) {}
         }
-        $ghSyncOk = ghSyncReply($id, $message, $ghToken, $player);
+        $ghSyncOk = ghSyncReply($id, $message, $ghToken, $player, false, $replyImages);
+        // ★ 12-29 修复：玩家 OAuth token 失效（Bad credentials）时回退到 bot/admin 代发 token 重试，
+        //   避免"Web 回复成功但 GitHub issue #42 看不到评论"。
+        if (!$ghSyncOk) {
+            $botToken = function_exists('ghAdminBotToken') ? ghAdminBotToken($id) : '';
+            if ($botToken !== '' && $botToken !== $ghToken) {
+                ghLog('reply retry with bot token ticket=' . $id);
+                $ghSyncOk = ghSyncReply($id, $message, $botToken, $player, false, $replyImages);
+                if ($ghSyncOk) $ghToken = $botToken;
+            }
+        }
         $ghLabel = ghSyncLabel($id, 'user_reply', $ghToken);
     } catch (\Throwable $ignored) { $ghSyncOk = false; $ghLabel = false; }
 
@@ -1038,6 +1162,10 @@ function ticketListAll() {
             message TEXT NOT NULL,
             created_at INTEGER NOT NULL
         )");
+        // ★ 12-28：老库补 images 列（回复附件图 URL 列表，JSON 数组）
+        try {
+            $db->exec("ALTER TABLE web_ticket_replies ADD COLUMN images TEXT DEFAULT ''");
+        } catch (Exception $e) { /* 列已存在 */ }
         $db->exec("CREATE INDEX IF NOT EXISTS idx_wt_requester ON web_tickets(requester)");
         $db->exec("CREATE INDEX IF NOT EXISTS idx_wt_status ON web_tickets(status)");
         $db->exec("CREATE INDEX IF NOT EXISTS idx_wt_assigned ON web_tickets(assigned_to)");

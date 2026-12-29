@@ -584,7 +584,57 @@ if ($currentVersion !== $BUILD_VERSION) {
         }
         localStorage.setItem('sdf1_build_version', buildVersion);
     })();
-    const API = 'api/';
+    // ★ 12-28 修复：API 路径跟随 player.php 实际部署目录自适应，不再硬编码 'api/'。
+    //   根因：根目录没有 /api/ 子目录（只有 /plugin/、/test12/ 里有），旧版 const API='api/'
+    //   在根 /player.php 下会被解析成 /api/ → nginx 404 HTML → res.json() 崩、工单不入库。
+    //   现按 player.php 所在目录算：player.php 在根 → 'api/'；在 /plugin/ → '/plugin/api/'；在 /test12/ → '/test12/api/'。
+    //   用绝对路径保证无论页面在哪个目录打开，请求都落到正确的前端文件位置。
+    (function() {
+        // 取当前 player.php 的路径前缀（去掉文件名 player.php 本身）
+        let p = location.pathname;
+        if (p.slice(-10) === 'player.php') p = p.slice(0, p.length - 10);
+        // p 形如 '' (根) / '/plugin/' / '/test12/'
+        // ★ 12-28 致命BUG修复：原先 p.replace(/\/$/, '') 去掉末尾 '/', 再拼 'api/'
+        //   在 /plugin/ 下得到 '/pluginapi/'（404）→ 所有 API 请求全落空 → 永远卡在「登录验证中(第1/3次)」！
+        //   现统一以 '/' 拼接：根 → 'api/'；/plugin/ → '/plugin/api/'；/test12/ → '/test12/api/'
+        window.__TICKET_API_BASE = p.replace(/\/$/, '');
+    })();
+    // 实际 API 常量 = 部署目录 + '/api/'（根目录时前缀为空，即 'api/'）
+    const API = (window.__TICKET_API_BASE ? window.__TICKET_API_BASE + '/' : '') + 'api/';
+
+    // ★ 12-28 修复：JSON 响应防御 + 路径纠偏。
+    //   场景：根目录 /player.php 走相对路径会命中 404 HTML（nginx 无 /api alias），
+    //   或 token 过期/中间层返回非 JSON，旧版直接 res.json() 抛 "res.json() is not a function"。
+    //   现统一用 safeJsonResponse 包一层：先按 JSON 解，失败再按文本取；401 给出"请重新登录"。
+    async function safeJsonResponse(res) {
+        // ★ 12-29 二次加固：自动 await 传入的 Promise<Response>（根除任何漏 await 的调用点），
+        //   且不假设 res.headers 存在。诊断信息写入 console 便于定位异常来源。
+        try {
+            if (res && typeof res.then === 'function') res = await res;
+        } catch (pe) {
+            console.warn('[safeJsonResponse] Promise rejected:', pe);
+            return { data: { success: false, message: '网络请求失败: ' + (pe && pe.message || pe) }, status: 0, raw: '' };
+        }
+        const status = (res && typeof res.status === 'number') ? res.status : 0;
+        let data = null, raw = '';
+        try {
+            if (res && typeof res.text === 'function') {
+                raw = await res.text();
+                if (raw) {
+                    try { data = JSON.parse(raw); }
+                    catch (pe) {
+                        data = { success: false, message: (status === 401) ? '登录已过期，请重新登录' : ('服务器返回非 JSON (HTTP ' + status + ')') };
+                    }
+                }
+            } else {
+                console.warn('[safeJsonResponse] 非 Response 对象:', res, new Error().stack);
+                data = { success: false, message: '无效的响应对象(' + Object.prototype.toString.call(res) + ')' };
+            }
+        } catch (e) {
+            data = { success: false, message: '网络异常: ' + e.message };
+        }
+        return { data: data, status: status, raw: raw };
+    }
     let TOKEN = new URLSearchParams(location.search).get('token') || localStorage.getItem('sdf1_token') || '';
     let IS_PREVIEW = !TOKEN;
     let currentPlayer = localStorage.getItem('sdf1_player') || new URLSearchParams(location.search).get('login') || '';
@@ -594,6 +644,12 @@ if ($currentVersion !== $BUILD_VERSION) {
     let currentPage = 'dashboard';
     let AUTHENTICATED = false;
     let NEED_PASSWORD = false;
+    // ★ 12-28 修复：401 重试计数 + 重试定时器。
+    //   旧 bug：syncLogin 的 600s 清理 + Java 高频推送 token 反复覆盖 created_at 导致竞态，
+    //   token 在 5s~230s 内反复被清。玩家端一次 401 就清 localStorage + 踢回登录页 → "整个登录崩了"。
+    //   现改为：401 先保留登录态，3 次重试窗口（每次 2s）再清，给 Java 续期/清理竞态留缓冲。
+    let _authFailCount = 0;
+    let _authRetryTimer = null;
 
     // 初始化 — 回档9bae160版本的token处理逻辑
     (function() {
@@ -639,7 +695,10 @@ if ($currentVersion !== $BUILD_VERSION) {
             url.searchParams.set('web_token', TOKEN);
             url.searchParams.set('access_action', action);
             const res = await fetch(url);
-            const data = await res.json();
+            const jr = await safeJsonResponse(res);
+            const data = jr.data;
+            // ★ 验证成功重置失败计数（重试窗口用尽后恢复正常）
+            _authFailCount = 0;
 
             if (data.success) {
                 AUTHENTICATED = true;
@@ -691,28 +750,53 @@ if ($currentVersion !== $BUILD_VERSION) {
                 if (callback) callback({ok: false, blacklisted: true, player: currentPlayer, message: data.message});
                 showBlacklistedMessage(data.message || '你已被拉黑');
             } else {
-                // Token无效 → 清除缓存，进入游客模式
+                // ★ 12-28 修复：区分「明确过期/无效」与「瞬时路由/网络异常」。
+                //   后端已能明确返回"登录Token已过期"，这种不需要 3 次重试，立即引导重新在游戏内获取 token；
+                //   仅当消息为空（可能是非 JSON/路由切换窗口导致的伪 401）才走 3 次重试缓冲。
+                const msgText = String(data.message || '');
+                const definiteInvalid = /过期|无效|失效/.test(msgText);
+                if (definiteInvalid) {
+                    _authFailCount = 3;   // 跳过重试，直接进入下方失效处理
+                }
                 AUTHENTICATED = false;
+                _authFailCount++;
+                if (_authFailCount < 3) {
+                    document.getElementById('playerInfo').textContent = '登录验证中(第' + _authFailCount + '/3次)...';
+                    clearTimeout(_authRetryTimer);
+                    _authRetryTimer = setTimeout(function() { checkAccess(action, callback); }, 2000);
+                    return;
+                }
+                // 重试耗尽 → 清除缓存，引导重新登录
                 TOKEN = '';
                 IS_PREVIEW = true;
+                _authFailCount = 0;
                 localStorage.removeItem('sdf1_token');
                 localStorage.removeItem('sdf1_player');
                 currentPlayer = '';
-                document.getElementById('playerInfo').textContent = '游客模式';
+                document.getElementById('playerInfo').textContent = '登录已失效，请重新登录';
                 document.getElementById('previewBadge').style.display = 'inline';
                 document.querySelector('.guest-center-login').classList.add('show');
                 showLoginPrompt();
                 startGuestLoginTimer();
-                if (callback) callback({ok: false, message: data.message});
+                if (callback) callback({ok: false, message: data.message || '登录已失效，请重新登录'});
             }
         } catch (e) {
+            // ★ 12-28 修复：网络异常/非 JSON 响应 → 保留登录态，自动重试
             AUTHENTICATED = false;
+            _authFailCount++;
+            if (_authFailCount < 3) {
+                document.getElementById('playerInfo').textContent = '网络异常(第' + _authFailCount + '/3次)...';
+                clearTimeout(_authRetryTimer);
+                _authRetryTimer = setTimeout(function() { checkAccess(action, callback); }, 2000);
+                return;
+            }
             TOKEN = '';
             IS_PREVIEW = true;
+            _authFailCount = 0;
             localStorage.removeItem('sdf1_token');
             localStorage.removeItem('sdf1_player');
             currentPlayer = '';
-            document.getElementById('playerInfo').textContent = '游客模式';
+            document.getElementById('playerInfo').textContent = '网络异常，请刷新重试';
             document.getElementById('previewBadge').style.display = 'inline';
             document.querySelector('.guest-center-login').classList.add('show');
             showLoginPrompt();
@@ -4362,8 +4446,13 @@ if ($currentVersion !== $BUILD_VERSION) {
             url.searchParams.set('token', TOKEN);
             if (ticketState.filter !== 'all') url.searchParams.set('status', ticketState.filter);
             const res = await fetch(url);
-            const data = await res.json();
-            if (!data.success) { el.innerHTML = `<div class="card"><h2>📋 工单系统</h2><p style="color:var(--red)">${data.message}</p></div>`; return; }
+            const jr = await safeJsonResponse(res);
+            const data = jr.data;
+            if (res.status === 401) {
+                try { localStorage.removeItem('sdf1_token'); localStorage.removeItem('sdf1_player'); } catch (_) {}
+                TOKEN = ''; currentPlayer = ''; AUTHENTICATED = false;
+            }
+            if (!data.success) { el.innerHTML = `<div class="card"><h2>📋 工单系统</h2><p style="color:var(--red)">${res.status === 401 ? '登录已过期，请重新登录' : data.message}</p></div>`; return; }
 
             const list = data.data.list;
             let html = `<div class="card"><h2>📋 我的工单 (${data.data.total})</h2>${renderTicketNav()}`;
@@ -4430,6 +4519,20 @@ if ($currentVersion !== $BUILD_VERSION) {
                     <span style="color:var(--dim);font-size:11px">${rDate}</span>
                 </div>
                 <div style="font-size:14px;line-height:1.6">${renderMarkdown(r.message)}</div>
+                ${(() => {
+                    // ★ 12-28：回复附件图渲染（同 applyTicketImgs 逻辑）
+                    let imgs = r.images;
+                    if (typeof imgs === 'string' && imgs) { try { imgs = JSON.parse(imgs); } catch(_){ imgs = []; } }
+                    if (!imgs || !Array.isArray(imgs) || !imgs.length) return '';
+                    const items = imgs.map(function(u) {
+                        if (typeof u !== 'string') return '';
+                        if (u.indexOf('@local:') === 0) return '<p style="margin:4px 0"><img src="/plugin/issue/' + u.replace('@local:','') + '" style="max-width:100%;max-height:200px;border-radius:4px"></p>';
+                        if (u.indexOf('@gh:') === 0) return '<p style="margin:4px 0;color:var(--dim);font-size:12px">📎 ' + u.replace('@gh:','').replace(/附件图\d+:/,'') + '</p>';
+                        if (u.indexOf('http') === 0) return '<p style="margin:4px 0"><img src="' + u + '" style="max-width:100%;max-height:200px;border-radius:4px"></p>';
+                        return '';
+                    }).join('');
+                    return '<div style="margin-top:6px">' + items + '</div>';
+                })()}
             </div>`;
         }
         return out;
@@ -4453,7 +4556,12 @@ if ($currentVersion !== $BUILD_VERSION) {
                 url.searchParams.set('token', TOKEN);
                 url.searchParams.set('id', id);
                 const res = await fetch(url);
-                const data = await res.json();
+                const jrP = await safeJsonResponse(res);
+                const data = jrP.data;
+                if (res.status === 401) {
+                    try { localStorage.removeItem('sdf1_token'); localStorage.removeItem('sdf1_player'); } catch (_) {}
+                    TOKEN = ''; currentPlayer = ''; AUTHENTICATED = false; stopTicketPoll(); return;
+                }
                 if (!data.success || !data.data) return;   // 失败/无权 → 静默跳过本轮
                 const t = data.data;
                 const sig = ticketRepliesSig(t.replies);
@@ -4553,8 +4661,9 @@ if ($currentVersion !== $BUILD_VERSION) {
             // ★ 15m44v: fetch 带 token，后端据此验活该玩家 GitHub token，返回 gh_authorized。
             //   根治"重新进表单 URL 无 gh_ok 就误判未授权"——现在只要 token 真有效就显示已授权。
             const res = await fetch(API + 'gh_cfg.php?token=' + encodeURIComponent(TOKEN));
-            const data = await res.json();
-            const d = (data.success && data.data) ? data.data : null;
+            const jrGh = await safeJsonResponse(res);
+            const data = jrGh.data;
+            const d = (data && data.success && data.data) ? data.data : null;
             if (d && d.gh_enabled) {
                 box.style.display = '';
                 const txt = document.getElementById('ghAuthText');
@@ -4772,6 +4881,10 @@ if ($currentVersion !== $BUILD_VERSION) {
         if (!images || !images.length) return out;
         // ★ 15m44n: 渲染项 —— http(s)=真实图床图片; @gh:=GitHub 模式附件占位(只显示文件名，不当图片渲染)
         const imgItem = function(u) {
+            // ★ 12-28 三级兜底：@local:xxx.png → 渲染为 /plugin/issue/xxx.png（本机直连）
+            if (typeof u === 'string' && u.indexOf('@local:') === 0) {
+                return '![](/plugin/issue/' + u.replace('@local:', '') + ')';
+            }
             return (typeof u === 'string' && u.indexOf('@gh:') === 0)
                 ? ('📎 ' + u.replace('@gh:', '').replace(/附件图\d+:/, ''))   // @gh:附件图1:name.png → 📎 name.png
                 : '![](' + u + ')';
@@ -4859,7 +4972,12 @@ if ($currentVersion !== $BUILD_VERSION) {
                     body: JSON.stringify({type, title, description: desc, images: ticketState.images || []})
                 });
             }
-            const data = await res.json();
+            const jr2 = await safeJsonResponse(res);
+            const data = jr2.data;
+            if (res.status === 401) {
+                try { localStorage.removeItem('sdf1_token'); localStorage.removeItem('sdf1_player'); } catch (_) {}
+                TOKEN = ''; currentPlayer = ''; AUTHENTICATED = false;
+            }
             if (data.success) {
                 // 15m44f：提交成功才把描述里的 [图片N] 占位符替换成 markdown 图片
                 //   （暂存阶段保留 [图片N] 占位符便于用户在描述框定位；提交时替换）
@@ -4901,8 +5019,13 @@ if ($currentVersion !== $BUILD_VERSION) {
             url.searchParams.set('token', TOKEN);
             url.searchParams.set('id', id);
             const res = await fetch(url);
-            const data = await res.json();
-            if (!data.success) { el.innerHTML = `<div class="card"><p style="color:var(--red)">${data.message}</p><button class="btn" onclick="ticketState.view='list';renderTicket(document.getElementById('content'))">返回</button></div>`; return; }
+            const jr3 = await safeJsonResponse(res);
+            const data = jr3.data;
+            if (res.status === 401) {
+                try { localStorage.removeItem('sdf1_token'); localStorage.removeItem('sdf1_player'); } catch (_) {}
+                TOKEN = ''; currentPlayer = ''; AUTHENTICATED = false;
+            }
+            if (!data.success) { el.innerHTML = `<div class="card"><p style="color:var(--red)">${res.status === 401 ? '登录已过期，请重新登录' : data.message}</p><button class="btn" onclick="ticketState.view='list';renderTicket(document.getElementById('content'))">返回</button></div>`; return; }
 
             const t = data.data;
             const typeMap = {bug:'🐛 Bug反馈',help:'❓ 求助',report:'📢 举报',apply:'📝 申请',other:'📎 其他'};
@@ -4940,10 +5063,28 @@ if ($currentVersion !== $BUILD_VERSION) {
             // 回复列表（容器加 id，供轮询局部刷新；渲染逻辑抽到 ticketRepliesHtml() 复用）
             html += `<div style="margin-bottom:16px"><div style="color:var(--dim);font-size:12px;margin-bottom:8px">💬 回复记录 (${t.replies ? t.replies.length : 0})</div><div id="ticketRepliesBox">${ticketRepliesHtml(t.replies)}</div>`;
 
+            // ★ 12-29：回单/详情页补 GitHub OAuth 授权入口（此前只有"新建工单"页有，
+            //   玩家 OAuth token 失效后在此页无法重新授权 → 回复无法同步到 GitHub issue）。
+            html += `<div id="ghTicketAuth" style="display:none;margin-bottom:14px;padding:10px 12px;border:1px dashed var(--border);border-radius:8px;background:var(--bg)">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                    <span id="ghAuthText" style="color:var(--dim);font-size:13px">⛓️ GitHub 工单同步</span>
+                    <button class="btn btn-primary" style="font-size:12px;padding:5px 10px" id="ghAuthBtn" onclick="gotoGhOAuth()">授权 GitHub</button>
+                </div>
+                <p id="ghAuthSub" style="color:var(--dim);font-size:11px;margin-top:4px">回复同步到 GitHub 需要有效授权，token 失效时请点右侧重新授权</p>
+                <div id="ghAnonToggle" style="display:none"></div>
+            </div>`;
+
             // 回复框
             if (canReply) {
+                // ★ 12-28：附件提示按 img.json「图像/附件支持」动态（loadTicketImgCfg 回填），不写死
                 html += `<div style="margin-bottom:16px">
                     <textarea id="ticketReplyMsg" rows="3" placeholder="输入回复内容（支持Markdown）" style="width:100%;padding:10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14px;resize:vertical;font-family:monospace"></textarea>
+                    <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <input type="file" id="ticketReplyImg" accept="${(ticketImgCfg.allowed_exts || []).map(function(e){return '.'+e;}).join(',')},.png,.jpg,.jpeg,image/png,image/jpeg" multiple style="display:none" onchange="_replyFiles=[];const inp=document.getElementById('ticketReplyImg');if(inp&&inp.files)_replyFiles=Array.from(inp.files);renderReplyImgs()">
+                        <button class="btn" style="font-size:12px;padding:4px 10px" onclick="document.getElementById('ticketReplyImg').click()">📎 添加图片</button>
+                        <span id="ticketReplyImgHint" style="color:var(--dim);font-size:11px">附件图（最多 ${ticketImgCfg.max_images} 张，单张 ≤ ${ticketImgCfg.max_size_mb}MB）</span>
+                    </div>
+                    <div id="ticketReplyImgList" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"></div>
                     <p id="ticketReplyError" style="color:var(--red);font-size:12px;margin-top:4px"></p>
                 </div>`;
             }
@@ -4960,12 +5101,32 @@ if ($currentVersion !== $BUILD_VERSION) {
             html += `</div></div>`;
 
             el.innerHTML = html;
+            // ★ 12-29：详情页加载 GitHub OAuth 授权态（按钮可见性与"重新授权"态）
+            loadGhCfg();
             // ★ 实时互通：打开工单详情即启动 3s 轮询，拉最新 replies+状态，无需手动刷新。
             //   管理员后台回复 / 服务商回复 / GitHub issue 评论(gh_webhook 回推) 都能即时展示。
             startTicketPoll(t.id);
+            // ★ 12-28：回填回单附件提示（按 img.json 动态）
+            loadTicketImgCfg().then(function() {
+                const hint = document.getElementById('ticketReplyImgHint');
+                if (hint) hint.textContent = '附件图（最多 ' + ticketImgCfg.max_images + ' 张，单张 ≤ ' + ticketImgCfg.max_size_mb + 'MB）';
+            });
         } catch (e) {
             el.innerHTML = `<div class="card"><p style="color:var(--red)">加载失败: ${e.message}</p><button class="btn" onclick="ticketState.view='list';renderTicket(document.getElementById('content'))">返回</button></div>`;
         }
+    }
+
+    // ★ 12-28：回单附件图暂存
+    let _replyFiles = [];
+    function renderReplyImgs() {
+        const list = document.getElementById('ticketReplyImgList');
+        if (!list) return;
+        list.innerHTML = _replyFiles.map(function(f, i) {
+            return '<span style="display:inline-flex;align-items:center;gap:4px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:2px 6px;font-size:11px;color:var(--dim)">'
+                + f.name + '<span style="cursor:pointer;color:var(--red)" onclick="_replyFiles.splice(' + i + ',1);renderReplyImgs()">×</span></span>';
+        }).join('');
+        const hint = document.getElementById('ticketReplyImgHint');
+        if (hint) hint.style.display = _replyFiles.length > 0 ? 'none' : '';
     }
 
     async function submitTicketReply(id) {
@@ -4992,20 +5153,38 @@ if ($currentVersion !== $BUILD_VERSION) {
             url.searchParams.set('action', 'reply');
             url.searchParams.set('token', TOKEN);
             url.searchParams.set('id', id);
-            const res = await fetch(url, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({message: msg})
-            });
-            const data = await res.json();
-            if (data.success) {
+            // ★ 12-29 根因修复：fetch() 返回 Promise<Response>，之前未 await 就把 Promise
+            //   直接传给 safeJsonResponse → Promise 没有 headers/status/text →
+            //   "Cannot read properties of undefined (reading 'get')" / "无效的响应对象"。
+            const res = _replyFiles.length > 0
+                ? await (function() {
+                    // 有附件图 → FormData 提交
+                    const fd = new FormData();
+                    fd.append('message', msg);
+                    _replyFiles.forEach(function(f) { fd.append('images[]', f, f.name); });
+                    return fetch(url, { method: 'POST', body: fd });
+                })()
+                : await fetch(url, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({message: msg})
+                });
+            const jr = await safeJsonResponse(res);
+            const data = jr.data;
+            // ★ 401 / 登录态失效：清除本地 token 缓存并引导重新登录，避免"一次性工单"假象
+            if (jr.status === 401 || (data && /过期|登录|token/i.test(data.message || ''))) {
+                try { localStorage.removeItem('sdf1_token'); localStorage.removeItem('sdf1_player'); } catch (_) {}
+                TOKEN = ''; currentPlayer = '';
+                if (errEl) errEl.textContent = '登录已过期，请重新登录后再回复。';
+            } else if (data && data.success) {
                 ok = true;
+                _replyFiles = [];
                 renderTicket(document.getElementById('content'));
             } else {
-                errEl.textContent = data.message;
+                if (errEl) errEl.textContent = (data && data.message) ? data.message : '发送失败 (HTTP ' + jr.status + ')';
             }
         } catch (e) {
-            errEl.textContent = '发送失败: ' + e.message;
+            if (errEl) errEl.textContent = '发送失败: ' + e.message;
         }
         if (ok) {
             // 成功：渲染后旧按钮已不存在，延迟解锁防连点（期间再点被 4512 行 replying 拦住）
@@ -5026,12 +5205,17 @@ if ($currentVersion !== $BUILD_VERSION) {
             url.searchParams.set('token', TOKEN);
             url.searchParams.set('id', id);
             const res = await fetch(url);
-            const data = await res.json();
+            const jr4 = await safeJsonResponse(res);
+            const data = jr4.data;
+            if (res.status === 401) {
+                try { localStorage.removeItem('sdf1_token'); localStorage.removeItem('sdf1_player'); } catch (_) {}
+                TOKEN = ''; currentPlayer = ''; AUTHENTICATED = false;
+            }
             if (data.success) {
                 ticketState.view = 'list';
                 renderTicket(document.getElementById('content'));
             } else {
-                glassAlert(data.message);
+                glassAlert(res.status === 401 ? '登录已过期，请重新登录' : (data.message || '撤销失败'));
             }
         } catch (e) {
             glassAlert('撤销失败: ' + e.message);
