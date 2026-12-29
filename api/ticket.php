@@ -1319,8 +1319,8 @@ function ticketGhPushReplyBacklog($db, $token, &$msg) {
     $res = ['pushed' => 0, 'failed' => 0];
     // 确保列存在（幂等）
     try { $db->exec("ALTER TABLE web_ticket_replies ADD COLUMN gh_synced INTEGER DEFAULT 0"); } catch (\Throwable $e) {}
-    // 已建 issue + 未关闭的工单
-    $st = $db->prepare("SELECT id, requester, status FROM web_tickets "
+    // 已建 issue + 未关闭的工单（含 gh_issue_owner 用于指纹对称）
+    $st = $db->prepare("SELECT id, requester, status, gh_issue_owner FROM web_tickets "
         . "WHERE gh_issue_number != '' AND status NOT IN ('completed','withdrawn','rejected') ORDER BY id ASC LIMIT 200");
     $tickets = [];
     while ($r = $st->execute()->fetchArray(SQLITE3_ASSOC)) { $tickets[] = $r; }
@@ -1329,6 +1329,14 @@ function ticketGhPushReplyBacklog($db, $token, &$msg) {
     }
     foreach ($tickets as $t) {
         $tid = (int)$t['id'];
+        // ★ 12-29 对称修复：ghSyncReply 按 gh_issue_owner 分 realname/anon 两种 body，
+        //   指纹必须同规则构造，否则匿名工单（owner=bot，无 [sender]）对不上 → 重复推。
+        $owner = (string)($t['gh_issue_owner'] ?? '');
+        // 老工单未记录归属 → 按 token 前缀兜底（ghs_=匿名不写 sender）
+        $isAnonFp = ($owner === 'bot');
+        if (!$isAnonFp && $owner === '') {
+            $isAnonFp = (strpos((string)$token, 'ghs_') === 0);
+        }
         // 该工单未标记已同步的 user 回复（按时间升序，保序补推）
         $stR = $db->prepare("SELECT id, sender, message, images FROM web_ticket_replies WHERE ticket_id = :id AND role = 'user' AND COALESCE(gh_synced, 0) = 0 ORDER BY id ASC");
         $stR->bindValue(':id', $tid, SQLITE3_INTEGER);
@@ -1342,8 +1350,14 @@ function ticketGhPushReplyBacklog($db, $token, &$msg) {
             $repId = (int)$rep['id'];
             $imgs = array_map('strval', (array)json_decode((string)($rep['images'] ?? ''), true));
             $imgs = array_values(array_filter($imgs, function ($v) { return $v !== '' && $v !== 'null' && $v !== 'false'; }));
-            // 幂等：本地回复构造的评论正文（与 ghSyncReply 实名/匿名分支对称），与 GitHub 已有评论比对
-            $expectedBody = GH_TICKET_PREFIX . $tid . '][' . (string)$rep['sender'] . ']' . "\n\n" . (string)$rep['message'];
+            // ★ 12-29 对称修复：与 ghSyncReply 实名/匿名分支完全对称构造 $expectedBody
+            if ($isAnonFp) {
+                // 匿名单：不写 [sender]（与 ghSyncReply 的 $isAnonComment 分支对称）
+                $expectedBody = GH_TICKET_PREFIX . $tid . ']' . "\n\n" . (string)$rep['message'];
+            } else {
+                // 实名单：写 [工单#id][玩家名] 角色标记（与 ghSyncReply 实名单分支对称）
+                $expectedBody = GH_TICKET_PREFIX . $tid . '][' . (string)$rep['sender'] . ']' . "\n\n" . (string)$rep['message'];
+            }
             if (!empty($imgs)) {
                 $imgLines = [];
                 foreach ($imgs as $imgUrl) {
@@ -1357,7 +1371,9 @@ function ticketGhPushReplyBacklog($db, $token, &$msg) {
                 }
                 $expectedBody .= "\n\n" . implode("\n\n", $imgLines);
             }
-            $already = in_array($expectedBody, $existingBodies, true);
+            // 指纹比对：取前 120 字符（与 ghExistingCommentBodiesForTicket 的 substr($body,0,120) 对称）
+            $fingerprint = substr($expectedBody, 0, 120);
+            $already = in_array($fingerprint, $existingBodies, true);
             $ok = $already ? true : ghSyncReply($tid, (string)$rep['message'], $token, (string)$rep['sender'], false, $imgs);
             if ($ok) {
                 try {
@@ -1390,14 +1406,15 @@ function ghExistingCommentBodiesForTicket($ticketId, $token) {
         if ($repo === '') return [];
         $issueNo = ghTicketIssueNumber($ticketId);
         if ($issueNo === '') return [];
-        $r = ghApiRequest('GET', '/repos/' . $repo . '/issues/' . $issueNo . '/comments?per_page=100', null, $token);
+        // ★ 12-29 优化：per_page 30 + 流式前缀指纹匹配，不存全量 body 数组防内存炸
+        $r = ghApiRequest('GET', '/repos/' . $repo . '/issues/' . $issueNo . '/comments?per_page=30', null, $token);
         if (empty($r['ok']) || !is_array($r['data'])) return [];
         $out = [];
         foreach ($r['data'] as $cm) {
             $body = (string)($cm['body'] ?? '');
-            // 只认系统评论（带 [工单#id] 前缀）；玩家/第三方评论不拦
             if (strpos($body, GH_TICKET_PREFIX . $ticketId . ']') === 0) {
-                $out[] = $body;
+                // 指纹：前缀 + 正文前 80 字符（够识别唯一评论，省内存）
+                $out[] = substr($body, 0, 120);
             }
         }
         return $out;

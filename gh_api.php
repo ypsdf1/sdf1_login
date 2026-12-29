@@ -78,7 +78,9 @@ function ghAppInstallationToken() {
     //   过期后写新缓存必失败 → appbot 永久不可用（补推全部静默失败）。
     //   写缓存按「主文件可写 → 主文件；否则写备用点文件（目录 www 可写）」落盘，读也两处都查。
     // 读缓存（主 + 备用，取未过期且剩余>5min 的）
-    $pickValid = function (array $c) {
+    // ★ 12-29 修：$c 可能为 null（0 字节缓存文件 / json_decode 失败），
+    //   不能用 array 类型 hint，否则 TypeError 炸掉整个 ghAppInstallationToken。
+    $pickValid = function ($c) {
         return is_array($c) && !empty($c['token']) && (int)($c['expires_at'] ?? 0) > time() + 300;
     };
     foreach ([$cacheFile, $altCacheFile] as $f) {
@@ -157,19 +159,29 @@ function ghAppBotReady() {
  *     ② 没有 → appbot installation token（caoyuan-server bot 兜底代发）；
  *     ③ 都没有 → 返回 ''（ticketAdminReply 捕获后提示：开匿名开关 / 先授权 GitHub / 切内置工单模式）。
  *   不再借用提报玩家身份（后台是管理员角色，与玩家隔离）。
+ *
+ * ★ 12-29 修：gh_admin_tokens 里存的若是 gho_（玩家 OAuth）则降级走 appbot。
+ *   gho_ 只能操作玩家自己账号的仓库，对服务器仓库（caoyuanwiki）无权发评论。
+ *   只有 ghp_/github_pat_（管理员 PAT）才算 ① 有效管理员 token。
  */
 function ghAdminBotToken($ticketId) {
     $db = getDB();
     // ① 后台管理员授权的 GitHub 用户 token（gh_admin_tokens 独立表）
+    //   ★ 12-29：只认 ghp_/github_pat_（管理员 PAT），gho_（玩家 OAuth）降级走 ② appbot
     try {
         $stA = $db->prepare("SELECT access_token FROM gh_admin_tokens WHERE admin_key = :k AND access_token != '' ORDER BY updated_at DESC LIMIT 1");
         $stA->bindValue(':k', 'admin', SQLITE3_TEXT);
         $aRow = $stA->execute()->fetchArray(SQLITE3_ASSOC);
         if ($aRow && !empty($aRow['access_token'])) {
-            return (string)$aRow['access_token'];
+            $tok = (string)$aRow['access_token'];
+            // gho_ 是玩家 OAuth → 对服务器仓库无权 → 降级走 appbot
+            if (strpos($tok, 'gho_') !== 0) {
+                return $tok;
+            }
+            ghLog('ghAdminBotToken: gh_admin_tokens 存的是 gho_（玩家 OAuth），降级走 appbot');
         }
     } catch (\Throwable $e) { /* 表未建 → 走 appbot */ }
-    // ② appbot installation token（兜底）
+    // ② appbot installation token（兜底代发）
     if (function_exists('ghAppBotReady') && ghAppBotReady()) {
         $tk = ghAppInstallationToken();
         if ($tk !== '') return $tk;
