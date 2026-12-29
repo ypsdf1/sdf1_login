@@ -2678,12 +2678,33 @@ function adminTicketRepliesHtml(replies) {
         const roleShow = isGh ? 'GitHub' : (roleNames[r.role] || r.role);
         const colorShow = isGh ? 'var(--accent)' : (roleColors[r.role] || 'var(--text)');
         const bgColor = r.role === 'admin' ? 'rgba(88,166,255,0.08)' : (r.role === 'provider' ? 'rgba(63,185,80,0.08)' : 'rgba(88,166,255,0.08)');
+        // ★ 12-29：回复附件图渲染。r.images 是 JSON 数组字符串，@local:xxx → /plugin/issue/xxx。
+        //   图嵌在 message 下方，不混进 markdown 正文（避免被 adminRenderMd 吃掉）。
+        let imgsHtml = '';
+        try {
+            const imgArr = (typeof r.images === 'string' && r.images.trim() !== '')
+                ? JSON.parse(r.images) : (Array.isArray(r.images) ? r.images : []);
+            if (Array.isArray(imgArr) && imgArr.length > 0) {
+                const imgs = imgArr.map(function(u) {
+                    if (typeof u !== 'string') return '';
+                    if (u.indexOf('@local:') === 0) return '/plugin/issue/' + u.replace('@local:', '');
+                    return u;
+                }).filter(Boolean);
+                if (imgs.length > 0) {
+                    imgsHtml = '<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">'
+                        + imgs.map(function(src) {
+                            return '<img src="' + escAdmHtml(src) + '" alt="附件图" style="max-width:200px;max-height:200px;border-radius:4px;border:1px solid var(--border);cursor:pointer" onclick="window.open(this.src,\'_blank\')">';
+                        }).join('') + '</div>';
+                }
+            }
+        } catch (e) { /* images 字段解析失败不阻塞渲染 */ }
         out += `<div style="background:${bgColor};border-radius:6px;padding:10px 14px;margin-bottom:6px">
             <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px">
                 <span><b style="color:${colorShow}">${senderShow}</b> <span style="color:var(--dim)">(${roleShow})</span></span>
                 <span style="color:var(--dim)">${rDate}</span>
             </div>
             <div style="font-size:13px;line-height:1.6">${adminRenderMd(r.message)}</div>
+            ${imgsHtml}
         </div>`;
     }
     return out;

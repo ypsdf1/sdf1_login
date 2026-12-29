@@ -1617,6 +1617,24 @@ function dbOpen($side) {
     $schemaLast = (int)@file_get_contents($schemaTsFile);
     $schemaDue = ($schemaNow !== $schemaWanted) || (abs(time() - $schemaLast) > 300);
 
+    // ★ 12-29 自愈增强：把「gh_synced 列缺失」纳入 schema 指纹检测。
+    //   老库表已存在 + user_version 匹配时 initTables 会被跳过，ALTER TABLE 补列钩子没机会跑，
+    //   列缺失时 dbOpen 仍返回旧连接 → 后续引用 gh_synced 的 SQL 全炸。
+    //   只查 web 侧（gh_synced 是 web_ticket_replies 的列，Java 侧不建此表）。
+    $needsGhSyncedCol = false;
+    if ($side === 'web') {
+        try {
+            $colChk = $db->querySingle("SELECT COUNT(*) FROM pragma_table_info('web_ticket_replies') WHERE name='gh_synced'");
+            if ((int)$colChk === 0) {
+                $needsGhSyncedCol = true;
+                $schemaDue = true;
+                debugLog('dbOpen[web]: gh_synced 列缺失，强制重跑 initTables 自愈补列');
+            }
+        } catch (\Throwable $e) {
+            // 表可能还没建（首次启动），忽略
+        }
+    }
+
     if ($schemaDue) {
         // ★ 部署后首个请求可能几十个并发一起进来：只用非阻塞文件锁放一个进程去跑 DDL，
         //   其余进程照常服务（旧表结构仍可用），避免几十份建表事务互相排队。
@@ -1630,7 +1648,15 @@ function dbOpen($side) {
             $schemaNow = -1;
             try { $schemaNow = (int)$db->querySingle('PRAGMA user_version'); } catch (\Throwable $e) { $schemaNow = -1; }
             $schemaLast = (int)@file_get_contents($schemaTsFile);
-            $schemaDue = ($schemaNow !== $schemaWanted) || (abs(time() - $schemaLast) > 300);
+            $schemaDue = ($schemaNow !== $schemaWanted) || (abs(time() - $schemaLast) > 300) || $needsGhSyncedCol;
+            // ★ 复查时同样确认 gh_synced 列，避免被版本号匹配覆写回 false
+            if ($needsGhSyncedCol) {
+                try {
+                    $colChk2 = $db->querySingle("SELECT COUNT(*) FROM pragma_table_info('web_ticket_replies') WHERE name='gh_synced'");
+                    $needsGhSyncedCol = ((int)$colChk2 === 0);
+                    $schemaDue = $schemaDue || $needsGhSyncedCol;
+                } catch (\Throwable $e) {}
+            }
         }
         if ($mayInit && $schemaDue) {
             // initTables/migrateDatabase 加 try-catch，防止初始化写入失败导致整个请求 500
@@ -2313,8 +2339,13 @@ function initTables($db, $side = null) {
             sender TEXT NOT NULL,
             role TEXT DEFAULT 'user',
             message TEXT NOT NULL,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            gh_synced INTEGER DEFAULT 0
         )");
+        // ★ 12-29 自愈：老库 web_ticket_replies 没有 gh_synced 列（12-28 前建的），幂等补列
+        //   多 worker / 多库文件 / 多用户 场景下，CREATE TABLE IF NOT EXISTS 对已存在的表不生效，
+        //   必须靠 ALTER TABLE 补列；已存在则 catch 吞掉。
+        try { $db->exec("ALTER TABLE web_ticket_replies ADD COLUMN gh_synced INTEGER DEFAULT 0"); } catch (\Throwable $e) { /* 列已存在 */ }
         $db->exec("CREATE INDEX IF NOT EXISTS idx_web_tickets_requester ON web_tickets(requester)");
         $db->exec("CREATE INDEX IF NOT EXISTS idx_web_tickets_status ON web_tickets(status)");
         $db->exec("CREATE INDEX IF NOT EXISTS idx_web_tickets_assigned ON web_tickets(assigned_to)");

@@ -1267,44 +1267,52 @@ function ticketGhPushBacklog() {
         return;
     }
 
-    // 取所有未同步且未关闭的工单
+    // ★ 12-29 修：回复补推独立于 issue 补建——工单已有 issue（gh_issue_number 非空）时
+    //   原 empty($rows) 直接 return，回复补推永远走不到。现在提前到 issue 补建之前，
+    //   只要有未同步回复就执行，toast 不再误报"没有待同步"。
+    $replyMsg = '';
+    $replyBacklog = ticketGhPushReplyBacklog($db, $token, $replyMsg);
+
+    // 取所有未同步且未关闭的工单（补建 issue）
     $st = $db->prepare("SELECT id, requester, title, description, images, status FROM web_tickets "
         . "WHERE (gh_issue_number IS NULL OR gh_issue_number = '') "
         . "AND status NOT IN ('completed','withdrawn','rejected') ORDER BY id ASC LIMIT 200");
     $rows = [];
     while ($r = $st->execute()->fetchArray(SQLITE3_ASSOC)) { $rows[] = $r; }
 
-    if (empty($rows)) {
-        success(['pushed' => 0, 'failed' => 0, 'skipped' => 0, 'total' => 0],
-            '没有待同步的历史工单（所有未关闭工单都已同步到 GitHub 或不存在）');
-        return;
-    }
-
     $pushed = 0; $failed = 0; $failDetails = [];
-    foreach ($rows as $t) {
-        $tid = (int)$t['id'];
-        $player = (string)($t['requester'] ?? '');
-        $title = (string)($t['title'] ?? '');
-        $desc = (string)($t['description'] ?? '');
-        $imgs = decodeTicketImages($t['images'] ?? null);
-        // 补推的是「没勾匿名也没授权」的历史工单 → 传 anon=false，appbot 代发时打「玩家：user」备注
-        $ok = ghSyncCreate($tid, $player, $title, $desc, $imgs, $token, false);
-        if ($ok) {
-            $pushed++;
-        } else {
-            $failed++;
-            $failDetails[] = '#' . $tid . ' [' . $player . '] ' . mb_substr($title, 0, 30);
+    if (!empty($rows)) {
+        foreach ($rows as $t) {
+            $tid = (int)$t['id'];
+            $player = (string)($t['requester'] ?? '');
+            $title = (string)($t['title'] ?? '');
+            $desc = (string)($t['description'] ?? '');
+            $imgs = decodeTicketImages($t['images'] ?? null);
+            $ok = ghSyncCreate($tid, $player, $title, $desc, $imgs, $token, false);
+            if ($ok) { $pushed++; } else { $failed++; $failDetails[] = '#' . $tid . ' [' . $player . '] ' . mb_substr($title, 0, 30); }
         }
     }
 
-    $msg = '补推完成：成功 ' . $pushed . ' 条，失败 ' . $failed . ' 条，共 ' . count($rows) . ' 条待同步工单';
-    if ($failed > 0 && count($failDetails) <= 10) {
-        $msg .= '（失败: ' . implode('; ', $failDetails) . '）';
-    } elseif ($failed > 10) {
-        $msg .= '（前10条失败: ' . implode('; ', array_slice($failDetails, 0, 10)) . ' 等）';
+    // 汇总：issue 补建 + 回复补推，只要任一有动作就报"有内容"
+    $issueMsg = '';
+    if (!empty($rows)) {
+        $issueMsg = '补推完成：成功 ' . $pushed . ' 条，失败 ' . $failed . ' 条，共 ' . count($rows) . ' 条待同步工单';
+        if ($failed > 0 && count($failDetails) <= 10) $issueMsg .= '（失败: ' . implode('; ', $failDetails) . '）';
+        elseif ($failed > 10) $issueMsg .= '（前10条失败: ' . implode('; ', array_slice($failDetails, 0, 10)) . ' 等）';
     }
-    $replyBacklog = ticketGhPushReplyBacklog($db, $token, $msg);
-    success(['pushed' => $pushed, 'failed' => $failed, 'skipped' => 0, 'total' => count($rows), 'fail_details' => $failDetails, 'reply_pushed' => $replyBacklog['pushed'], 'reply_failed' => $replyBacklog['failed']], $msg);
+    // 合并两段消息
+    $parts = [];
+    if ($issueMsg !== '') $parts[] = $issueMsg;
+    if ($replyBacklog['pushed'] > 0 || $replyBacklog['failed'] > 0) {
+        $parts[] = '回复补推：成功 ' . $replyBacklog['pushed'] . ' 条，失败 ' . $replyBacklog['failed'] . ' 条';
+    }
+    if (empty($parts)) {
+        success(['pushed' => 0, 'failed' => 0, 'total' => 0, 'reply_pushed' => 0, 'reply_failed' => 0],
+            '没有待同步的历史工单（issue 已全建、回复已全推）');
+        return;
+    }
+    success(['pushed' => $pushed, 'failed' => $failed, 'total' => count($rows), 'fail_details' => $failDetails, 'reply_pushed' => $replyBacklog['pushed'], 'reply_failed' => $replyBacklog['failed']],
+        implode('；', $parts));
 }
 
 /**
@@ -1317,8 +1325,21 @@ function ticketGhPushBacklog() {
  */
 function ticketGhPushReplyBacklog($db, $token, &$msg) {
     $res = ['pushed' => 0, 'failed' => 0];
-    // 确保列存在（幂等）
-    try { $db->exec("ALTER TABLE web_ticket_replies ADD COLUMN gh_synced INTEGER DEFAULT 0"); } catch (\Throwable $e) {}
+    // ★ 12-29：确保 gh_synced 列存在。core.php 建表钩子已幂等补列（新库自带、老库 ALTER），
+    //   此处再兜底一次：建列成功则静默；失败且不是"已存在"则记日志并提前 return，
+    //   避免后续 SQL 引用不存在的列炸掉。
+    try {
+        $db->exec("ALTER TABLE web_ticket_replies ADD COLUMN gh_synced INTEGER DEFAULT 0");
+        ghLog('ticketGhPushReplyBacklog: gh_synced 列已补建');
+    } catch (\Throwable $e) {
+        $m = (string)$e->getMessage();
+        if (stripos($m, 'duplicate column') === false && stripos($m, 'already exists') === false) {
+            ghLog('ticketGhPushReplyBacklog: 建 gh_synced 列失败（非已存在）→ ' . $m);
+            $msg .= '；回复补推跳过：gh_synced 列建列失败（' . $m . '）';
+            return $res;
+        }
+        // "duplicate column" / "already exists" 列已存在，正常，不记
+    }
     // 已建 issue + 未关闭的工单（含 gh_issue_owner 用于指纹对称）
     $st = $db->prepare("SELECT id, requester, status, gh_issue_owner FROM web_tickets "
         . "WHERE gh_issue_number != '' AND status NOT IN ('completed','withdrawn','rejected') ORDER BY id ASC LIMIT 200");
