@@ -1278,7 +1278,8 @@ function ticketGhPushBacklog() {
         . "WHERE (gh_issue_number IS NULL OR gh_issue_number = '') "
         . "AND status NOT IN ('completed','withdrawn','rejected') ORDER BY id ASC LIMIT 200");
     $rows = [];
-    while ($r = $st->execute()->fetchArray(SQLITE3_ASSOC)) { $rows[] = $r; }
+    $resRows = $st->execute();
+    while ($r = $resRows->fetchArray(SQLITE3_ASSOC)) { $rows[] = $r; }
 
     $pushed = 0; $failed = 0; $failDetails = [];
     if (!empty($rows)) {
@@ -1344,7 +1345,8 @@ function ticketGhPushReplyBacklog($db, $token, &$msg) {
     $st = $db->prepare("SELECT id, requester, status, gh_issue_owner FROM web_tickets "
         . "WHERE gh_issue_number != '' AND status NOT IN ('completed','withdrawn','rejected') ORDER BY id ASC LIMIT 200");
     $tickets = [];
-    while ($r = $st->execute()->fetchArray(SQLITE3_ASSOC)) { $tickets[] = $r; }
+    $resTickets = $st->execute();
+    while ($r = $resTickets->fetchArray(SQLITE3_ASSOC)) { $tickets[] = $r; }
     if (empty($tickets)) {
         return $res;
     }
@@ -1362,7 +1364,8 @@ function ticketGhPushReplyBacklog($db, $token, &$msg) {
         $stR = $db->prepare("SELECT id, sender, message, images FROM web_ticket_replies WHERE ticket_id = :id AND role = 'user' AND COALESCE(gh_synced, 0) = 0 ORDER BY id ASC");
         $stR->bindValue(':id', $tid, SQLITE3_INTEGER);
         $pending = [];
-        while ($r = $stR->execute()->fetchArray(SQLITE3_ASSOC)) { $pending[] = $r; }
+        $resPending = $stR->execute();
+        while ($r = $resPending->fetchArray(SQLITE3_ASSOC)) { $pending[] = $r; }
         if (empty($pending)) continue;
         // 先查 GitHub 上已存在的本工单评论（按 [工单#id] 前缀 + 正文匹配识别已推），只补缺口
         $existingBodies = ghExistingCommentBodiesForTicket($tid, $token);
