@@ -2132,6 +2132,28 @@ function initTables($db, $side = null) {
             }
         } catch (\Throwable $e) {}
 
+        // ★ 12-29 自愈：Java 侧专属表在 core.php 建表钩子也补一遍（兜底 sync_blacklist/sync_bans 没先跑过）。
+        //   双库切分后这些表路由到 Java.db，但 initTables 在 dbOpen('java') 时也会执行，
+        //   所以这里直接建即可；已存在时 CREATE IF NOT EXISTS 幂等。
+        $db->exec("CREATE TABLE IF NOT EXISTS web_player_bans (
+            target TEXT NOT NULL,
+            ban_type TEXT NOT NULL DEFAULT 'name',
+            reason TEXT DEFAULT '',
+            source TEXT DEFAULT '',
+            expire_time INTEGER DEFAULT 0,
+            synced_at INTEGER DEFAULT 0,
+            created_time INTEGER DEFAULT 0,
+            PRIMARY KEY (target, ban_type)
+        )");
+        $db->exec("CREATE TABLE IF NOT EXISTS web_player_blacklist (
+            name TEXT PRIMARY KEY,
+            reason TEXT DEFAULT '',
+            time_text TEXT DEFAULT '',
+            expire_ms INTEGER DEFAULT 0,
+            created_ms INTEGER DEFAULT 0,
+            synced_at INTEGER DEFAULT 0
+        )");
+
         // 债券缓存表
         $db->exec("CREATE TABLE IF NOT EXISTS bond_cache (
             player_name TEXT PRIMARY KEY,

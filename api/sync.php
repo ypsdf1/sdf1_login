@@ -6257,14 +6257,40 @@ function _rulesAckDb() {
     //   生产 MySQL 实际列可能是 VARCHAR（旧 db_schema 退化），rules_mark 写 150 行协议会 #1406
     //   "Data too long for column 'signed_content'" → 每次 rules_status 读到 already_signed=false。
     //   这里在每次取连接时顺手探测 + ALTER（幂等：已是 TEXT 系就跳过）。
+    //   ★ 12-29 修：双语法兼容——MySQL 走 SHOW COLUMNS，SQLite 走 PRAGMA table_info。
     try {
-        $col = $db->query("SHOW COLUMNS FROM rules_ack WHERE Field = 'signed_content'")->fetchArray();
-        if ($col) {
-            $t = strtolower((string)$col['Type']);
-            if (strpos($t, 'mediumtext') === false && strpos($t, 'longtext') === false
-                && strpos($t, 'text') === false) {
-                // 列存在但不是 TEXT 系（VARCHAR/NCHAR 等）→ ALTER 到 MEDIUMTEXT
-                $db->exec("ALTER TABLE rules_ack MODIFY COLUMN signed_content MEDIUMTEXT");
+        if (method_exists($db, 'querySingle') && strval(get_class($db)) === 'SQLite3') {
+            // SQLite 侧：查 PRAGMA table_info，非 TEXT 系就保守重建
+            $colRes = $db->query("PRAGMA table_info(rules_ack)");
+            while ($colRow = $colRes->fetchArray(SQLITE3_ASSOC)) {
+                if ($colRow['name'] === 'signed_content') {
+                    $t = strtolower((string)$colRow['type']);
+                    if (strpos($t, 'text') === false) {
+                        $db->exec("ALTER TABLE rules_ack RENAME TO rules_ack_old_15m44e");
+                        $db->exec("CREATE TABLE rules_ack (
+                            player_name TEXT NOT NULL,
+                            signed_at INTEGER DEFAULT 0,
+                            rule_fingerprint TEXT DEFAULT '',
+                            signed_content TEXT,
+                            PRIMARY KEY (player_name)
+                        )");
+                        $db->exec("INSERT INTO rules_ack (player_name, signed_at, rule_fingerprint, signed_content)
+                                    SELECT player_name, signed_at, rule_fingerprint, signed_content FROM rules_ack_old_15m44e");
+                        $db->exec("DROP TABLE rules_ack_old_15m44e");
+                        @error_log('[15m44e] rules_ack SQLite 列类型重建完成');
+                    }
+                    break;
+                }
+            }
+        } else {
+            // MySQL 路径：原 SHOW COLUMNS + MODIFY COLUMN
+            $col = $db->query("SHOW COLUMNS FROM rules_ack WHERE Field = 'signed_content'")->fetchArray();
+            if ($col) {
+                $t = strtolower((string)$col['Type']);
+                if (strpos($t, 'mediumtext') === false && strpos($t, 'longtext') === false
+                    && strpos($t, 'text') === false) {
+                    $db->exec("ALTER TABLE rules_ack MODIFY COLUMN signed_content MEDIUMTEXT");
+                }
             }
         }
     } catch (\Throwable $e) {
